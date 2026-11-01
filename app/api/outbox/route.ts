@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getSessionId } from '@/lib/db/session'
+import { getUserId } from '@/lib/db/session'
 import { query } from '@/lib/db'
 import { OutboxEntry } from '@/lib/db/types'
 
 export async function GET(req: NextRequest) {
-  const userId = getSessionId(req)
+  const userId = await getUserId(req)
   if (!userId) return NextResponse.json({ entries: [] })
 
   const entries = await query<OutboxEntry>(

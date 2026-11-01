@@ -1,22 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getSessionId } from '@/lib/db/session'
+import { getUserId } from '@/lib/db/session'
 import { query, queryOne } from '@/lib/db'
 import { Sequence, SequenceStep } from '@/lib/db/types'
-import { PLANS } from '@/lib/plans'
-import { deserializeQuota, DEFAULT_QUOTA, QUOTA_COOKIE } from '@/lib/quota'
-
-function planCheck(req: NextRequest): { ok: boolean; error?: string } {
-  const raw = req.cookies.get(QUOTA_COOKIE)?.value
-  const quota = raw ? deserializeQuota(raw) : { ...DEFAULT_QUOTA }
-  const plan = PLANS[quota.planId]
-  if (!plan.canAutoFollowUp) {
-    return { ok: false, error: `Uppföljningssekvenser ingår inte i ${plan.name}-planen. Uppgradera till Pro Max.` }
-  }
-  return { ok: true }
-}
+import { followUpPlanCheck } from '@/lib/usage'
 
 export async function GET(req: NextRequest) {
-  const userId = getSessionId(req)
+  const userId = await getUserId(req)
   if (!userId) return NextResponse.json({ sequences: [] })
 
   const sequences = await query<Sequence>(
@@ -28,11 +17,11 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const userId = getSessionId(req)
+  const userId = await getUserId(req)
   if (!userId) return NextResponse.json({ error: 'Ingen session' }, { status: 401 })
 
-  const check = planCheck(req)
-  if (!check.ok) return NextResponse.json({ error: check.error }, { status: 402 })
+  const denied = await followUpPlanCheck(userId)
+  if (denied) return denied
 
   const body = await req.json() as { name: string; steps: SequenceStep[] }
   if (!body.name || !Array.isArray(body.steps) || body.steps.length === 0) {

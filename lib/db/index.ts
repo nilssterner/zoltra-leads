@@ -6,8 +6,17 @@ if (!process.env.DATABASE_URL && process.env.NODE_ENV !== 'test') {
   console.warn('[zoltra] DATABASE_URL saknas – DB-funktioner inaktiverade')
 }
 
+// TLS med certifikatverifiering. Använder databasleverantören en egen CA
+// (t.ex. Supabase), ange CA-certifikatet (PEM) i DATABASE_CA_CERT.
+// Obs: sslmode i DATABASE_URL har företräde – använd inte sslmode=no-verify.
 export const pool = process.env.DATABASE_URL
-  ? new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } })
+  ? new Pool({
+      connectionString: process.env.DATABASE_URL,
+      ssl: {
+        rejectUnauthorized: true,
+        ...(process.env.DATABASE_CA_CERT ? { ca: process.env.DATABASE_CA_CERT } : {}),
+      },
+    })
   : null
 
 export async function query<T = Record<string, unknown>>(

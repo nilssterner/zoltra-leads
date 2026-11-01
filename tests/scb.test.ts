@@ -1,0 +1,616 @@
+import { fetchCalls, mockFetch, resetFetchCalls } from './setup'
+import { test, before, after, beforeEach } from 'node:test'
+import assert from 'node:assert/strict'
+import { request, startTestDatabase, startMockClaude, load, createVerifiedUser, type TestDb } from './helpers'
+import { mockScbResponse } from '@/lib/mock/scb'
+import type * as AuthRoute from '@/app/api/auth/[...all]/route'
+import type * as FindLeadsRoute from '@/app/api/find-leads/route'
+import type * as LeadsRoute from '@/app/api/leads/route'
+import type * as LeadItemRoute from '@/app/api/leads/[id]/route'
+import type * as ExportRoute from '@/app/api/account/export/route'
+import type * as GenerateEmailRoute from '@/app/api/generate-email/route'
+import type * as Scb from '@/lib/leads/scb'
+import type * as Sources from '@/lib/leads/sources'
+import type * as BranchesRoute from '@/app/api/find-leads/branches/route'
+import type * as ContactRoute from '@/app/api/find-leads/contact/route'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import LeadCard from '@/components/LeadCard'
+import { findSelectedLead, buildLeadContext, enrichedAfterSave } from '@/lib/leads/selection'
+import type * as ScbSearch from '@/lib/leads/scbSearch'
+import type { LeadResult } from '@/lib/types'
+import { websiteFromEmail, pageMatchesCompany, extractPhone, verifiedWebsite, websitesFromName, robotsAllows, clearRobotsCache } from '@/lib/leads/websiteContact'
+
+// SCB:s företagsregister som alternativ leadkälla: mockade SCB-svar i API v1-format, inga riktiga anrop.
+
+const SCB = 'https://apiafr.scb.se/v1'
+let db: TestDb
+let stopDb: () => Promise<void>
+let claude: Awaited<ReturnType<typeof startMockClaude>>
+let authRoute: typeof AuthRoute
+let findLeads: typeof FindLeadsRoute.POST
+let scb: typeof Scb
+let sources: typeof Sources
+const scbHeaders: string[] = []
+let override: ((path: string) => Response | undefined | Promise<Response>) | null = null
+// Företagens egna webbplatser i testerna (ingen riktig nätverkstrafik)
+const WEBSITES: Record<string, string> = {
+  'https://hamnen.example/': '<footer>Restaurang Hamnen AB · Org.nr 556000-0001 · <a href="tel:031-999 99 99">Ring oss</a></footer>',
+  'https://kvarnen.example/': '<h1>Café Kvarnen</h1><a href="tel:+46 31 123 45 67">Ring</a> <a href="mailto:boka@kvarnen.example">Mejla</a>',
+  'https://telefonsparr.example/': '<p>Bistro Telefonspärr</p><a href="tel:031-555 55 55">Ring</a>',
+}
+
+// "caféverksamhet" saknar synonymlista och matchas mot testdatans klartext (kod 56301)
+const SEARCH = { leadIndustry: 'restauranger, caféverksamhet', searchCity: 'Göteborg', searchRadiusKm: 25 }
+const params = (id: string) => ({ params: Promise.resolve({ id }) })
+
+before(async () => {
+  claude = await startMockClaude()
+  const started = await startTestDatabase()
+  db = started.db
+  stopDb = started.stop
+  Object.assign(process.env, { SCB_API_KEY: 'test-scb-nyckel', ZOLTRA_SCB_MIN_INTERVAL_MS: '0', ZOLTRA_LEAD_SOURCE: 'scb' })
+  authRoute = load('@/app/api/auth/[...all]/route')
+  findLeads = load<typeof FindLeadsRoute>('@/app/api/find-leads/route').POST
+  scb = load('@/lib/leads/scb')
+  sources = load('@/lib/leads/sources')
+})
+after(async () => {
+  for (const key of ['SCB_API_KEY', 'ZOLTRA_SCB_MIN_INTERVAL_MS', 'ZOLTRA_LEAD_SOURCE']) delete process.env[key]
+  mockFetch(null)
+  await stopDb()
+  await claude.stop()
+})
+beforeEach(() => {
+  resetFetchCalls()
+  scbHeaders.length = 0
+  override = null
+  scb.clearScbCache()
+  clearRobotsCache()
+  process.env.SCB_API_KEY = 'test-scb-nyckel'
+  mockFetch((url, init) => {
+    if (WEBSITES[url] !== undefined) return new Response(WEBSITES[url], { headers: { 'content-type': 'text/html' } })
+    if (!url.startsWith(SCB)) return undefined
+    scbHeaders.push(new Headers(init?.headers).get('x-api-key') ?? '')
+    const path = url.slice(SCB.length)
+    return override?.(path) ?? mockScbResponse(path)
+  })
+})
+
+async function creditsUsed(email: string): Promise<number> {
+  const { rows } = await db.query<{ c: number }>(
+    `SELECT COALESCE(SUM(u.credits_used), 0)::int AS c FROM usage_counters u JOIN users ON users.id = u.user_id WHERE users.email = $1`, [email]
+  )
+  return rows[0].c
+}
+
+test('standard är Google Places; SCB väljs bara med ZOLTRA_LEAD_SOURCE=scb', () => {
+  delete process.env.ZOLTRA_LEAD_SOURCE
+  assert.equal(sources.activeLeadSource(), 'google_places')
+  process.env.ZOLTRA_LEAD_SOURCE = 'okänd'
+  assert.equal(sources.activeLeadSource(), 'google_places')
+  process.env.ZOLTRA_LEAD_SOURCE = 'scb'
+  assert.equal(sources.activeLeadSource(), 'scb')
+  // Äldre sparade leads utan källa räknas som Google Places
+  assert.equal(sources.sourcePolicy(null).id, 'google_places')
+  assert.equal(sources.SOURCE_POLICIES.scb.licenseStatus, 'overifierad')
+})
+
+test('SCB-sökning: bransch och kommun, paginering, dubbletter, spärrar och saknade fält – 10 krediter', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'scb-sok@example.se')
+  const res = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
+  assert.equal(res.status, 200)
+  const data = await res.json()
+  type Lead = { id: string; name: string; phone: string; email: string | null; website: string; sourceId: string; source: string; address: string; matchReason: string | null; industry: string | null; sizeClass: string | null; contactStatus: string }
+  const leads = data.leads as Lead[]
+  const byName = (n: string) => leads.find(l => l.name.startsWith(n))!
+
+  // Restaurang + café i Göteborg; livsmedelshandel, enskild firma och reklamspärrad tas bort; dubbletten 1001 en gång
+  assert.deepEqual(leads.map(l => l.id).sort(), ['scb:1001', 'scb:1002', 'scb:1005', 'scb:1007'])
+  assert.equal(leads[0].id, 'scb:1001', 'störst storleksklass först')
+  assert.ok(leads.every(l => l.sourceId === 'scb' && l.source === 'SCB:s företagsregister' && l.website === ''))
+  assert.ok(!leads.some(l => /Anna Andersson|Reklamspärrad|Livs/.test(l.name)))
+
+  const hamnen = byName('Restaurang Hamnen')
+  assert.equal(hamnen.address, 'Testgatan 1, 411 01 Göteborg')
+  // Registrerad bransch och storleksklass är verifierade uppgifter – inte en AI-bedömning
+  assert.equal(hamnen.industry, 'Restaurangverksamhet (testdata)')
+  assert.equal(hamnen.sizeClass, '20-49 anställda (testdata)')
+  assert.equal(hamnen.matchReason, null)
+  // Kontaktuppgifter hämtas först efter att resultatet visats (inga detaljanrop i sökningen)
+  assert.ok(leads.every(l => l.contactStatus === 'pending' && l.phone === '' && l.email === null))
+  assert.ok(!fetchCalls.some(u => u.endsWith('/full')), 'inga detaljanrop under sökningen')
+  assert.equal(data.sourceUpdatedAt, '2026-10-28T03:03:47Z')
+  // Saknad benämning hämtas från juridisk enhet
+  assert.equal(leads.find(l => l.id === 'scb:1007')!.name, 'Namnlösa Restaurangen AB (testdata)')
+
+  assert.equal(await creditsUsed('scb-sok@example.se'), 10)
+  // Bara SCB anropas, alltid med nyckeln i headern – aldrig Google eller Claude
+  assert.ok(fetchCalls.length > 0 && fetchCalls.every(u => u.startsWith(SCB)))
+  assert.ok(fetchCalls.some(u => u.includes('cursorId=2')), 'andra sidan hämtas')
+  assert.ok(scbHeaders.every(h => h === 'test-scb-nyckel'))
+  assert.equal(claude.prompts.length, 0)
+  assert.ok(!JSON.stringify(data).includes('test-scb-nyckel'), 'nyckeln lämnar aldrig servern')
+})
+
+test('SCB-sökning: tomt resultat är en genomförd sökning; okänd kommun eller bransch kostar inget', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'scb-tom@example.se')
+  const empty = await findLeads(request('/api/find-leads', { body: { ...SEARCH, searchCity: 'Stockholm' }, cookie }))
+  assert.equal(empty.status, 200)
+  const data = await empty.json()
+  assert.deepEqual(data.leads, [])
+  assert.match(data.message, /Inga arbetsställen hittades i Stockholm kommun/)
+  assert.equal(await creditsUsed('scb-tom@example.se'), 10)
+
+  const city = await findLeads(request('/api/find-leads', { body: { ...SEARCH, searchCity: 'Atlantis' }, cookie }))
+  assert.equal(city.status, 400)
+  assert.match((await city.json()).error, /Kunde inte hitta kommunen "Atlantis"/)
+  const industry = await findLeads(request('/api/find-leads', { body: { ...SEARCH, leadIndustry: 'rymdfärjor' }, cookie }))
+  assert.equal(industry.status, 400)
+  assert.equal(await creditsUsed('scb-tom@example.se'), 10)
+})
+
+test('SCB-fel (429, 401, 500, saknad nyckel) ger 503 och krediterna återförs', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'scb-fel@example.se')
+  for (const status of [429, 401, 500]) {
+    scb.clearScbCache()
+    override = path => (path.startsWith('/arbetsstallen/kommun/1480?') ? new Response('{}', { status }) : undefined)
+    const res = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
+    assert.equal(res.status, 503, `SCB ${status}`)
+    assert.match((await res.json()).error, /SCB:s företagsregister svarar inte/)
+    assert.equal(await creditsUsed('scb-fel@example.se'), 0, `återfört efter ${status}`)
+  }
+
+  scb.clearScbCache()
+  override = null
+  resetFetchCalls()
+  delete process.env.SCB_API_KEY
+  const noKey = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
+  assert.equal(noKey.status, 503)
+  assert.equal(fetchCalls.length, 0)
+  assert.equal(await creditsUsed('scb-fel@example.se'), 0)
+})
+
+test('sparade SCB-leads får källa, syns bara för ägaren och följer källans policy vid export', async () => {
+  const leadsRoute = load<typeof LeadsRoute>('@/app/api/leads/route')
+  const anna = await createVerifiedUser(authRoute, 'scb-anna@example.se')
+  const bo = await createVerifiedUser(authRoute, 'scb-bo@example.se')
+  const save = await leadsRoute.POST(request('/api/leads', {
+    body: { name: 'Restaurang Hamnen (testdata)', email: 'info@hamnen.example', placeId: 'scb:1001', address: 'Testgatan 1', source: 'scb' },
+    cookie: anna,
+  }))
+  assert.equal(save.status, 201)
+  const saved = (await save.json()).lead
+  assert.equal(saved.source, 'scb')
+  assert.equal(saved.place_id, 'scb:1001')
+
+  // Kontoisolering
+  assert.deepEqual((await (await leadsRoute.GET(request('/api/leads', { cookie: bo }))).json()).leads, [])
+  await load<typeof LeadItemRoute>('@/app/api/leads/[id]/route').DELETE(request(`/api/leads/${saved.id}`, { method: 'DELETE', cookie: bo }), params(saved.id))
+  assert.equal((await db.query('SELECT 1 FROM lead_contacts WHERE id = $1', [saved.id])).rows.length, 1)
+
+  const exportData = async () => (await (await load<typeof ExportRoute>('@/app/api/account/export/route').POST(
+    request('/api/account/export', { body: { password: 'säkert-lösenord-123' }, cookie: anna })
+  )).json()).savedLeads as { source: string }[]
+  assert.deepEqual((await exportData()).map(l => l.source), ['scb'])
+
+  // Policyn styr: utan exporträtt utelämnas leadet, utan lagringsrätt nekas sparandet
+  const policy = sources.SOURCE_POLICIES.scb
+  try {
+    policy.export = false
+    assert.deepEqual(await exportData(), [])
+    policy.store = false
+    const denied = await leadsRoute.POST(request('/api/leads', { body: { name: 'X', placeId: 'scb:1002', source: 'scb' }, cookie: anna }))
+    assert.equal(denied.status, 403)
+  } finally {
+    policy.export = true
+    policy.store = true
+  }
+})
+
+test('källans AI-policy styr om leadkontext skickas till mejlgeneratorn; krediter som tidigare', async () => {
+  const generate = load<typeof GenerateEmailRoute>('@/app/api/generate-email/route').POST
+  const cookie = await createVerifiedUser(authRoute, 'scb-ai@example.se')
+  claude.respond(() => ({ status: 200, text: JSON.stringify({
+    customerAnalysis: 'Analys.', linkedinMessage: 'Hej.', followUpEmail: 'Uppföljning.',
+    emails: [{ subject: 'A', body: 'Ett' }, { subject: 'B', body: 'Två' }, { subject: 'C', body: 'Tre' }],
+  }) }))
+  const body = {
+    companyName: 'Test AB', companyDescription: 'Kaffe', prospectName: 'Restaurang Hamnen (testdata)',
+    tone: 'Professionell', length: 'Kort', language: 'Svenska', cta: 'Boka möte',
+    leadContext: '- SCB-KONTEXT Testgatan 1', leadSource: 'scb',
+  }
+  const policy = sources.SOURCE_POLICIES.scb
+  try {
+    policy.ai = false
+    assert.equal((await generate(request('/api/generate-email', { body, cookie }))).status, 200)
+    assert.ok(!claude.prompts.at(-1)!.includes('SCB-KONTEXT'))
+  } finally {
+    policy.ai = true
+  }
+  assert.equal((await generate(request('/api/generate-email', { body, cookie }))).status, 200)
+  assert.ok(claude.prompts.at(-1)!.includes('SCB-KONTEXT'))
+  assert.equal(await creditsUsed('scb-ai@example.se'), 2)
+})
+
+test('enskilda näringsidkare känns igen på personnummerformat', () => {
+  assert.equal(scb.isNaturalPerson('198001011234'), true)
+  assert.equal(scb.isNaturalPerson('165560000001'), false)
+  assert.equal(scb.isNaturalPerson('5560000001'), false)
+  assert.equal(scb.isNaturalPerson(undefined), true)
+})
+
+test('lokalt mockläge använder testdata utan nätverksanrop', async () => {
+  const saved = { NODE_ENV: process.env.NODE_ENV, ZOLTRA_MOCK_EXTERNAL: process.env.ZOLTRA_MOCK_EXTERNAL }
+  Object.assign(process.env, { NODE_ENV: 'development', ZOLTRA_MOCK_EXTERNAL: '1' })
+  delete process.env.SCB_API_KEY
+  try {
+    const kommun = await scb.findKommun('göteborgs kommun')
+    assert.equal(kommun?.kod, undefined, 'genitiv-s matchas inte – kräver exakt kommunnamn')
+    const result = await scb.searchScbWorkplaces({ kod: '1480', namn: 'Göteborg' }, [{ kod: '56110', namn: 'Restaurangverksamhet (testdata)' }])
+    assert.ok(result.leads.length > 0)
+    assert.equal(result.excluded.naturalPersons, 1)
+    assert.equal(result.excluded.advertisingBlocked, 1)
+    assert.equal(fetchCalls.length, 0)
+  } finally {
+    Object.assign(process.env, { NODE_ENV: saved.NODE_ENV })
+    if (saved.ZOLTRA_MOCK_EXTERNAL === undefined) delete process.env.ZOLTRA_MOCK_EXTERNAL
+  }
+})
+
+test('tidsgräns hos SCB: 503 med säker serverlogg, inga krediter dras', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'scb-timeout@example.se')
+  override = path => {
+    if (!path.startsWith('/arbetsstallen/kommun/1480?')) return undefined
+    throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+  }
+  const logged: unknown[][] = []
+  const original = console.error
+  console.error = (...args: unknown[]) => { logged.push(args) }
+  try {
+    const res = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
+    assert.equal(res.status, 503)
+    assert.match((await res.json()).error, /SCB:s företagsregister svarar inte just nu/)
+  } finally {
+    console.error = original
+  }
+  assert.equal(await creditsUsed('scb-timeout@example.se'), 0)
+  const entry = logged.find(a => a[0] === '[zoltra] SCB-fel:')?.[1] as { status: number; message: string; path: string }
+  assert.equal(entry.status, 0)
+  assert.match(entry.message, /tidsgräns 45 s/)
+  assert.match(entry.path, /^\/arbetsstallen\/kommun\/1480\?limit=5000/)
+  assert.ok(!JSON.stringify(logged).includes('test-scb-nyckel'), 'nyckeln loggas aldrig')
+})
+
+test('SCB:s felbesked loggas utan nyckel och anropen hålls under 5 per sekund', async () => {
+  override = path => (path.startsWith('/kodtabeller/kommunkoder') ? new Response(JSON.stringify({ title: 'Unauthorized', detail: 'Invalid or missing API key.' }), { status: 401 }) : undefined)
+  await assert.rejects(scb.findKommun('Göteborg'), (err: InstanceType<typeof scb.ScbError>) =>
+    err.status === 401 && err.detail === 'Unauthorized: Invalid or missing API key.' && !JSON.stringify(err).includes('test-scb-nyckel'))
+
+  override = null
+  scb.clearScbCache()
+  process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = '220'
+  try {
+    const started = Date.now()
+    await Promise.all(Array.from({ length: 6 }, () => scb.scbGet('/arbetsstallen/kommun/1480/count')))
+    // 6 anrop med minst 220 ms mellanrum (≈ 4,5 per sekund) tar minst 5 × 220 ms
+    assert.ok(Date.now() - started >= 5 * 220 - 20, `för snabbt: ${Date.now() - started} ms`)
+    // Det gemensamma taket (alla serverinstanser) ligger i databasen
+    const { rows } = await db.query<{ count: number }>(`SELECT count FROM api_rate_limits WHERE key = 'scb:global'`)
+    assert.ok(rows.length === 1 && rows[0].count >= 1)
+  } finally {
+    process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = '0'
+  }
+})
+
+test('kontaktuppgifter per företag: verifierade, saknade, spärrade och ej tillgängliga – kräver inloggning', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'scb-kontakt@example.se')
+  const contact = load<typeof ContactRoute>('@/app/api/find-leads/contact/route').POST
+  const get = async (id: unknown, c: string | null = cookie) => {
+    const res = await contact(request('/api/find-leads/contact', { body: { id }, cookie: c ?? undefined }))
+    return { status: res.status, body: await res.json() }
+  }
+  assert.equal((await get('scb:1001', null)).status, 401)
+  assert.equal((await get('1001')).status, 400)
+  assert.equal((await get('scb:abc')).status, 400)
+
+  // SCB-uppgifter behålls; webbplatsen bekräftas via organisationsnummer på sidan
+  assert.deepEqual((await get('scb:1001')).body, { contactStatus: 'loaded',
+    phone: { value: '031-100 10 01', status: 'verified', source: 'scb', scope: 'workplace' }, email: { value: 'info@hamnen.example', status: 'verified', source: 'scb', scope: 'workplace' },
+    website: { value: 'https://hamnen.example/', status: 'verified', source: 'website' } })
+  // Saknad telefon kompletteras från den bekräftade webbplatsens tel:-länk (källa: webbplats)
+  assert.deepEqual((await get('scb:1002')).body, { contactStatus: 'loaded',
+    phone: { value: '+46 31 123 45 67', status: 'verified', source: 'website', scope: 'company' }, email: { value: 'kontakt@kvarnen.example', status: 'verified', source: 'scb', scope: 'workplace' },
+    website: { value: 'https://kvarnen.example/', status: 'verified', source: 'website' } })
+  // Spärrad telefon fylls aldrig i från webbplatsen
+  const bistro = (await get('scb:1005')).body
+  assert.deepEqual(bistro.phone, { value: null, status: 'blocked' })
+  assert.equal(bistro.website.value, 'https://telefonsparr.example/')
+  // Ingen e-post hos SCB: ingen webbplats och inget gissat
+  // Ingen e-post hos SCB: det juridiska namnet (Namnlösa Restaurangen AB) prövas, men webbplatsen finns inte – inget gissas
+  assert.deepEqual((await get('scb:1007')).body, { contactStatus: 'loaded',
+    phone: { value: null, status: 'missing' }, email: { value: null, status: 'missing' }, website: { value: null, status: 'missing', reason: 'not_reachable' } })
+  assert.ok(fetchCalls.some(u => u.endsWith('/juridiskaenheter/165560000007')), 'juridiskt namn som reserv')
+  assert.ok(fetchCalls.includes('https://namnlosarestaurangen.se/'))
+  // Enskild firma och reklamspärrat arbetsställe lämnas aldrig ut
+  assert.deepEqual((await get('scb:1003')).body, { contactStatus: 'unavailable' })
+  assert.deepEqual((await get('scb:1004')).body, { contactStatus: 'unavailable' })
+  assert.deepEqual((await get('scb:9999')).body, { contactStatus: 'unavailable' })
+  assert.equal(await creditsUsed('scb-kontakt@example.se'), 0, 'kostar inga krediter')
+})
+
+test('branscher före sökningen: förhandsvisning, användarens val styr sökningen, okända koder ignoreras', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'scb-bransch@example.se')
+  const branches = load<typeof BranchesRoute>('@/app/api/find-leads/branches/route').GET
+  const preview = async (q: string) => (await (await branches(request(`/api/find-leads/branches?q=${encodeURIComponent(q)}`, { cookie }))).json())
+  assert.equal((await branches(request('/api/find-leads/branches?q=bageri'))).status, 401)
+
+  const p = await preview('restaurang, caféverksamhet')
+  assert.equal(p.source, 'scb')
+  // Kända sökord ger bara sina kontrollerade koder: inte hotell med restaurangrörelse
+  assert.ok(p.branches.some((b: { kod: string }) => b.kod === '56110'))
+  assert.ok(!p.branches.some((b: { kod: string }) => b.kod === '55101'), 'hotell följer inte med "restaurang"')
+  assert.ok(p.branches.some((b: { kod: string }) => b.kod === '56301'), 'fritextmatchning för ord utan synonymlista')
+
+  // Användaren har valt bort restaurang: bara kaféer
+  const res = await findLeads(request('/api/find-leads', { body: { ...SEARCH, sniCodes: ['56301'] }, cookie }))
+  assert.equal(res.status, 200)
+  const data = await res.json()
+  assert.deepEqual(data.leads.map((l: { id: string }) => l.id), ['scb:1002'])
+  assert.deepEqual(data.branches, [{ kod: '56301', namn: 'Caféverksamhet (testdata)' }])
+
+  // Bara okända eller ogiltiga koder: ingen sökning och inga krediter
+  const bad = await findLeads(request('/api/find-leads', { body: { ...SEARCH, sniCodes: ['99999', 'x'] }, cookie }))
+  assert.equal(bad.status, 400)
+  assert.equal(await creditsUsed('scb-bransch@example.se'), 10)
+})
+
+test('kodtabeller: ett nytt försök vid nätverksfel, inte vid HTTP-fel', async () => {
+  let failures = 1
+  override = path => {
+    if (path === '/kodtabeller/kommunkoder' && failures-- > 0) throw Object.assign(new TypeError('fetch failed'), { name: 'TypeError' })
+    return undefined
+  }
+  assert.equal((await scb.findKommun('Göteborg'))?.kod, '1480')
+  scb.clearScbCache()
+  override = path => (path === '/kodtabeller/kommunkoder' ? new Response('{}', { status: 500 }) : undefined)
+  await assert.rejects(scb.findKommun('Göteborg'))
+  assert.equal(fetchCalls.filter(u => u.endsWith('/kodtabeller/kommunkoder')).length, 3, '1 + 1 nytt försök, sedan 1 utan nytt försök')
+})
+
+test('leadkortet märker källa, AI-bedömning, beräknade värden och saknade uppgifter', () => {
+  const base = { id: 'scb:1', name: 'Bageri AB', address: 'Storgatan 1, 521 41 Falköping', phone: '', website: '', email: null, rating: null,
+    reviewCount: null, googleMapsUrl: '', source: 'SCB:s företagsregister', distanceKm: null, isBestMatch: false, matchReason: null,
+    sourceId: 'scb' as const, industry: 'Detaljhandel med bröd', sizeClass: '5-9 anställda' }
+  const text = (lead: object) => renderToStaticMarkup(createElement(LeadCard, { lead: lead as never })).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+  const pending = text({ ...base, contactStatus: 'pending' })
+  assert.match(pending, /Detaljhandel med bröd · 5-9 anställda Källa: SCB/)
+  assert.match(pending, /Hämtar kontaktuppgifter/)
+  assert.ok(!/Ingen bekräftad webbplats/.test(pending), 'saknad webbplats visas först när uppslaget är klart')
+  const loaded = text({ ...base, contactStatus: 'loaded', email: 'info@bageri.example', emailStatus: 'verified', emailSource: 'scb', phoneStatus: 'blocked',
+    website: 'https://bageri.example/', websiteSource: 'website' })
+  assert.match(loaded, /Telefon spärrad för marknadsföring/)
+  assert.match(loaded, /info@bageri\.example Källa: SCB/)
+  assert.match(loaded, /Öppna hemsida ↗ Källa: företagets webbplats/)
+  assert.match(text({ ...base, contactStatus: 'loaded', phone: '031-12 34 56', phoneStatus: 'verified', phoneSource: 'website' }), /031-12 34 56 Källa: företagets webbplats.*Ingen bekräftad webbplats/)
+  assert.match(text({ ...base, contactStatus: 'loaded', phoneStatus: 'missing', emailStatus: 'missing' }), /Telefon saknas i registret.*E-post saknas i registret/)
+  const google = text({ ...base, sourceId: 'google_places', source: 'Google Places', industry: null, sizeClass: null, matchReason: 'Nära centrum', distanceKm: 1.24 })
+  assert.match(google, /AI-bedömning: Nära centrum/)
+  assert.match(google, /≈ 1,2 km bort \(beräknat\)/)
+  assert.ok(!/Källa: SCB|Ingen bekräftad webbplats/.test(google))
+})
+
+test('webbplatskontroll: bara företagsdomäner, namn eller organisationsnummer måste matcha, inga gissade nummer', () => {
+  assert.equal(websiteFromEmail('info@bageri.se'), 'https://bageri.se/')
+  for (const e of ['anna@gmail.com', 'kalle@hotmail.se', 'x@telia.com', 'ogiltig', null]) assert.equal(websiteFromEmail(e), null, String(e))
+
+  const page = '<footer>Systrarnas Konditori &amp; Bageri i Falköping AB, org.nr 559123-4567</footer>'
+  assert.equal(pageMatchesCompany(page, 'Systrarnas Konditori & Bageri i Falköping AB', null), true, 'HTML-entiteter avkodas')
+  assert.equal(pageMatchesCompany(page, 'Okänt namn', '165591234567'), true, 'organisationsnummer räcker')
+  assert.equal(pageMatchesCompany('<h1>Mössebergsbagaren</h1>', 'Mössebergsbagaren Aktiebolag', null), true, 'bolagsform ignoreras')
+  // Liknande namn blandas inte ihop
+  assert.equal(pageMatchesCompany('<h1>Hamnen Bygg AB</h1>', 'Restaurang Hamnen AB', null), false)
+  assert.equal(pageMatchesCompany('<h1>Restaurang Hamnen Norra</h1>', 'Restaurang Hamnen', '165560000001'), true)
+  assert.equal(pageMatchesCompany('<p>Bar</p>', 'Bar', null), false, 'för korta namn räcker inte')
+
+  assert.equal(extractPhone('<a href="tel:031-12 34 56">Ring</a>'), '031-12 34 56')
+  assert.equal(extractPhone('<a href="tel:+46701234567">Ring</a>'), '+46701234567')
+  assert.equal(extractPhone('<p>Ring 031-12 34 56</p>'), '031-12 34 56', 'nummer direkt efter Ring/Tel/Telefon')
+  assert.equal(extractPhone('<p>Öppet 10–18. 031-12 34 56</p>'), null, 'nummer utan etikett tolkas inte')
+  assert.equal(extractPhone('<a href="tel:+1 555 123 4567">US</a>'), null, 'bara svenska nummer')
+})
+
+test('radie: 10 km ger bara sökkommunen, 50 km även närliggande kommuner – närmast först', async () => {
+  const near10 = await scb.kommunerWithinRadius({ kod: '1499', namn: 'Falköping' }, 10)
+  assert.deepEqual(near10.map(k => k.kod), ['1499'])
+  const near50 = await scb.kommunerWithinRadius({ kod: '1499', namn: 'Falköping' }, 50)
+  assert.deepEqual(near50.map(k => k.namn), ['Falköping', 'Skövde'])
+  assert.ok(near50[1].km > 20 && near50[1].km < 40, `Skövde ${near50[1].km} km`)
+  assert.ok(!near50.some(k => k.kod === '1480'), 'Göteborg ligger över 50 km bort')
+
+  const cookie = await createVerifiedUser(authRoute, 'scb-radie@example.se')
+  const search = async (km: number) => (await (await findLeads(request('/api/find-leads', {
+    body: { leadIndustry: 'restaurang', searchCity: 'Falköping', searchRadiusKm: km }, cookie,
+  }))).json())
+  const ten = await search(10)
+  assert.deepEqual(ten.leads.map((l: { id: string }) => l.id), ['scb:1101', 'scb:1102'], 'exakt dubblett (1103) borttagen, annan adress (1102) behållen')
+  assert.match(ten.message, /i Falköping kommun/)
+  const fifty = await search(50)
+  assert.deepEqual(fifty.leads.map((l: { id: string }) => l.id), ['scb:1101', 'scb:1102', 'scb:1201'], 'sökkommunen först, sedan grannkommunen')
+  assert.match(fifty.message, /i Falköping och närliggande kommuner \(Skövde\)/)
+  assert.equal(await creditsUsed('scb-radie@example.se'), 20, '10 krediter per sökning som tidigare')
+})
+
+test('webbplats: kontaktsidan kan bekräfta företaget, telefon efter "Tel:" godtas, orsak när inget bekräftas', async () => {
+  WEBSITES['https://nyttbageri.example/'] = '<h1>Välkommen!</h1><p>Färskt bröd varje dag.</p>'
+  WEBSITES['https://nyttbageri.example/kontakt'] = '<p>Nytt Bageri AB, org.nr 559000-1234</p><p>Tel: 0515-12 34 56</p>'
+  const ok = await verifiedWebsite('info@nyttbageri.example', 'Nytt Bageri AB', '165590001234')
+  assert.equal(ok.url, 'https://nyttbageri.example/')
+  assert.equal(extractPhone('html' in ok ? ok.html : ''), '0515-12 34 56')
+
+  // Liknande namn på en annan sida bekräftar inte
+  WEBSITES['https://annat.example/'] = '<h1>Nytt Bageri Göteborg</h1>'
+  assert.deepEqual(await verifiedWebsite('info@annat.example', 'Nytt Bageri Falköping AB', '165590009999'), { url: null, reason: 'not_confirmed' })
+  // Gmail-adress: namnet prövas i stället (nyttbageri.se finns inte här); för kort namn ger ingen kandidat alls
+  assert.deepEqual(await verifiedWebsite('info@gmail.com', 'Kvarnbergets Bröd AB', null), { url: null, reason: 'not_reachable' })
+  assert.ok(fetchCalls.includes('https://kvarnbergetsbrod.se/') && fetchCalls.includes('https://www.kvarnbergetsbrod.se/'), 'även www. prövas')
+  assert.deepEqual(await verifiedWebsite('info@gmail.com', 'AB', null), { url: null, reason: 'no_company_email' })
+  assert.deepEqual(await verifiedWebsite('info@finnsinte.example', 'Nytt Bageri AB', null), { url: null, reason: 'not_reachable' })
+  assert.equal(extractPhone('<p>Org.nr 559000-1234, Bankgiro 123-4567</p>'), null, 'organisations- och bankgironummer är inte telefon')
+})
+
+test('robots.txt följs: förbjudna sidor hämtas aldrig', async () => {
+  WEBSITES['https://blockerad.example/robots.txt'] = 'User-agent: *\nDisallow: /'
+  WEBSITES['https://blockerad.example/'] = '<p>Blockerad AB 556000-0000</p>'
+  assert.equal(await robotsAllows('https://blockerad.example/'), false)
+  assert.deepEqual(await verifiedWebsite('info@blockerad.example', 'Blockerad AB', '165560000000'), { url: null, reason: 'not_reachable' })
+  assert.ok(!fetchCalls.includes('https://blockerad.example/'), 'startsidan hämtades inte')
+
+  WEBSITES['https://delvis.example/robots.txt'] = 'User-agent: *\nDisallow: /kontakt\n\nUser-agent: ZoltraBot\nAllow: /'
+  assert.equal(await robotsAllows('https://delvis.example/kontakt'), true, 'egen grupp för ZoltraBot gäller före *')
+  WEBSITES['https://strikt.example/robots.txt'] = 'User-agent: *\nDisallow: /kontakt\nAllow: /kontakt/info'
+  assert.equal(await robotsAllows('https://strikt.example/kontakt'), false)
+  assert.equal(await robotsAllows('https://strikt.example/kontakt/info'), true, 'längsta regeln vinner')
+  assert.equal(await robotsAllows('https://saknar-robots.example/'), true, 'ingen robots.txt: tillåtet')
+})
+
+test('webbplats från företagsnamn: organisationsnummer bekräftar, namn + ort är obekräftat, enbart namn avvisas', async () => {
+  assert.deepEqual(websitesFromName('Mössebergsbagaren Aktiebolag'), ['https://mossebergsbagaren.se/'])
+  assert.deepEqual(websitesFromName('Systrarnas Café AB'), ['https://systrarnascafe.se/', 'https://systrarnas-cafe.se/'])
+  // Inga kandidater för namn utan särskiljande ord: allmänna ord, ort eller bolagsform
+  for (const name of ['Café Två AB', 'AB', 'FALKÖPING', 'Falköpings Krog', 'Bageri & Konditori AB']) assert.deepEqual(websitesFromName(name, 'Falköping'), [], name)
+
+  WEBSITES['https://mossebergsbagaren.se/'] = '<footer>Mössebergsbagaren AB · Org.nr 556123-4567</footer>'
+  const ok = await verifiedWebsite(null, 'Mössebergsbagaren Aktiebolag', '165561234567', 'Falköping')
+  assert.equal('confidence' in ok && ok.confidence, 'verified')
+  assert.equal('via' in ok && ok.via, 'name')
+
+  // Namnbaserad adress: namn + ort räcker inte längre – bara organisationsnumret bekräftar
+  WEBSITES['https://mossebergsbagaren.se/'] = '<h1>Mössebergsbagaren</h1><p>Bageri i Falköping</p>'
+  assert.deepEqual(await verifiedWebsite(null, 'Mössebergsbagaren Aktiebolag', '165561234567', 'Falköping'), { url: null, reason: 'not_confirmed' })
+
+  // SCB-kopplad e-postdomän: ett tydligt särskiljande namn räcker, även med å/ä/ö-varianter och utan bolagsform
+  WEBSITES['https://mossebergsbagaren.se/'] = '<h1>MOSSEBERGSBAGAREN</h1><a href="tel:0515-123 45">Ring</a>'
+  const viaEmail = await verifiedWebsite('info@mossebergsbagaren.se', 'Mössebergsbagaren Aktiebolag', '165561234567', 'Falköping')
+  assert.equal('confidence' in viaEmail && viaEmail.confidence, 'verified')
+  // Tvetydigt: kort eller allmänt ord räcker inte ens för SCB-kopplad domän
+  WEBSITES['https://nyttbageri.example/'] = '<h1>Nytt Bageri Göteborg</h1>'
+  assert.deepEqual(await verifiedWebsite('info@nyttbageri.example', 'Nytt Bageri Falköping AB', '165590009999', 'Falköping'), { url: null, reason: 'not_confirmed' })
+})
+
+test('kontaktrutten: namnbaserad webbplats kräver organisationsnummer; telefon bara från verifierad webbplats', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'scb-namnwebb@example.se')
+  const contact = load<typeof ContactRoute>('@/app/api/find-leads/contact/route').POST
+  const get = async (id: string) => (await contact(request('/api/find-leads/contact', { body: { id }, cookie }))).json()
+
+  // Skövde Restaurang: namnet saknar särskiljande ord (ort + bransch) – inga gissade adresser, inget hämtas
+  const generic = await get('scb:1201')
+  assert.deepEqual(generic.website, { value: null, status: 'missing', reason: 'no_company_email' })
+  assert.ok(!fetchCalls.some(u => /skovde/.test(u)), 'ingen kandidat för ort + bransch')
+
+  // Namnlösa Restaurangen AB (juridiskt namn): sidan med namn och ort men utan org.nr avvisas
+  WEBSITES['https://namnlosarestaurangen.se/'] = '<h1>Namnlösa Restaurangen</h1><p>Göteborg</p><p>Telefon: 031-11 22 33</p>'
+  const unsure = await get('scb:1007')
+  assert.deepEqual(unsure.website, { value: null, status: 'missing', reason: 'not_confirmed' })
+  assert.deepEqual(unsure.phone, { value: null, status: 'missing' }, 'telefon från overifierad sida används inte')
+
+  // Med organisationsnumret på sidan: verifierad webbplats och telefon, källa webbplatsen
+  WEBSITES['https://namnlosarestaurangen.se/'] = '<h1>Namnlösa Restaurangen AB</h1><p>Org.nr 556000-0007</p><p>Telefon: 031-11 22 33</p>'
+  const ok = await get('scb:1007')
+  assert.deepEqual(ok.website, { value: 'https://namnlosarestaurangen.se/', status: 'verified', source: 'website' })
+  assert.deepEqual(ok.phone, { value: '031-11 22 33', status: 'verified', source: 'website', scope: 'company' })
+})
+
+test('samma företag: exakta dubbletter bort, arbetsställen på olika adresser kvar med antal; webbplatsens nummer märks som företagsnivå', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'scb-dubbletter@example.se')
+  const data = await (await findLeads(request('/api/find-leads', { body: { leadIndustry: 'restaurang', searchCity: 'Falköping', searchRadiusKm: 10 }, cookie }))).json()
+  type Lead = { id: string; orgNr: string | null; workplaceCount: number | null; address: string }
+  const leads = data.leads as Lead[]
+  assert.deepEqual(leads.map(l => [l.id, l.orgNr, l.workplaceCount]), [['scb:1101', '556000-1101', 2], ['scb:1102', '556000-1101', 2]])
+  assert.notEqual(leads[0].address, leads[1].address)
+  assert.equal(await creditsUsed('scb-dubbletter@example.se'), 10)
+
+  // Enskilt arbetsställe utan andra i sökområdet: inget antal visas
+  const goteborg = await (await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))).json()
+  assert.ok(goteborg.leads.every((l: Lead) => l.workplaceCount === 1))
+
+  const card = (lead: object) => renderToStaticMarkup(createElement(LeadCard, { lead: { id: 'scb:1101', name: 'Falköpings Krog', address: 'Storgatan 1',
+    phone: '', website: '', email: null, rating: null, reviewCount: null, googleMapsUrl: '', source: 'SCB', distanceKm: null, isBestMatch: false,
+    matchReason: null, sourceId: 'scb', ...lead } as never })).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+  assert.match(card({ workplaceCount: 3, orgNr: '556000-1101' }), /3 arbetsställen för samma företag i sökområdet/)
+  assert.ok(!/arbetsställen för samma/.test(card({ workplaceCount: 1 })))
+  const scoped = card({ contactStatus: 'loaded', phone: '0515-11 22 33', phoneStatus: 'verified', phoneSource: 'website', phoneScope: 'company',
+    email: 'krog@falkoping.example', emailStatus: 'verified', emailSource: 'scb', emailScope: 'workplace' })
+  assert.match(scoped, /0515-11 22 33 Källa: företagets webbplats · gäller företaget/)
+  assert.match(scoped, /krog@falkoping\.example Källa: SCB(?! · gäller företaget)/)
+})
+
+test('valt lead identifieras med id: två arbetsställen med samma namn ger rätt adress i mejlets leadkontext', () => {
+  const base = { phone: '', website: '', email: null, rating: null, reviewCount: null, googleMapsUrl: '', source: 'SCB:s företagsregister', sourceId: 'scb' as const, distanceKm: null, isBestMatch: false, matchReason: null }
+  const leads: LeadResult[] = [
+    { ...base, id: 'scb:2001', name: 'Pizzeria Kedjan AB', address: 'Storgatan 1, 411 01 Göteborg', phone: '031-111 11 11' },
+    { ...base, id: 'scb:2002', name: 'Pizzeria Kedjan AB', address: 'Hamngatan 9, 431 30 Mölndal', phone: '031-222 22 22' },
+  ]
+  const chosen = findSelectedLead(leads, 'scb:2002', 'Pizzeria Kedjan AB')
+  assert.equal(chosen?.id, 'scb:2002')
+  const context = buildLeadContext(chosen)
+  assert.match(context, /Hamngatan 9/)
+  assert.match(context, /031-222 22 22/)
+  assert.ok(!context.includes('Storgatan 1') && !context.includes('031-111 11 11'), 'inget från det andra arbetsstället')
+  // Ändrat mottagarnamn eller inget val: ingen leadkontext alls (aldrig ett annat företag)
+  assert.equal(findSelectedLead(leads, 'scb:2002', 'Ett annat företag AB'), undefined)
+  assert.equal(findSelectedLead(leads, null, 'Pizzeria Kedjan AB'), undefined)
+  assert.equal(buildLeadContext(undefined), '')
+})
+
+test('sparat lead får kontaktuppgifterna när de hämtats efteråt; tomma värden skriver inte över', async () => {
+  const leadsRoute = load<typeof LeadsRoute>('@/app/api/leads/route')
+  const cookie = await createVerifiedUser(authRoute, 'scb-sparad-sen@example.se')
+  const lead = { name: 'Café Kvarnen (testdata)', placeId: 'scb:1002', address: 'Kvarngatan 2', source: 'scb' }
+  // Sparas medan kontaktuppgifterna hämtas: utan telefon och e-post
+  assert.equal((await leadsRoute.POST(request('/api/leads', { body: { ...lead, email: '', phone: '' }, cookie }))).status, 201)
+  // Klienten sparar igen när uppgifterna kommit (samma id)
+  const updated = await leadsRoute.POST(request('/api/leads', { body: { ...lead, email: 'boka@kvarnen.example', phone: '031-123 45 67', website: 'https://kvarnen.example/' }, cookie }))
+  assert.equal(updated.status, 201)
+  // Ett senare sparande utan uppgifter tar inte bort dem
+  await leadsRoute.POST(request('/api/leads', { body: { ...lead, email: '', phone: '', address: '' }, cookie }))
+  const saved = (await (await leadsRoute.GET(request('/api/leads', { cookie }))).json()).leads as { email: string; phone: string; website: string; address: string }[]
+  assert.equal(saved.length, 1, 'samma arbetsställe sparas en gång')
+  assert.deepEqual([saved[0].email, saved[0].phone, saved[0].website, saved[0].address], ['boka@kvarnen.example', '031-123 45 67', 'https://kvarnen.example/', 'Kvarngatan 2'])
+
+  // Klientens urval: bara leads som sparades under hämtningen och nu har fått uppgifterna
+  const pending = new Set(['scb:1002', 'scb:1005'])
+  const results = [{ id: 'scb:1002', contactStatus: 'loaded' }, { id: 'scb:1005', contactStatus: 'pending' }, { id: 'scb:1001', contactStatus: 'loaded' }] as LeadResult[]
+  assert.deepEqual(enrichedAfterSave(results, pending).map(l => l.id), ['scb:1002'])
+})
+
+test('tidsgräns för hela sökningen: avbryts före maxDuration med 504, krediterna återförs och låset släpps', async () => {
+  const { withDeadline, SearchTimeoutError } = load<typeof ScbSearch>('@/lib/leads/scbSearch')
+  assert.equal(await withDeadline(Promise.resolve('klar'), 1000), 'klar')
+  await assert.rejects(withDeadline(new Promise(() => {}), 5), SearchTimeoutError)
+  await assert.rejects(withDeadline(Promise.resolve('för sent'), 0), SearchTimeoutError)
+
+  const cookie = await createVerifiedUser(authRoute, 'scb-deadline@example.se')
+  // SCB:s listor svarar långsamt (som vid hög last); sökningens tidsgräns sätts kort i testet
+  override = path => path.startsWith('/arbetsstallen/') && path.includes('limit=')
+    ? new Promise(resolve => setTimeout(() => resolve(mockScbResponse(path)), 400))
+    : undefined
+  process.env.ZOLTRA_SCB_SEARCH_DEADLINE_MS = '150'
+  const original = console.error
+  console.error = () => {}
+  try {
+    const res = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
+    assert.equal(res.status, 504)
+    assert.match((await res.json()).error, /tog för lång tid.*Inga krediter har dragits/)
+  } finally {
+    console.error = original
+    delete process.env.ZOLTRA_SCB_SEARCH_DEADLINE_MS
+  }
+  assert.equal(await creditsUsed('scb-deadline@example.se'), 0)
+  // Den avbrutna sökningen håller inte kvar låset: nästa sökning går igenom
+  override = null
+  await new Promise(resolve => setTimeout(resolve, 500))
+  const next = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
+  assert.equal(next.status, 200)
+  assert.equal(await creditsUsed('scb-deadline@example.se'), 10)
+})

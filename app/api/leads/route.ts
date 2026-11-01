@@ -1,26 +1,27 @@
+import { isLeadSourceId, sourcePolicy } from '@/lib/leads/sources'
 import { NextRequest, NextResponse } from 'next/server'
-import { getSessionId } from '@/lib/db/session'
+import { getUserId } from '@/lib/db/session'
 import { query, queryOne } from '@/lib/db'
 import { LeadContact } from '@/lib/db/types'
-import { PLANS } from '@/lib/plans'
-import { deserializeQuota, DEFAULT_QUOTA, QUOTA_COOKIE } from '@/lib/quota'
+import { getUserPlan, serviceUnavailable } from '@/lib/usage'
 
-function pipelineCheck(req: NextRequest): { ok: boolean; error?: string } {
-  const raw = req.cookies.get(QUOTA_COOKIE)?.value
-  const quota = raw ? deserializeQuota(raw) : { ...DEFAULT_QUOTA }
-  const plan = PLANS[quota.planId]
+/** Planen läses från databasen. Returnerar ett nekande svar, eller null om pipelinen ingår. */
+async function pipelineCheck(userId: string): Promise<NextResponse | null> {
+  const userPlan = await getUserPlan(userId).catch(() => null)
+  if (!userPlan) return serviceUnavailable()
+  const { plan } = userPlan
   if (!plan.canViewPipeline) {
-    return { ok: false, error: `Pipeline-vy ingår inte i ${plan.name}-planen. Uppgradera till Pro Max.` }
+    return NextResponse.json({ error: `Pipeline-vy ingår inte i ${plan.name}-planen.` }, { status: 402 })
   }
-  return { ok: true }
+  return null
 }
 
 export async function GET(req: NextRequest) {
-  const userId = getSessionId(req)
+  const userId = await getUserId(req)
   if (!userId) return NextResponse.json({ leads: [] })
 
-  const check = pipelineCheck(req)
-  if (!check.ok) return NextResponse.json({ error: check.error }, { status: 402 })
+  const denied = await pipelineCheck(userId)
+  if (denied) return denied
 
   const leads = await query<LeadContact>(
     'SELECT * FROM lead_contacts WHERE user_id=$1 ORDER BY updated_at DESC',
@@ -31,19 +32,46 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const userId = getSessionId(req)
+  const userId = await getUserId(req)
   if (!userId) return NextResponse.json({ error: 'Ingen session' }, { status: 401 })
 
-  const check = pipelineCheck(req)
-  if (!check.ok) return NextResponse.json({ error: check.error }, { status: 402 })
+  const denied = await pipelineCheck(userId)
+  if (denied) return denied
 
-  const body = await req.json() as { name: string; email: string; company?: string; notes?: string }
-  if (!body.name || !body.email) return NextResponse.json({ error: 'Namn och e-post krävs' }, { status: 400 })
+  // Sparade leads innehåller bara uppgifter som användaren eller Google Places har angett
+  const body = await req.json().catch(() => ({})) as Record<string, unknown>
+  const text = (key: string, max: number) => (typeof body[key] === 'string' ? (body[key] as string).trim().slice(0, max) : '')
+  const lead = {
+    name: text('name', 200), email: text('email', 320), company: text('company', 200), notes: text('notes', 2000),
+    placeId: text('placeId', 300) || null, website: text('website', 500), phone: text('phone', 50), address: text('address', 300),
+    source: isLeadSourceId(body.source) ? body.source : (text('placeId', 300) ? 'google_places' : null),
+  }
+  // Källans policy styr om uppgifterna får sparas (lib/leads/sources.ts)
+  if (lead.source && !sourcePolicy(lead.source).store) {
+    return NextResponse.json({ error: 'Uppgifter från den här källan kan inte sparas.' }, { status: 403 })
+  }
+  if (!lead.name) return NextResponse.json({ error: 'Namn krävs' }, { status: 400 })
+  if (lead.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(lead.email)) {
+    return NextResponse.json({ error: 'Ogiltig e-postadress' }, { status: 400 })
+  }
 
-  const lead = await queryOne<LeadContact>(
-    `INSERT INTO lead_contacts (user_id, name, email, company, notes)
-     VALUES ($1,$2,$3,$4,$5) RETURNING *`,
-    [userId, body.name, body.email, body.company ?? '', body.notes ?? '']
-  )
-  return NextResponse.json({ lead }, { status: 201 })
+  try {
+    // Samma plats/arbetsställe sparas bara en gång per användare. Sparas det igen (t.ex. när kontaktuppgifterna
+    // hämtats efter att leadet sparades) fylls nya uppgifter i; tomma värden skriver aldrig över sparade.
+    const saved = await queryOne<LeadContact>(
+      `INSERT INTO lead_contacts (user_id, name, email, company, notes, place_id, website, phone, address, source)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       ON CONFLICT (user_id, place_id) WHERE place_id IS NOT NULL DO UPDATE SET
+         email = COALESCE(NULLIF(EXCLUDED.email, ''), lead_contacts.email),
+         phone = COALESCE(NULLIF(EXCLUDED.phone, ''), lead_contacts.phone),
+         website = COALESCE(NULLIF(EXCLUDED.website, ''), lead_contacts.website),
+         address = COALESCE(NULLIF(EXCLUDED.address, ''), lead_contacts.address),
+         updated_at = NOW()
+       RETURNING *`,
+      [userId, lead.name, lead.email, lead.company, lead.notes, lead.placeId, lead.website, lead.phone, lead.address, lead.source]
+    )
+    return NextResponse.json({ lead: saved }, { status: 201 })
+  } catch {
+    return serviceUnavailable()
+  }
 }

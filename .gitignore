@@ -3,5 +3,15 @@
 node_modules/
 .next/
 out/
+.test-build/
 .vercel
 .env*
+.local-db/
+.next-build-check/
+
+# Genererade filer och systemfiler
+*.tsbuildinfo
+.DS_Store
+# Certifikat och nycklar
+*.pem
+*.key

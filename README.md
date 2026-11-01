@@ -1,4 +1,4 @@
-# Zoltra-Addeco
+# Zoltra Leads
 
 > Create personal B2B outreach emails in seconds.
 

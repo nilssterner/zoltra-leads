@@ -1,21 +1,30 @@
+import { MAIL_INTEGRATIONS_ENABLED, mailIntegrationsDisabled } from '@/lib/features'
 import { NextRequest, NextResponse } from 'next/server'
-import { getSessionId } from '@/lib/db/session'
+import { getUserId } from '@/lib/db/session'
 import { query, queryOne } from '@/lib/db'
 import { Sequence, SequenceEnrollment } from '@/lib/db/types'
+import { followUpPlanCheck, serviceUnavailable } from '@/lib/usage'
 
 type Ctx = { params: Promise<{ id: string }> }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 export async function POST(req: NextRequest, ctx: Ctx) {
-  const userId = getSessionId(req)
+  if (!MAIL_INTEGRATIONS_ENABLED) return mailIntegrationsDisabled()
+  const userId = await getUserId(req)
   if (!userId) return NextResponse.json({ error: 'Ingen session' }, { status: 401 })
   const { id: sequenceId } = await ctx.params
+  if (!UUID.test(sequenceId)) return NextResponse.json({ error: 'Ogiltigt id' }, { status: 400 })
+
+  const denied = await followUpPlanCheck(userId)
+  if (denied) return denied
 
   // Verifiera att sekvensen tillhör användaren
   const seq = await queryOne<Sequence>('SELECT * FROM sequences WHERE id=$1 AND user_id=$2', [sequenceId, userId])
   if (!seq) return NextResponse.json({ error: 'Sekvens hittades inte' }, { status: 404 })
 
-  const body = await req.json() as { leadEmail: string; leadName?: string }
-  if (!body.leadEmail) return NextResponse.json({ error: 'leadEmail krävs' }, { status: 400 })
+  const body = await req.json().catch(() => null) as { leadEmail?: string; leadName?: string } | null
+  if (!body?.leadEmail) return NextResponse.json({ error: 'leadEmail krävs' }, { status: 400 })
 
   // Kontrollera att leadet inte redan är aktivt enrollat
   const existing = await queryOne<SequenceEnrollment>(
@@ -39,14 +48,19 @@ export async function POST(req: NextRequest, ctx: Ctx) {
 
 /** Avregistrera (avbryt) enrollment manuellt */
 export async function DELETE(req: NextRequest, ctx: Ctx) {
-  const userId = getSessionId(req)
+  const userId = await getUserId(req)
   if (!userId) return NextResponse.json({ error: 'Ingen session' }, { status: 401 })
   const { id: enrollmentId } = await ctx.params
+  if (!UUID.test(enrollmentId)) return NextResponse.json({ error: 'Ogiltigt id' }, { status: 400 })
 
-  await query(
-    `UPDATE sequence_enrollments SET status='cancelled'
-     WHERE id=$1 AND user_id=$2`,
-    [enrollmentId, userId]
-  )
+  try {
+    await query(
+      `UPDATE sequence_enrollments SET status='cancelled'
+       WHERE id=$1 AND user_id=$2`,
+      [enrollmentId, userId]
+    )
+  } catch {
+    return serviceUnavailable()
+  }
   return NextResponse.json({ ok: true })
 }

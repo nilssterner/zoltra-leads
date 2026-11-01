@@ -1,0 +1,80 @@
+import { fetchCalls, resetFetchCalls } from './setup'
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import Hero from '@/components/Hero'
+import Benefits from '@/components/Benefits'
+import HowItWorks from '@/components/HowItWorks'
+import Trust from '@/components/Trust'
+import Pricing from '@/components/Pricing'
+import Footer from '@/components/Footer'
+import Faq from '@/components/Faq'
+
+// Startsidan: rubriker, knappar, statisk förhandsvisning, fördelar och språk.
+
+const html = (c: () => JSX.Element) => renderToStaticMarkup(createElement(c))
+const text = (markup: string) => markup.replace(/<[^>]+>/g, ' ').replace(/[\s  ]+/g, ' ')
+
+test('hero: ny rubrik och underrubrik, en huvudknapp och en sekundärknapp utan pilar', () => {
+  resetFetchCalls()
+  const markup = html(Hero)
+  const t = text(markup)
+  assert.match(t, /Hitta rätt kunder\. Skapa bättre första kontakter\./)
+  assert.match(t, /Zoltra hjälper dig att hitta relevanta företag, förstå deras behov och skriva personliga säljmejl\. Allt på ett ställe\./)
+
+  const ctas = markup.match(/<a [^>]*href="#(app|demo)"[^>]*>[^<]*<\/a>/g) ?? []
+  assert.deepEqual(ctas.map(a => text(a).trim()), ['Hitta mina första leads', 'Se exempel'])
+  assert.ok(!/Kom igång|Beta|→|↗|2 minuter/.test(t))
+  assert.equal(fetchCalls.length, 0)
+})
+
+test('förhandsvisning: verkliga komponenter med tydligt märkt exempeldata, utan knappar eller anrop', () => {
+  const markup = html(Hero)
+  const t = text(markup)
+  assert.match(markup, /<figure id="demo"/)
+  assert.match(t, /Exempel med påhittade företag/)
+  assert.match(t, /Bästa matchningen/)
+  assert.match(t, /AI-bedömning: Kafé med lunchservering/)
+  assert.match(t, /Förslag 2: Personlig och relevant .*Ämne: Kaffe till era lunchgäster/)
+  assert.ok(!markup.includes('<button'), 'förhandsvisningen ska inte ha klickbara knappar')
+  assert.ok(!markup.includes('mailto:') && !/href="https?:/.test(markup), 'inga länkar till påhittade företag')
+})
+
+test('tre konkreta fördelar', () => {
+  const t = text(html(Benefits))
+  for (const title of ['Hitta relevanta företag', 'Skapa personliga säljmejl', 'Håll ordning på dina affärsmöjligheter']) {
+    assert.match(t, new RegExp(title))
+  }
+  assert.match(t, /Få tre olika mejlförslag och välj själv ton, språk och längd\./)
+})
+
+test('startsidans texter: konsekvent språk utan klyschor, falska siffror eller ofärdiga funktioner som aktiva', () => {
+  const t = [Hero, Benefits, HowItWorks, Trust, Pricing, Faq, Footer].map(c => text(html(c))).join(' ')
+  assert.ok(!/outreach|B2B-leads|AI-rankning|[Kk]vot|recension|kunder har|\d+ ?%(?! moms)|2 minuter|på sekunder/.test(t))
+  assert.ok(!/ – | — /.test(t), 'inga tankstreck som avdelare')
+  assert.ok(!/\bmail\b|mailförslag|säljmail/i.test(t), 'mejl, inte mail')
+  assert.match(t, /Free 0 kr/)
+  assert.match(t, /Pro 899 kr/)
+  assert.match(t, /Premium 1 499 kr/)
+  assert.match(t, /Betalplanerna går inte att köpa ännu/)
+})
+
+test('FAQ: kort, tangentbordsnåbar och med samma siffror som prisplanerna och kreditsystemet', () => {
+  const markup = html(Faq)
+  const t = text(markup)
+  assert.equal((markup.match(/<details/g) ?? []).length, 6)
+  assert.match(t, /Free är gratis och ger 30 krediter en gång\. Pro kostar 899 kr\/mån och Premium 1 499 kr\/mån inklusive moms, det vill säga 719,20 kr respektive 1 199,20 kr exklusive moms\./)
+  assert.match(t, /En leadsökning kostar 10 krediter och tre mejlförslag kostar 1 kredit/)
+  assert.match(t, /Free ger högst 2 leadsökningar\. Pro ger 1 300 krediter och högst 100 sökningar per månad, Premium 3 000 krediter och högst 200 sökningar/)
+  assert.match(t, /Utskick direkt från Zoltra finns inte i dag/)
+})
+
+test('sidfot: kontaktuppgifter och juridiska länkar, inga motsägelser om betalplaner', () => {
+  const markup = html(Footer)
+  const t = text(markup)
+  assert.match(t, /Org\.nr 969804-6092/)
+  assert.match(t, /kontakt@zoltra\.se/)
+  for (const href of ['/integritet', '/villkor', '/abonnemangsvillkor', '/cookies', '/kontakt']) assert.ok(markup.includes(`href="${href}"`), href)
+  assert.ok(!/lanseras snart|bindningstid|planeras/.test(t))
+})

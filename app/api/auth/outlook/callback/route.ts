@@ -1,16 +1,20 @@
+import { MAIL_INTEGRATIONS_ENABLED, mailIntegrationsDisabled } from '@/lib/features'
 import { NextRequest, NextResponse } from 'next/server'
-import { exchangeOutlookCode, BASE_URL } from '@/lib/mail/oauth'
+import { exchangeOutlookCode, BASE_URL, readOAuthCallback, clearOAuthState } from '@/lib/mail/oauth'
 import { query } from '@/lib/db'
-import { SESSION_COOKIE, SESSION_COOKIE_OPTS } from '@/lib/db/session'
+
+function fail() {
+  const res = NextResponse.redirect(`${BASE_URL}/?error=outlook_auth_misslyckades`)
+  clearOAuthState(res, 'outlook')
+  return res
+}
 
 export async function GET(req: NextRequest) {
-  const { searchParams } = new URL(req.url)
-  const code = searchParams.get('code')
-  const state = searchParams.get('state')
-
-  if (!code || !state) {
-    return NextResponse.redirect(`${BASE_URL}/?error=outlook_auth_misslyckades`)
-  }
+  if (!MAIL_INTEGRATIONS_ENABLED) return mailIntegrationsDisabled()
+  // Kräver giltig state (CSRF) och inloggad användare; kontot kopplas till användarens id
+  const callback = await readOAuthCallback(req, 'outlook')
+  if (!callback) return fail()
+  const { code, userId } = callback
 
   try {
     const { access_token, refresh_token, expires_in, email } = await exchangeOutlookCode(code)
@@ -21,14 +25,14 @@ export async function GET(req: NextRequest) {
        VALUES ($1, 'outlook', $2, $3, $4, $5)
        ON CONFLICT (user_id, provider)
        DO UPDATE SET email=$2, access_token=$3, refresh_token=$4, expires_at=$5`,
-      [state, email, access_token, refresh_token, expiresAt]
+      [userId, email, access_token, refresh_token, expiresAt]
     )
 
     const res = NextResponse.redirect(`${BASE_URL}/?connected=outlook`)
-    res.cookies.set(SESSION_COOKIE, state, SESSION_COOKIE_OPTS)
+    clearOAuthState(res, 'outlook')
     return res
   } catch (err) {
     console.error('Outlook OAuth callback fel:', err)
-    return NextResponse.redirect(`${BASE_URL}/?error=outlook_auth_misslyckades`)
+    return fail()
   }
 }

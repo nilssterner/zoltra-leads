@@ -5,8 +5,8 @@ import './globals.css'
 const inter = Inter({ subsets: ['latin'] })
 
 export const metadata: Metadata = {
-  title: 'Zoltra – Hitta B2B-leads och skapa personliga säljmail',
-  description: 'Zoltra hjälper småföretag att hitta lokala B2B-leads och skapa personliga outreach-mail snabbt och enkelt.',
+  title: 'Zoltra Leads | Hitta lokala företagskunder och skriv personliga säljmejl',
+  description: 'Zoltra Leads hjälper mindre företag att hitta lokala B2B-kunder och skriva personliga säljmejl till dem.',
 }
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

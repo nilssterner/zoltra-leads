@@ -1,23 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server'
-import {
-  DEFAULT_QUOTA,
-  deserializeQuota,
-  serializeQuota,
-  applyReset,
-  QUOTA_COOKIE,
-  QUOTA_COOKIE_MAX_AGE,
-} from '@/lib/quota'
+import { DEFAULT_QUOTA } from '@/lib/quota'
+import { getUserId } from '@/lib/db/session'
+import { getUserQuota, serviceUnavailable } from '@/lib/usage'
 
+/** Den inloggade användarens plan och förbrukning, direkt från databasen. */
 export async function GET(req: NextRequest) {
-  const raw = req.cookies.get(QUOTA_COOKIE)?.value
-  const quota = raw ? applyReset(deserializeQuota(raw)) : { ...DEFAULT_QUOTA }
+  const userId = await getUserId(req)
 
-  const res = NextResponse.json({ quota })
-  res.cookies.set(QUOTA_COOKIE, serializeQuota(quota), {
-    path: '/',
-    maxAge: QUOTA_COOKIE_MAX_AGE,
-    sameSite: 'lax',
-    httpOnly: false,  // klient behöver läsa för visning; TODO: flytta till server-session vid DB-integration
-  })
+  let res: NextResponse
+  if (!userId) {
+    res = NextResponse.json({ quota: DEFAULT_QUOTA })
+  } else {
+    try {
+      res = NextResponse.json({ quota: await getUserQuota(userId) })
+    } catch {
+      res = serviceUnavailable()
+    }
+  }
+
+  // Ta bort den gamla kvotcookien – den används inte längre
+  res.cookies.set('zoltra_quota', '', { path: '/', maxAge: 0 })
   return res
 }

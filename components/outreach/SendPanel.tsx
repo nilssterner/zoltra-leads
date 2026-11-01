@@ -1,17 +1,19 @@
 'use client'
 import { useState } from 'react'
 import { GenerateResponse } from '@/lib/types'
+import { EmailDraft } from '@/components/ResultCards'
 
 interface SendPanelProps {
   result: GenerateResponse | null
   prospectName: string
   prospectEmail: string
+  draft?: EmailDraft | null
 }
 
-export default function SendPanel({ result, prospectName, prospectEmail }: SendPanelProps) {
+export default function SendPanel({ result, prospectName, prospectEmail, draft }: SendPanelProps) {
   const [to, setTo] = useState(prospectEmail)
-  const [subject, setSubject] = useState(result?.subjectLines?.[0] ?? '')
-  const [body, setBody] = useState(result?.emails?.[0]?.body ?? '')
+  const [subject, setSubject] = useState(draft?.subject ?? result?.subjectLines?.[0] ?? '')
+  const [body, setBody] = useState(draft?.body ?? result?.emails?.[0]?.body ?? '')
   const [sending, setSending] = useState(false)
   const [sent, setSent] = useState(false)
   const [error, setError] = useState('')
@@ -41,8 +43,8 @@ export default function SendPanel({ result, prospectName, prospectEmail }: SendP
             <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
           </svg>
         </div>
-        <p className="font-semibold text-slate-900 mb-1">Mail skickat!</p>
-        <p className="text-sm text-slate-500">Mailet är skickat till {to} från ditt kopplade mailkonto.</p>
+        <p className="font-semibold text-slate-900 mb-1">Mejl skickat!</p>
+        <p className="text-sm text-slate-500">Mejlet är skickat till {to} från ditt kopplade mejlkonto.</p>
         <button onClick={() => setSent(false)} className="mt-4 text-sm text-blue-600 hover:underline">Skicka ett till</button>
       </div>
     )
@@ -51,7 +53,7 @@ export default function SendPanel({ result, prospectName, prospectEmail }: SendP
   return (
     <div className="space-y-4">
       <div className="bg-blue-50 border border-blue-100 rounded-lg p-3 text-xs text-blue-700">
-        Mailet skickas från ditt kopplade mailkonto. Du kan justera ämne och innehåll nedan.
+        Mejlet skickas från ditt kopplade mejlkonto. Du kan justera ämne och innehåll nedan.
       </div>
 
       <div>
@@ -85,7 +87,7 @@ export default function SendPanel({ result, prospectName, prospectEmail }: SendP
           rows={8}
           value={body}
           onChange={e => setBody(e.target.value)}
-          placeholder="Mailinnehåll…"
+          placeholder="Mejlinnehåll…"
         />
       </div>
 
@@ -117,7 +119,7 @@ export default function SendPanel({ result, prospectName, prospectEmail }: SendP
             <svg className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"/></svg>
             Skickar…
           </>
-        ) : 'Skicka mail'}
+        ) : 'Skicka mejl'}
       </button>
     </div>
   )

@@ -1,0 +1,28 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { getStripe, logStripeError } from '@/lib/billing/config'
+import { syncStripeEvents } from '@/lib/billing/sync'
+
+// Daglig avstämning (Vercel Cron, vercel.json): hämtar Stripe-händelser som webhooken missade – t.ex. en förnyelse
+// för en användare som inte loggar in – och tillämpar dem med webhookens logik. Idempotent (stripe_events).
+// Fönstret täcker flera dygn, så att en missad körning tas igen nästa dag.
+export const dynamic = 'force-dynamic'
+export const maxDuration = 120
+const WINDOW_S = 7 * 24 * 60 * 60
+
+export async function GET(req: NextRequest) {
+  const secret = process.env.CRON_SECRET
+  // Utan hemlighet nekas alla anrop (fail closed)
+  if (!secret || req.headers.get('authorization') !== `Bearer ${secret}`) {
+    return NextResponse.json({ error: 'Ej auktoriserat' }, { status: 401 })
+  }
+  const stripe = getStripe()
+  if (!stripe) return NextResponse.json({ synced: false })
+  try {
+    const result = await syncStripeEvents(stripe, Math.floor(Date.now() / 1000) - WINDOW_S)
+    if (result.retry_later) console.error('[zoltra] Stripe-avstämning: händelser kunde inte kopplas till konto', { antal: result.retry_later })
+    return NextResponse.json({ synced: true, ...result })
+  } catch (err) {
+    logStripeError('Daglig Stripe-avstämning misslyckades', err)
+    return NextResponse.json({ synced: false }, { status: 503 })
+  }
+}

@@ -1,0 +1,244 @@
+import { sentEmails } from './setup'
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { request, cookiesFrom, waitForEmail, startTestDatabase, startMockClaude, load, createVerifiedUser, type TestDb } from './helpers'
+import type * as AuthRoute from '@/app/api/auth/[...all]/route'
+import type * as GenerateEmailRoute from '@/app/api/generate-email/route'
+import type * as HistoryRoute from '@/app/api/history/route'
+import type * as HistoryItemRoute from '@/app/api/history/[id]/route'
+import type * as LeadsRoute from '@/app/api/leads/route'
+import type * as LeadItemRoute from '@/app/api/leads/[id]/route'
+import type * as LeadStatusRoute from '@/app/api/leads/[id]/status/route'
+import type * as StatsRoute from '@/app/api/stats/route'
+
+// Historik, sparade leads, pipeline/statistik, glömt lösenord och personlig licens (max 2 inloggningar).
+
+let db: TestDb
+let claude: Awaited<ReturnType<typeof startMockClaude>>
+let stopDb: () => Promise<void>
+let authRoute: typeof AuthRoute
+let generate: typeof GenerateEmailRoute.POST
+let history: typeof HistoryRoute
+let historyItem: typeof HistoryItemRoute
+let leads: typeof LeadsRoute
+let leadItem: typeof LeadItemRoute
+let leadStatus: typeof LeadStatusRoute
+let stats: typeof StatsRoute
+let anna: string
+let bertil: string
+
+const params = (id: string) => ({ params: Promise.resolve({ id }) })
+const RESULT = JSON.stringify({
+  customerAnalysis: 'Ett kafé.', linkedinMessage: 'Hej', followUpEmail: 'Uppföljning',
+  emails: [{ subject: 'A', body: 'Ett' }, { subject: 'B', body: 'Två' }, { subject: 'C', body: 'Tre' }],
+})
+const EMAIL_BODY = {
+  companyName: 'Test AB', companyDescription: 'Kaffe', productService: 'Kaffe', targetAudience: 'Kaféer', companyCity: 'Göteborg',
+  prospectName: 'Kafé Ett', prospectEmail: '', prospectWebsite: '', prospectIndustry: 'Kafé', prospectProblem: '',
+  tone: 'Personlig', length: 'Kort', language: 'Svenska', cta: 'Boka möte',
+  leadContext: '- Kafé Ett | Storgatan 1', previousSubjects: ['X'], hemligtFalt: 'ska inte sparas',
+}
+
+before(async () => {
+  claude = await startMockClaude()
+  claude.respond(() => ({ status: 200, text: RESULT }))
+  const testDb = await startTestDatabase()
+  db = testDb.db
+  stopDb = testDb.stop
+  authRoute = load('@/app/api/auth/[...all]/route')
+  generate = load<typeof GenerateEmailRoute>('@/app/api/generate-email/route').POST
+  history = load('@/app/api/history/route')
+  historyItem = load('@/app/api/history/[id]/route')
+  leads = load('@/app/api/leads/route')
+  leadItem = load('@/app/api/leads/[id]/route')
+  leadStatus = load('@/app/api/leads/[id]/status/route')
+  stats = load('@/app/api/stats/route')
+  anna = await createVerifiedUser(authRoute, 'anna@example.se')
+  bertil = await createVerifiedUser(authRoute, 'bertil@example.se')
+})
+after(async () => {
+  await stopDb()
+  await claude.stop()
+})
+
+const creditsOf = async (email: string) => Number((await db.query<{ n: number }>(
+  `SELECT COALESCE(SUM(credits_used), 0) AS n FROM usage_counters u JOIN users ON users.id = u.user_id WHERE users.email = $1`, [email]
+)).rows[0].n)
+
+// ─── Historik ──────────────────────────────────────────────────────────────
+
+let historyId: string
+
+test('historik: varje generering sparas på kontot utan extra kostnad – bara kända formulärfält', async () => {
+  const res = await generate(request('/api/generate-email', { body: EMAIL_BODY, cookie: anna }))
+  assert.equal(res.status, 200)
+  historyId = (await res.json()).historyId
+  assert.match(historyId, /^[0-9a-f-]{36}$/)
+
+  const { entries } = await (await history.GET(request('/api/history', { cookie: anna }))).json()
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].formData.prospectName, 'Kafé Ett')
+  assert.equal(entries[0].formData.tone, 'Personlig')
+  assert.equal(entries[0].result.emails.length, 3)
+  assert.equal(entries[0].selected, null)
+  assert.ok(!('hemligtFalt' in entries[0].formData) && !('leadContext' in entries[0].formData))
+  assert.equal(await creditsOf('anna@example.se'), 1)
+})
+
+test('historik: valt och redigerat mejl sparas gratis och följer med historiken', async () => {
+  const res = await historyItem.PUT(request(`/api/history/${historyId}`, {
+    method: 'PUT', body: { index: 1, subject: 'Nytt ämne', body: 'Min redigerade text' }, cookie: anna,
+  }), params(historyId))
+  assert.equal(res.status, 200)
+  const { entries } = await (await history.GET(request('/api/history', { cookie: anna }))).json()
+  assert.deepEqual(entries[0].selected, { index: 1, subject: 'Nytt ämne', body: 'Min redigerade text' })
+  assert.equal(await creditsOf('anna@example.se'), 1)
+
+  const invalid = await historyItem.PUT(request(`/api/history/${historyId}`, {
+    method: 'PUT', body: { index: 7, subject: 'x', body: 'y' }, cookie: anna,
+  }), params(historyId))
+  assert.equal(invalid.status, 400)
+})
+
+test('historik: andra konton kan inte läsa, ändra eller radera den', async () => {
+  assert.deepEqual((await (await history.GET(request('/api/history', { cookie: bertil }))).json()).entries, [])
+  const put = await historyItem.PUT(request(`/api/history/${historyId}`, {
+    method: 'PUT', body: { index: 0, subject: 'Kapad', body: 'Kapad' }, cookie: bertil,
+  }), params(historyId))
+  assert.equal(put.status, 404)
+  assert.equal((await historyItem.DELETE(request(`/api/history/${historyId}`, { method: 'DELETE', cookie: bertil }), params(historyId))).status, 404)
+  await history.DELETE(request('/api/history', { method: 'DELETE', cookie: bertil }))
+  assert.equal((await (await history.GET(request('/api/history', { cookie: anna }))).json()).entries.length, 1)
+  assert.equal((await history.GET(request('/api/history'))).status, 401)
+})
+
+test('historik: kontoinnehavaren kan rensa sin historik', async () => {
+  await history.DELETE(request('/api/history', { method: 'DELETE', cookie: anna }))
+  assert.deepEqual((await (await history.GET(request('/api/history', { cookie: anna }))).json()).entries, [])
+})
+
+// ─── Sparade leads, pipeline och statistik ─────────────────────────────────
+
+let leadId: string
+
+test('sparade leads: Free kan spara ett lead utan e-post, och samma plats sparas bara en gång', async () => {
+  const lead = { name: 'Kafé Ett', placeId: 'places/abc', website: 'https://kafe.example', phone: '031-123', address: 'Storgatan 1' }
+  const first = await leads.POST(request('/api/leads', { body: lead, cookie: anna }))
+  assert.equal(first.status, 201)
+  leadId = (await first.json()).lead.id
+  const again = await leads.POST(request('/api/leads', { body: lead, cookie: anna }))
+  assert.equal((await again.json()).lead.id, leadId)
+
+  const { leads: list } = await (await leads.GET(request('/api/leads', { cookie: anna }))).json()
+  assert.equal(list.length, 1)
+  assert.equal(list[0].email, '')
+  assert.equal(list[0].phone, '031-123')
+  assert.equal(await creditsOf('anna@example.se'), 1, 'att spara kostar inga krediter')
+})
+
+test('sparade leads: ogiltig indata avvisas', async () => {
+  assert.equal((await leads.POST(request('/api/leads', { body: { name: '' }, cookie: anna }))).status, 400)
+  assert.equal((await leads.POST(request('/api/leads', { body: { name: 'X', email: 'inte-en-adress' }, cookie: anna }))).status, 400)
+})
+
+test('sparade leads: andra konton ser dem inte och kan inte ta bort dem', async () => {
+  assert.deepEqual((await (await leads.GET(request('/api/leads', { cookie: bertil }))).json()).leads, [])
+  assert.equal((await leadItem.DELETE(request(`/api/leads/${leadId}`, { method: 'DELETE', cookie: bertil }), params(leadId))).status, 404)
+  // Bertil kan spara samma Google-plats i sitt eget konto
+  assert.equal((await leads.POST(request('/api/leads', { body: { name: 'Kafé Ett', placeId: 'places/abc' }, cookie: bertil }))).status, 201)
+})
+
+test('statistik bygger på sparade leads, egna statusar och verklig förbrukning', async () => {
+  const second = (await (await leads.POST(request('/api/leads', { body: { name: 'Kafé Två', placeId: 'places/def' }, cookie: anna }))).json()).lead.id
+  const third = (await (await leads.POST(request('/api/leads', { body: { name: 'Kafé Tre' }, cookie: anna }))).json()).lead.id
+  const setStatus = (id: string, status: string) => leadStatus.PUT(
+    request(`/api/leads/${id}/status`, { method: 'PUT', body: { status }, cookie: anna }), params(id))
+  await setStatus(leadId, 'möte_bokat')
+  await setStatus(second, 'kontaktad')
+  await setStatus(third, 'ny')
+
+  const data = await (await stats.GET(request('/api/stats', { cookie: anna }))).json()
+  assert.deepEqual(data, { savedLeads: 3, contacted: 2, replied: 1, meetings: 1, replyRate: 50, leadSearches: 0, generations: 1 })
+
+  const other = await (await stats.GET(request('/api/stats', { cookie: bertil }))).json()
+  assert.equal(other.savedLeads, 1)
+  assert.equal(other.meetings, 0)
+})
+
+test('sparade leads: kontoinnehavaren kan ta bort ett lead', async () => {
+  assert.equal((await leadItem.DELETE(request(`/api/leads/${leadId}`, { method: 'DELETE', cookie: anna }), params(leadId))).status, 200)
+  assert.equal((await (await stats.GET(request('/api/stats', { cookie: anna }))).json()).savedLeads, 2)
+})
+
+test('när ett konto raderas försvinner även dess sparade leads och historik', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'raderas@example.se')
+  await leads.POST(request('/api/leads', { body: { name: 'Kafé Radera' }, cookie }))
+  await generate(request('/api/generate-email', { body: EMAIL_BODY, cookie }))
+  await db.query(`DELETE FROM users WHERE email = 'raderas@example.se'`)
+  const { rows } = await db.query<{ n: number }>(
+    `SELECT (SELECT COUNT(*) FROM lead_contacts WHERE name = 'Kafé Radera') + (SELECT COUNT(*) FROM email_generations g
+       WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = g.user_id)) AS n`
+  )
+  assert.equal(Number(rows[0].n), 0)
+  await assert.rejects(db.query(`INSERT INTO lead_contacts (user_id, name, email) VALUES ('finns-inte', 'X', '')`))
+})
+
+// ─── Glömt lösenord ────────────────────────────────────────────────────────
+
+const signIn = (email: string, password: string) =>
+  authRoute.POST(request('/api/auth/sign-in/email', { body: { email, password } }))
+
+test('glömt lösenord: svarar likadant för okänd adress och skickar inget mejl', async () => {
+  const before = sentEmails.length
+  const res = await authRoute.POST(request('/api/auth/request-password-reset', {
+    body: { email: 'finns-inte@example.se', redirectTo: '/aterstall-losenord' },
+  }))
+  assert.equal(res.status, 200)
+  await new Promise(r => setTimeout(r, 100))
+  assert.equal(sentEmails.length, before)
+})
+
+test('glömt lösenord: svensk länk via mejl, nytt lösenord fungerar, gamla inloggningar avslutas', async () => {
+  const oldSession = cookiesFrom(await signIn('bertil@example.se', 'säkert-lösenord-123'))
+  assert.equal((await history.GET(request('/api/history', { cookie: oldSession }))).status, 200)
+
+  await authRoute.POST(request('/api/auth/request-password-reset', {
+    body: { email: 'bertil@example.se', redirectTo: '/aterstall-losenord' },
+  }))
+  const mail = sentEmails.filter(m => m.to === 'bertil@example.se').at(-1)!
+  assert.equal(mail.subject, 'Välj ett nytt lösenord för Zoltra Leads')
+  const link = new URL(mail.text.match(/https?:\/\/\S+\/api\/auth\/reset-password\/\S+/)![0])
+
+  // Länken leder till sidan för nytt lösenord med token
+  const redirect = await authRoute.GET(request(link.pathname + link.search))
+  const target = new URL(redirect.headers.get('location')!, 'http://localhost:3000')
+  assert.equal(target.pathname, '/aterstall-losenord')
+  const token = target.searchParams.get('token')!
+  assert.ok(token)
+
+  const reset = await authRoute.POST(request('/api/auth/reset-password', { body: { newPassword: 'helt-nytt-lösen-456', token } }))
+  assert.equal(reset.status, 200)
+
+  assert.equal((await history.GET(request('/api/history', { cookie: oldSession }))).status, 401, 'gamla inloggningar avslutas')
+  assert.equal((await signIn('bertil@example.se', 'säkert-lösenord-123')).status, 401)
+  assert.equal((await signIn('bertil@example.se', 'helt-nytt-lösen-456')).status, 200)
+
+  const reused = await authRoute.POST(request('/api/auth/reset-password', { body: { newPassword: 'tredje-lösen-789', token } }))
+  assert.notEqual(reused.status, 200, 'länken kan bara användas en gång')
+})
+
+// ─── Personlig licens ──────────────────────────────────────────────────────
+
+test('personlig licens: högst 2 samtidiga inloggningar – den äldsta loggas ut', async () => {
+  await createVerifiedUser(authRoute, 'licens@example.se')
+  const sessions: string[] = []
+  for (let i = 0; i < 3; i++) sessions.push(cookiesFrom(await signIn('licens@example.se', 'säkert-lösenord-123')))
+  const status = async (cookie: string) => (await history.GET(request('/api/history', { cookie }))).status
+  assert.equal(await status(sessions[0]), 401)
+  assert.equal(await status(sessions[1]), 200)
+  assert.equal(await status(sessions[2]), 200)
+  const { rows } = await db.query<{ n: number }>(
+    `SELECT COUNT(*)::int AS n FROM sessions s JOIN users u ON u.id = s."userId" WHERE u.email = 'licens@example.se'`
+  )
+  assert.equal(rows[0].n, 2)
+})

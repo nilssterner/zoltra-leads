@@ -1,28 +1,42 @@
 {
-  "name": "zoltra-addeco",
+  "name": "zoltra-leads",
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev -p 3000",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test": "tsc -p tests/tsconfig.json && node --test '.test-build/tests/*.test.js'",
+    "test:pg": "tsc -p tests/tsconfig.json && TEST_DB=postgres node --test '.test-build/tests/*.test.js'",
+    "db:start": "node scripts/local-db.mjs",
+    "verify:dev": "tsc -p tests/tsconfig.json && node --test '.test-build/tests/dev-db.verify.js'",
+    "testkonto": "tsc -p tests/tsconfig.json && node .test-build/tests/seed-test-user.seed.js",
+    "build:check": "NEXT_DIST_DIR=.next-build-check next build",
+    "db:orphans": "tsc -p tests/tsconfig.json && node .test-build/tests/orphans.run.js",
+    "db:places-inventory": "tsc -p tests/tsconfig.json && node .test-build/tests/places-inventory.run.js",
+    "stripe:sync": "tsc -p tests/tsconfig.json && node .test-build/tests/stripe-sync.run.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.27.0",
-    "next": "14.2.5",
+    "better-auth": "1.7.7",
+    "next": "14.2.35",
     "pg": "^8.22.0",
     "react": "^18",
-    "react-dom": "^18"
+    "react-dom": "^18",
+    "stripe": "22.6.2"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.5.8",
+    "@electric-sql/pglite-socket": "0.2.11",
     "@types/node": "^20",
     "@types/pg": "^8.20.0",
     "@types/react": "^18",
     "@types/react-dom": "^18",
     "autoprefixer": "^10.0.1",
+    "embedded-postgres": "16.14.0-beta.17",
     "eslint": "^8",
-    "eslint-config-next": "14.2.5",
+    "eslint-config-next": "14.2.35",
     "postcss": "^8",
     "tailwindcss": "^3.3.0",
     "typescript": "^5"

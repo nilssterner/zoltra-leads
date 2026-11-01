@@ -1,0 +1,75 @@
+import { query, queryOne } from '@/lib/db'
+import { FormData, GenerateResponse, HistoryEntry } from '@/lib/types'
+
+// Historik över mejlgenereringar per användare (tabellen email_generations).
+// Att spara och redigera kostar inga krediter.
+
+const MAX_ENTRIES_PER_USER = 50
+
+const FORM_KEYS: (keyof FormData)[] = [
+  'companyName', 'companyDescription', 'productService', 'targetAudience', 'companyCity',
+  'searchCity', 'leadIndustry', 'leadCriteria', 'searchRadiusKm',
+  'prospectName', 'prospectEmail', 'prospectWebsite', 'prospectIndustry', 'prospectProblem',
+  'tone', 'length', 'language', 'cta',
+]
+
+/** Endast kända formulärfält sparas, och texter begränsas i längd. */
+function pickFormData(form: FormData): FormData {
+  const picked: Record<string, unknown> = {}
+  for (const key of FORM_KEYS) {
+    const value = form[key]
+    picked[key] = typeof value === 'string' ? value.slice(0, 2000) : value
+  }
+  return picked as unknown as FormData
+}
+
+interface GenerationRow {
+  id: string
+  form_data: FormData
+  result: GenerateResponse
+  selected_index: number | null
+  selected_subject: string | null
+  selected_body: string | null
+  created_at: Date
+}
+
+function toEntry(row: GenerationRow): HistoryEntry {
+  return {
+    id: row.id,
+    timestamp: new Date(row.created_at).getTime(),
+    formData: row.form_data,
+    result: row.result,
+    selected: row.selected_index === null
+      ? null
+      : { index: row.selected_index, subject: row.selected_subject ?? '', body: row.selected_body ?? '' },
+  }
+}
+
+/** Sparar en lyckad generering. Returnerar id, eller null om sparandet misslyckades (genereringen gäller ändå). */
+export async function saveGeneration(userId: string, form: FormData, result: GenerateResponse): Promise<string | null> {
+  try {
+    const row = await queryOne<{ id: string }>(
+      'INSERT INTO email_generations (user_id, form_data, result) VALUES ($1, $2, $3) RETURNING id',
+      [userId, JSON.stringify(pickFormData(form)), JSON.stringify(result)]
+    )
+    // Behåll de senaste posterna per användare
+    await query(
+      `DELETE FROM email_generations WHERE user_id = $1 AND id NOT IN (
+         SELECT id FROM email_generations WHERE user_id = $1 ORDER BY created_at DESC LIMIT ${MAX_ENTRIES_PER_USER})`,
+      [userId]
+    )
+    return row?.id ?? null
+  } catch (err) {
+    console.error('[zoltra] Kunde inte spara historik:', err)
+    return null
+  }
+}
+
+export async function listGenerations(userId: string, limit = 20): Promise<HistoryEntry[]> {
+  const rows = await query<GenerationRow>(
+    `SELECT id, form_data, result, selected_index, selected_subject, selected_body, created_at
+     FROM email_generations WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
+    [userId, limit]
+  )
+  return rows.map(toEntry)
+}

@@ -1,0 +1,476 @@
+import { isMockMode } from '@/lib/mockMode'
+import { mockScbResponse } from '@/lib/mock/scb'
+import { callCounter } from '@/lib/apiCosts'
+import { rateLimit } from '@/lib/rateLimit'
+// Kommunernas ungefärliga mittpunkt [lat, lon] per kommunkod. Källa: Wikidata (CC0), P525 och P625, hämtad 2026-10-31.
+import KOMMUN_COORDS from '@/lib/leads/kommun-coords.json'
+import type { LeadResult } from '@/lib/types'
+
+// Adapter för SCB:s allmänna företagsregister (API v1, https://apiafr.scb.se/swagger/v1/swagger.json).
+// Endast server: nyckeln läses från SCB_API_KEY och skickas i headern X-API-Key.
+// Fältnamnen följer OpenAPI-specifikationen. Inga fält hittas på: saknas ett värde blir det tomt.
+//
+// Begränsningar enligt SCB: högst 5 anrop/s per nyckel, högst 5 000 rader per anrop (cursor-paginering),
+// filter på EN dimension per anrop (kommun ELLER näringsgren), ingen webbplats i registret,
+// telefon och e-post bara i "full"-anropen. API:t är stängt 04:00–04:30 varje natt.
+
+export const SCB_BASE_URL = 'https://apiafr.scb.se/v1'
+const PAGE_LIMIT = 5000
+const MAX_ROWS_SCANNED = 20_000 // högst 4 sidor per sökning
+const MAX_SNI_CODES = 5
+const MAX_RESULTS = 20
+const CODE_TABLE_TTL_MS = 24 * 60 * 60 * 1000
+// SCB svarar på listsidor (upp till 5 000 rader) på 2–15 s, ibland mer. Korta anrop (count, uppslag) är snabba.
+const LIST_TIMEOUT_MS = 45_000
+const DEFAULT_TIMEOUT_MS = 15_000
+// Genomsökningen avbryts efter så här lång tid; resultatet markeras då som begränsat
+const SCAN_DEADLINE_MS = 60_000
+// Detaljuppslag (telefon/e-post) görs inte efter så här lång total tid – hela sökningen ryms då i maxDuration (120 s)
+const DETAILS_DEADLINE_MS = 80_000
+// Gemensamt tak för alla serverinstanser (SCB tillåter 5 anrop/s per nyckel)
+const GLOBAL_CALLS_PER_SECOND = 4
+
+export class ScbError extends Error {
+  /** status 0 = inget HTTP-svar (tidsgräns eller nätverksfel). path innehåller aldrig nyckeln. */
+  constructor(public status: number, message: string, public path = '', public detail = '') {
+    super(message)
+  }
+}
+
+// ─── Svarsformat enligt OpenAPI-specifikationen ────────────────────────────
+
+interface NaringsgrenData { rangordning?: number; naringsgren?: string; andelProcent?: number; avdelningsKod?: string }
+interface PostAdressData { gatuAdress?: string; coAdress?: string; postNr?: string; postOrt?: string }
+interface BelagenhetsadressData { lan?: string; kommun?: string; bGatuAdress?: string; bPostNr?: string; bPostOrt?: string }
+
+export interface AePartialData {
+  cfarNr: number
+  peOrgNr?: string
+  ben?: string
+  primarNaringsgren?: NaringsgrenData
+  postAdress?: PostAdressData
+  belagenhetsadress?: BelagenhetsadressData
+  aeStat?: string
+  anstKl?: string
+  reklamSparrTyp?: number | null
+  telefonSparrTyp?: number | null
+  epostSparrTyp?: number | null
+}
+
+export interface AeFullData extends Omit<AePartialData, 'aeStat' | 'anstKl' | 'primarNaringsgren'> {
+  aeStat?: number
+  anstKl?: number
+  tel?: string
+  epost?: string
+  naringsgrenar?: NaringsgrenData[]
+}
+
+interface CollectionResponse { pagination?: { nextCursorId?: number; limit?: number; hasMore?: boolean }; arbetsstallen?: AePartialData[] }
+interface KodData { kod: string | number; klartext: string }
+
+// ─── Transport ──────────────────────────────────────────────────────────────
+
+let nextSlot = 0
+/** Högst ett anrop per intervall i denna process (SCB tillåter 5/s per nyckel). Gäller inte mellan instanser. */
+async function throttle(): Promise<void> {
+  const interval = Number(process.env.ZOLTRA_SCB_MIN_INTERVAL_MS ?? 220)
+  if (interval > 0) await globalSlot()
+  const now = Date.now()
+  const wait = Math.max(0, nextSlot - now)
+  nextSlot = Math.max(now, nextSlot) + interval
+  if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait))
+}
+
+/**
+ * Testdata används i lokalt mockläge om ingen SCB-nyckel finns, eller med ZOLTRA_SCB_MOCK=1.
+ * Med nyckel hämtas riktiga SCB-uppgifter även när Google och Claude är mockade (SCB tar ingen avgift).
+ */
+export function scbUsesMock(): boolean {
+  return isMockMode() && (!process.env.SCB_API_KEY || process.env.ZOLTRA_SCB_MOCK === '1')
+}
+
+/** Väntar på en ledig plats i det gemensamma taket (databasen). Ger upp efter ca 5 s. */
+async function globalSlot(): Promise<void> {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try {
+      if ((await rateLimit(['scb:global'], GLOBAL_CALLS_PER_SECOND, 1000)).ok) return
+    } catch (err) {
+      // Databasen nås inte: den lokala takten gäller fortfarande
+      console.error('[zoltra] SCB-takt kunde inte kontrolleras:', (err as Error)?.message)
+      return
+    }
+    await new Promise(resolve => setTimeout(resolve, 250))
+  }
+  throw new ScbError(429, 'SCB-anropen begränsas av Zoltra (för många samtidiga sökningar)')
+}
+
+export async function scbGet<T>(path: string): Promise<T> {
+  const counter = callCounter.getStore()
+  if (counter) counter.calls++
+  let res: Response
+  if (scbUsesMock()) {
+    res = mockScbResponse(path)
+  } else {
+    const key = process.env.SCB_API_KEY
+    if (!key) throw new ScbError(0, 'SCB_API_KEY saknas')
+    await throttle()
+    const timeoutMs = path.includes('limit=') ? LIST_TIMEOUT_MS : DEFAULT_TIMEOUT_MS
+    res = await fetch(`${SCB_BASE_URL}${path}`, {
+      headers: { 'X-API-Key': key, Accept: 'application/json' },
+      signal: AbortSignal.timeout(timeoutMs),
+    }).catch((err: Error) => {
+      const kind = err?.name === 'TimeoutError' ? `tidsgräns ${timeoutMs / 1000} s` : `nätverksfel (${err?.name ?? 'okänt'})`
+      throw new ScbError(0, `SCB svarade inte: ${kind}`, path)
+    })
+  }
+  if (!res.ok) {
+    // SCB:s felbesked (ProblemDetails: title/detail) – innehåller inga nycklar
+    const problem = await res.json().catch(() => null) as { title?: string; detail?: string } | null
+    throw new ScbError(res.status, `SCB svarade ${res.status}`, path, [problem?.title, problem?.detail].filter(Boolean).join(': ').slice(0, 200))
+  }
+  return res.json() as Promise<T>
+}
+
+// ─── Kodtabeller (cachas ett dygn per process) ─────────────────────────────
+
+const codeTables = new Map<string, { at: number; rows: KodData[] }>()
+
+async function codeTable(name: string): Promise<KodData[]> {
+  const cached = codeTables.get(name)
+  if (cached && Date.now() - cached.at < CODE_TABLE_TTL_MS) return cached.rows
+  // Ett nytt försök vid nätverksfel (inget HTTP-svar) – kodtabeller är rena läsanrop och cachas sedan ett dygn
+  const rows = await scbGet<KodData[]>(`/kodtabeller/${name}`).catch(async err => {
+    if (!(err instanceof ScbError && err.status === 0)) throw err
+    await new Promise(resolve => setTimeout(resolve, 500))
+    return scbGet<KodData[]>(`/kodtabeller/${name}`)
+  })
+  const list = Array.isArray(rows) ? rows : []
+  codeTables.set(name, { at: Date.now(), rows: list })
+  return list
+}
+
+export function clearScbCache() { codeTables.clear(); nextSlot = 0; registerUpdated = null }
+
+const normalize = (s: string) => s.toLowerCase().normalize('NFC').replace(/é/g, 'e').replace(/\bkaf/g, 'caf').replace(/\s+kommun$/, '').trim()
+// Enkel stamning av svenska plural-/bestämda former ("restauranger" → "restaurang")
+const stem = (s: string) => s.replace(/(erna|arna|orna|ernas|er|ar|or|na|en)$/, '')
+
+export async function findKommun(city: string): Promise<{ kod: string; namn: string } | null> {
+  const wanted = normalize(city)
+  if (!wanted) return null
+  const rows = await codeTable('kommunkoder')
+  const hit = rows.find(r => normalize(r.klartext) === wanted) ?? rows.find(r => normalize(r.klartext).startsWith(wanted))
+  return hit ? { kod: String(hit.kod), namn: hit.klartext } : null
+}
+
+// Vanliga sökord → SNI 2025-koder, kontrollerade mot SCB:s kodtabell 28 oktober 2026.
+// SCB:s klartexter saknar ofta vardagsorden (t.ex. "bageri", "kafé"); övriga ord matchas mot klartexten.
+const SNI_SYNONYMS: Record<string, string[]> = {
+  restaurang: ['56110', '56120'],
+  cafe: ['56110'], // kaféer ingår i restaurangverksamhet
+  bar: ['56300'],
+  bageri: ['10710', '47241'],
+  konditori: ['10710', '47241'],
+  frisör: ['96210'],
+  skönhetssalong: ['96220'],
+  bilverkstad: ['95311', '95312'],
+  verkstad: ['95311', '95312'],
+  tandläkare: ['86230'],
+  städfirma: ['81210', '81221', '81230'],
+  städ: ['81210', '81221', '81230'],
+  lokalvård: ['81210'],
+  bygg: ['41000', '43320', '43999'],
+  byggföretag: ['41000', '43320', '43999'],
+  snickare: ['43320'],
+  redovisning: ['69201'],
+  redovisningsbyrå: ['69201'],
+  bokföring: ['69201'],
+  mäklare: ['68310'],
+  fastighetsmäklare: ['68310'],
+  advokat: ['69101', '69102'],
+  jurist: ['69101', '69102'],
+  hotell: ['55101', '55103'],
+  gym: ['93130'],
+  elektriker: ['43210'],
+  elfirma: ['43210'],
+  rörmokare: ['43229'],
+  vvs: ['43229'],
+  målare: ['43341'],
+  måleri: ['43341'],
+  livsmedelsbutik: ['47111', '47112'],
+  matbutik: ['47111', '47112'],
+  blomsterhandel: ['47761'],
+  florist: ['47761'],
+  'it-konsult': ['62100', '62201'],
+  it: ['62100', '62201'],
+  webbyrå: ['62100', '62201'],
+  reklambyrå: ['73111'],
+  åkeri: ['49410'],
+}
+
+/** Näringsgrenskoder (SNI) för sökorden: kända synonymer samt koder vars klartext innehåller ordet. */
+export async function findNaringsgrenar(terms: string[]): Promise<{ kod: string; namn: string }[]> {
+  const rows = await codeTable('naringsgrenkoder')
+  const byCode = new Map(rows.map(r => [String(r.kod), r.klartext]))
+  const found = new Map<string, string>()
+  for (const term of terms) {
+    const n = normalize(term)
+    const t = stem(n)
+    const synonyms = SNI_SYNONYMS[n] ?? SNI_SYNONYMS[t]
+    for (const kod of synonyms ?? []) {
+      if (byCode.has(kod) && found.size < MAX_SNI_CODES) found.set(kod, byCode.get(kod)!)
+    }
+    // Kända sökord använder bara sina kontrollerade koder (t.ex. "restaurang" ger inte hotell med restaurangrörelse)
+    if (synonyms?.some(kod => byCode.has(kod))) continue
+    if (t.length < 3) continue
+    for (const r of rows) {
+      if (normalize(r.klartext).includes(t)) found.set(String(r.kod), r.klartext)
+      if (found.size >= MAX_SNI_CODES) break
+    }
+    if (found.size >= MAX_SNI_CODES) break
+  }
+  return Array.from(found, ([kod, namn]) => ({ kod, namn }))
+}
+
+/**
+ * Koder som betyder att en spärr INTE gäller. Bara värden som saknas eller vars klartext uttryckligen
+ * säger "ingen spärr" räknas som ospärrade; allt annat (även okända koder) behandlas som spärrat.
+ * VERIFIERA kodtabellernas innehåll mot SCB innan detta ändras.
+ */
+async function unblockedCodes(table: string): Promise<Set<string>> {
+  const rows = await codeTable(table).catch(() => [] as KodData[])
+  // SCB:s klartexter: "Tar emot reklam", "Ej telefonnummerspärrat", "Ej epostspärrat"
+  return new Set(rows.filter(r => /^\s*(ingen|ej\b|tar emot)/i.test(r.klartext)).map(r => String(r.kod)))
+}
+
+const isBlocked = (value: number | null | undefined, unblocked: Set<string>) => value != null && !unblocked.has(String(value))
+
+/** Kända SNI-koder ur kodtabellen (t.ex. användarens val), högst MAX_SNI_CODES. Okända koder ignoreras. */
+export async function resolveNaringsgrenar(codes: unknown): Promise<{ kod: string; namn: string }[]> {
+  if (!Array.isArray(codes)) return []
+  const byCode = new Map((await codeTable('naringsgrenkoder')).map(r => [String(r.kod), r.klartext]))
+  const unique = Array.from(new Set(codes.filter((c): c is string => typeof c === 'string' && /^\d{5}$/.test(c))))
+  return unique.filter(c => byCode.has(c)).slice(0, MAX_SNI_CODES).map(kod => ({ kod, namn: byCode.get(kod)! }))
+}
+
+/** När SCB:s register senast uppdaterades (api-info), cachas en timme. Null om det inte kan läsas. */
+let registerUpdated: { at: number; value: string | null } | null = null
+export async function registerUpdatedAt(): Promise<string | null> {
+  if (registerUpdated && Date.now() - registerUpdated.at < 60 * 60 * 1000) return registerUpdated.value
+  const info = await scbGet<{ senasteUppdateringsDatum?: string }>('/api-info').catch(() => null)
+  registerUpdated = { at: Date.now(), value: info?.senasteUppdateringsDatum ?? null }
+  return registerUpdated.value
+}
+
+/** scope: 'workplace' = registrerat för just arbetsstället (SCB), 'company' = gäller företaget (t.ex. webbplats, kan vara huvudkontor) */
+export type ContactField = { value: string | null; status: 'verified' | 'unconfirmed' | 'missing' | 'blocked'; source?: 'scb' | 'website'; scope?: 'workplace' | 'company' }
+
+/** Telefon och e-post för ett arbetsställe, med spärrar respekterade. 'missing' = finns inte i registret. */
+export async function getWorkplaceContact(cfarNr: number): Promise<{ phone: ContactField; email: ContactField; name: string; orgNr: string | null; place: string | null } | null> {
+  let full: AeFullData
+  try {
+    full = await scbGet<AeFullData>(`/arbetsstallen/${cfarNr}/full`)
+  } catch (err) {
+    if (err instanceof ScbError && err.status === 404) return null
+    throw err
+  }
+  if (isNaturalPerson(full.peOrgNr)) return null
+  const [reklam, telefon, epost] = await Promise.all([
+    unblockedCodes('reklamsparrtypkoder'), unblockedCodes('telefonsparrtypkoder'), unblockedCodes('epostsparrtypkoder'),
+  ])
+  if (isBlocked(full.reklamSparrTyp, reklam)) return null
+  const tel = (full.tel ?? '').trim()
+  const mail = (full.epost ?? '').trim()
+  return {
+    phone: isBlocked(full.telefonSparrTyp, telefon) ? { value: null, status: 'blocked' }
+      : tel ? { value: tel, status: 'verified', source: 'scb', scope: 'workplace' } : { value: null, status: 'missing' },
+    email: isBlocked(full.epostSparrTyp, epost) ? { value: null, status: 'blocked' }
+      : mail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail) ? { value: mail, status: 'verified', source: 'scb', scope: 'workplace' } : { value: null, status: 'missing' },
+    // För matchning mot företagets webbplats (skickas inte vidare). Saknas arbetsställets benämning används
+    // den juridiska enhetens namn (samma reserv som i sökningen).
+    name: (full.ben ?? '').trim() || (full.peOrgNr
+      ? ((await scbGet<{ namn?: string }>(`/juridiskaenheter/${encodeURIComponent(full.peOrgNr)}`).catch(() => null))?.namn ?? '').trim()
+      : ''),
+    orgNr: full.peOrgNr ?? null,
+    place: full.belagenhetsadress?.bPostOrt ?? null,
+  }
+}
+
+/** Fysisk person (enskild näringsidkare): personnummer har månadssiffror 01–12, organisationsnummer ≥ 20. */
+export function isNaturalPerson(peOrgNr: string | undefined): boolean {
+  const digits = (peOrgNr ?? '').replace(/\D/g, '').slice(-10)
+  if (digits.length !== 10) return true // okänt format: behandla som personuppgift
+  return Number(digits.slice(2, 4)) < 20
+}
+
+// ─── Sökning ────────────────────────────────────────────────────────────────
+
+async function count(path: string): Promise<number> {
+  return (await scbGet<{ count?: number }>(`${path}/count`)).count ?? 0
+}
+
+async function scan(path: string, keep: (row: AePartialData) => boolean, deadline: number): Promise<{ rows: AePartialData[]; truncated: boolean }> {
+  const rows: AePartialData[] = []
+  let cursor: number | undefined
+  let scanned = 0
+  for (;;) {
+    if (scanned > 0 && Date.now() > deadline) return { rows, truncated: true }
+    const page = await scbGet<CollectionResponse>(`${path}?limit=${PAGE_LIMIT}${cursor != null ? `&cursorId=${cursor}` : ''}`)
+    const items = page.arbetsstallen ?? []
+    scanned += items.length
+    rows.push(...items.filter(keep))
+    const more = page.pagination?.hasMore === true && page.pagination.nextCursorId != null
+    if (!more) return { rows, truncated: false }
+    if (scanned >= MAX_ROWS_SCANNED) return { rows, truncated: true }
+    cursor = page.pagination!.nextCursorId
+  }
+}
+
+export interface ScbSearchResult {
+  leads: LeadResult[]
+  /** Kommunerna som söktes (sökkommunen först) */
+  kommuner?: { kod: string; namn: string; km: number }[]
+  /** Fler arbetsställen fanns än vad som genomsöktes */
+  truncated: boolean
+  excluded: { naturalPersons: number; advertisingBlocked: number }
+}
+
+const MAX_KOMMUNER = 8
+const COORDS = KOMMUN_COORDS as unknown as Record<string, [number, number]>
+
+function kmBetween(a: [number, number], b: [number, number]): number {
+  const rad = Math.PI / 180
+  const h = Math.sin((b[0] - a[0]) * rad / 2) ** 2 + Math.cos(a[0] * rad) * Math.cos(b[0] * rad) * Math.sin((b[1] - a[1]) * rad / 2) ** 2
+  return 6371 * 2 * Math.asin(Math.sqrt(h))
+}
+
+/**
+ * Sökkommunen och de kommuner vars mittpunkt ligger inom radien (närmast först, högst MAX_KOMMUNER).
+ * Avståndet är mellan kommunernas mittpunkter och därför ungefärligt. Saknas koordinater gäller bara sökkommunen.
+ */
+export async function kommunerWithinRadius(kommun: { kod: string; namn: string }, radiusKm: number): Promise<{ kod: string; namn: string; km: number }[]> {
+  const origin = COORDS[kommun.kod]
+  if (!origin || radiusKm <= 0) return [{ ...kommun, km: 0 }]
+  const all = await codeTable('kommunkoder')
+  const near = all
+    .map(r => ({ kod: String(r.kod), namn: r.klartext, coords: COORDS[String(r.kod)] }))
+    .filter(r => r.kod !== kommun.kod && r.coords)
+    .map(r => ({ kod: r.kod, namn: r.namn, km: Math.round(kmBetween(origin, r.coords!)) }))
+    .filter(r => r.km <= radiusKm)
+    .sort((a, b) => a.km - b.km)
+  return [{ ...kommun, km: 0 }, ...near].slice(0, MAX_KOMMUNER)
+}
+
+/** Arbetsställen i kommunen (och närliggande kommuner inom radien) inom valda näringsgrenar. */
+export async function searchScbWorkplaces(kommun: { kod: string; namn: string }, sni: { kod: string; namn: string }[], radiusKm = 0): Promise<ScbSearchResult> {
+  const sniText = new Map(sni.map(s => [s.kod, s.namn]))
+  const matchesSni = (r: AePartialData) => sni.some(s => (r.primarNaringsgren?.naringsgren ?? '').startsWith(s.kod))
+  const kommuner = await kommunerWithinRadius(kommun, radiusKm)
+  const kmByKommun = new Map(kommuner.map(k => [k.kod, k.km]))
+  const matchesKommun = (r: AePartialData) => kmByKommun.has(r.belagenhetsadress?.kommun ?? '')
+
+  // Filtrera på den minsta dimensionen hos SCB och på den andra här
+  const kommunCounts = await Promise.all(kommuner.map(k => count(`/arbetsstallen/kommun/${encodeURIComponent(k.kod)}`)))
+  const sniCounts = await Promise.all(sni.map(s => count(`/arbetsstallen/naringsgren/${encodeURIComponent(s.kod)}`)))
+  const byKommun = kommunCounts.reduce((a, b) => a + b, 0) <= sniCounts.reduce((a, b) => a + b, 0)
+
+  let candidates: AePartialData[] = []
+  let truncated = false
+  const started = Date.now()
+  const deadline = started + SCAN_DEADLINE_MS
+  if (byKommun) {
+    // Närmast först: sökkommunen genomsöks alltid, grannkommunerna så länge tiden räcker
+    for (const k of kommuner) {
+      if (candidates.length && Date.now() > deadline) { truncated = true; break }
+      const result = await scan(`/arbetsstallen/kommun/${encodeURIComponent(k.kod)}`, matchesSni, deadline)
+      candidates.push(...result.rows)
+      truncated ||= result.truncated
+    }
+  } else {
+    for (const s of sni) {
+      if (candidates.length && Date.now() > deadline) { truncated = true; break }
+      const result = await scan(`/arbetsstallen/naringsgren/${encodeURIComponent(s.kod)}`, matchesKommun, deadline)
+      candidates.push(...result.rows)
+      truncated ||= result.truncated
+    }
+  }
+
+  // Dubbletter (samma arbetsställe från flera listor eller sidor)
+  const unique = Array.from(new Map(candidates.map(r => [r.cfarNr, r])).values())
+
+  const [reklam, telefon, epost, aeStatRows] = await Promise.all([
+    unblockedCodes('reklamsparrtypkoder'), unblockedCodes('telefonsparrtypkoder'), unblockedCodes('epostsparrtypkoder'),
+    codeTable('aestatkoder').catch(() => [] as KodData[]),
+  ])
+  // Bara verksamma arbetsställen ("Är verksam"); utan kodtabell filtreras inte på status
+  const active = new Set(aeStatRows.filter(r => /^\s*är verksam/i.test(r.klartext)).map(r => String(r.kod)))
+  const excluded = { naturalPersons: 0, advertisingBlocked: 0 }
+  const eligible = unique.filter(r => {
+    if (active.size && !active.has(String(r.aeStat))) return false
+    if (isNaturalPerson(r.peOrgNr)) { excluded.naturalPersons++; return false }
+    if (isBlocked(r.reklamSparrTyp, reklam)) { excluded.advertisingBlocked++; return false }
+    return true
+  })
+
+  // Störst först (storleksklass), därefter namn
+  // Närmast först (sökkommunen före grannkommuner), därefter störst först
+  const kmOf = (r: AePartialData) => kmByKommun.get(r.belagenhetsadress?.kommun ?? '') ?? 0
+  eligible.sort((a, b) => kmOf(a) - kmOf(b) || (Number(b.anstKl) || 0) - (Number(a.anstKl) || 0) || (a.ben ?? '').localeCompare(b.ben ?? '', 'sv'))
+  // Samma företag (organisationsnummer) och samma adress = exakt dubblett; arbetsställen på olika adresser behålls
+  const orgOf = (r: AePartialData) => (r.peOrgNr ?? '').replace(/\D/g, '').slice(-10)
+  const addressKey = (r: AePartialData) => `${normalize(r.belagenhetsadress?.bGatuAdress ?? '')}|${(r.belagenhetsadress?.bPostNr ?? '').replace(/\s/g, '')}`
+  const seen = new Set<string>()
+  const distinct = eligible.filter(r => {
+    const key = orgOf(r).length === 10 ? `${orgOf(r)}|${addressKey(r)}` : `cfar:${r.cfarNr}`
+    if (seen.has(key)) return false // första förekomsten behålls (närmast och störst enligt sorteringen)
+    seen.add(key)
+    return true
+  })
+  const top = distinct.slice(0, MAX_RESULTS)
+  // Antal arbetsställen per företag i sökområdet (bara säkra organisationsnummer)
+  const workplacesPerOrg = new Map<string, number>()
+  for (const r of distinct) if (orgOf(r).length === 10) workplacesPerOrg.set(orgOf(r), (workplacesPerOrg.get(orgOf(r)) ?? 0) + 1)
+
+  // Storleksklass i klartext (finns bara om kodtabellen kan läsas)
+  const sizeText = new Map((await codeTable('anstklkoder').catch(() => [] as KodData[])).map(r => [String(r.kod), r.klartext]))
+
+  // Telefon och e-post hämtas INTE här (ett anrop per arbetsställe) utan efter att resultatet visats,
+  // via getWorkplaceContact – då visas resultatet snabbare och bara för de företag som visas.
+  const leads: LeadResult[] = []
+  for (const row of top) {
+    let name = (row.ben ?? '').trim()
+    if (!name && row.peOrgNr && Date.now() - started < DETAILS_DEADLINE_MS) {
+      const je = await scbGet<{ namn?: string }>(`/juridiskaenheter/${encodeURIComponent(row.peOrgNr)}`).catch(() => null)
+      name = je?.namn?.trim() ?? ''
+    }
+    const adr = row.belagenhetsadress
+    const place = [adr?.bPostNr, adr?.bPostOrt].filter(Boolean).join(' ')
+    const sniKod = row.primarNaringsgren?.naringsgren ?? ''
+    const sniMatch = sni.find(s => sniKod.startsWith(s.kod))
+
+    leads.push({
+      id: `scb:${row.cfarNr}`,
+      sourceId: 'scb',
+      name: name || 'Namn saknas i registret',
+      address: [adr?.bGatuAdress, place].filter(Boolean).join(', '),
+      phone: '',
+      website: '', // finns inte i SCB:s register
+      email: null,
+      rating: null,
+      reviewCount: null,
+      googleMapsUrl: '',
+      source: 'SCB:s företagsregister',
+      distanceKm: null,
+      isBestMatch: false,
+      matchReason: null, // AI-bedömning görs inte för SCB-resultat
+      industry: sniMatch ? sniText.get(sniMatch.kod) ?? null : null,
+      industryCode: sniKod || null,
+      sizeClass: row.anstKl != null ? sizeText.get(String(row.anstKl)) ?? null : null,
+      contactStatus: 'pending',
+      orgNr: orgOf(row).length === 10 ? `${orgOf(row).slice(0, 6)}-${orgOf(row).slice(6)}` : null,
+      workplaceCount: orgOf(row).length === 10 ? workplacesPerOrg.get(orgOf(row)) ?? 1 : null,
+    })
+  }
+  if (leads.length) leads[0].isBestMatch = true
+  return { leads, truncated, excluded, kommuner }
+}

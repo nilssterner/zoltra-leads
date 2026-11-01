@@ -1,0 +1,89 @@
+# SCB:s allmänna företagsregister i Zoltra
+
+**Status:** förberett 28 oktober 2026. Ingen riktig anslutning har gjorts. Google Places är fortfarande standard.
+
+Källor: [SCB – API:et för SCB:s allmänna företagsregister](https://www.scb.se/vara-tjanster/bestall-data-och-statistik/foretagsregistret/avgiftsfria-uppgifter-i-foretagsregistret/) och OpenAPI-specifikationen `https://apiafr.scb.se/swagger/v1/swagger.json` (version 3.0.4, hämtad 28 oktober 2026, publik). Dokumentationen finns på https://apiafr.scb.se/scalar/.
+
+## API (enligt specifikationen)
+
+- Bas-URL `https://apiafr.scb.se/v1`. Nyckeln skickas i headern `X-API-Key`.
+- REST/JSON. Fel returneras som `application/problem+json`.
+- Paginering med `limit` (högst 5 000) och `cursorId`. Läs `pagination.nextCursorId` tills `pagination.hasMore` är `false`.
+- Högst 5 anrop/s per nyckel. Vid överbelastning svarar API:et 429.
+- Stängt 04:00–04:30 varje natt. Data uppdateras nattligen.
+- **Filter tar en dimension per anrop:** näringsgren (primär, `rangordning=1`), kommun, län, anställdaklass, för juridiska enheter även omsättningsklass och juridisk form. Bransch och kommun kan inte kombineras i ett anrop.
+- Det finns `/count` för varje filter, uppslag per `cfarNr` (arbetsställe) och `peOrgNr` (juridisk enhet), samt kodtabeller.
+
+## Fält
+
+| Fält | Finns | Var (fältnamn) |
+|---|---|---|
+| Företagsnamn | Ja | `juridiskaenheter`: `namn` (även `foretagsnamn`) |
+| Organisationsnummer | Ja | `orgNr`, `peOrgNr` (för fysiska personer är det personnumret) |
+| Arbetsställe | Ja | `arbetsstallen`: `cfarNr`, `ben` (benämning) |
+| SNI | Ja | `primarNaringsgren` / `naringsgrenar` (`naringsgren`, `rangordning`, `andelProcent`) |
+| Ort och kommun | Ja | `postAdress.postOrt`, `belagenhetsadress.kommun` / `lan` / `bPostOrt`, `kommunSate` |
+| Adress | Ja | `postAdress` (`gatuAdress`, `coAdress`, `postNr`), `belagenhetsadress.bGatuAdress` |
+| Storleksklass | Ja | `anstKl` (anställda), `omsKl` (omsättning) |
+| Telefon | Ja, bara i "full"-anrop | `tel` |
+| E-post | Ja, bara i "full"-anrop | `epost` |
+| **Webbplats** | **Nej** | finns inte i specifikationen |
+| Spärrar | Ja | `reklamSparrTyp`, `telefonSparrTyp`, `epostSparrTyp` (kodtabeller finns) |
+| Koordinater | Ja, bara i "full"-anrop | `geografiskInformation` (SWEREF 99-koordinater, tätort/småort) |
+| Status m.m. | Ja | `aeStat`, `ftgStat`, `jurform`, `momsStat`, `fSkattStat`, `arbGivStat`, `sektor` |
+
+## Implementation
+
+- `lib/leads/scb.ts`: adapter för transport, kodtabeller, sökning och normalisering. Endast server. Nyckeln läses från `SCB_API_KEY`.
+- `lib/leads/scbSearch.ts`: leadsökning med samma kreditregler. 10 krediter dras för en genomförd sökning; okänd kommun eller bransch kostar inget; tekniska fel återför krediterna.
+- `lib/leads/sources.ts`: ursprung, licensstatus och flaggor för lagring, export och AI per källa. Flaggorna kontrolleras vid sparande (`/api/leads`), export (`lib/account.ts`) och mejlgenerering (`leadContext`).
+- `lib/mock/scb.ts`: testdata i API-format. Används i mockläge och i testerna.
+- `lead_contacts.source`: ny kolumn som bara läggs till. Befintliga rader ändras inte.
+
+**Sökning:**
+1. Kommun och SNI-koder slås upp i kodtabellerna.
+2. `/count` avgör vilken dimension som är minst. Den hämtas med paginering (högst 20 000 rader) och filtreras på den andra.
+3. Dubbletter tas bort på `cfarNr`.
+4. De 20 största (efter storleksklass) hämtas i fullformat för telefon och e-post.
+
+**Försiktighetsregler:**
+- Arbetsställen med reklamspärr utesluts.
+- Telefon eller e-post med spärr döljs.
+- Okända spärrkoder räknas som spärrade.
+- Enskilda näringsidkare (personnummer) utesluts.
+- Webbplats lämnas tom. AI-rankning används inte för SCB-resultat.
+
+## Måste verifieras manuellt
+
+1. **Användarvillkoren** godkänns i [Registreringsportalen](https://registreraafr.scb.se/) och har inte lästs. Kontrollera:
+   - om data får visas för, sparas hos och exporteras av Zoltras användare (kommersiell SaaS)
+   - om data får skickas till extern AI (Anthropic)
+   - om källa måste anges
+   - om nyckeln som "inte får delas" får användas av en server som betjänar många användare
+2. **Licensen** för API-data. SCB:s öppna data anges allmänt som CC0, men det är inte bekräftat för detta API.
+3. **Spärrkodernas betydelse** (`reklamsparrtypkoder`, `telefonsparrtypkoder`, `epostsparrtypkoder`) och om reklamspärr innebär förbud mot att visa uppgifterna i en prospekteringstjänst.
+4. **Kodformat:** formatet på `naringsgrenKod` i filtret (t.ex. 5 siffror i SNI 2025) och om `belagenhetsadress.kommun` innehåller kod eller namn.
+5. **Arbetsställestatus** (`aeStat`): vilka koder betyder verksamt? Inaktiva arbetsställen filtreras inte i dag.
+6. **Personuppgifter:** [SCB:s dokument om API-användares personuppgifter](https://www.scb.se/contentassets/8a8eb5c3d45f461ea93482f8e8d4de4f/behandling-av-api-anvandares-personuppgifter.pdf) och hur enskilda firmor ska hanteras om de ska visas.
+
+## Ansluta en egen nyckel och göra ett begränsat test
+
+1. Registrera dig i https://registreraafr.scb.se/, läs och godkänn användarvillkoren och ansök om en API-nyckel.
+2. Lägg till i `.env.development.local` (gitignorerad, endast server; använd aldrig `NEXT_PUBLIC_`):
+   ```
+   ZOLTRA_LEAD_SOURCE=scb
+   ZOLTRA_MOCK_EXTERNAL=
+   ZOLTRA_LIVE_TEST=1
+   SCB_API_KEY=<din nyckel>
+   ```
+   `ZOLTRA_LIVE_TEST=1` aktiverar riktiga anrop även mot Anthropic om `ANTHROPIC_API_KEY` är satt. Lämna den tom om bara SCB ska testas; mejlgenereringen svarar då med ett fel och återför krediten.
+3. Starta om `npm run dev`. Undvik 04:00–04:30.
+4. Logga in med testkontot och sök med en bransch och en liten kommun, t.ex. "bageri" i Falköping. En sökning gör ungefär 10–30 anrop (kodtabeller, count, en till fyra listsidor och upp till 20 detaljuppslag) och tar några sekunder.
+5. Kontrollera:
+   - att namn, adress, telefon och e-post stämmer med SCB
+   - att spärrade uppgifter inte visas
+   - att inga enskilda firmor finns med
+   - att 10 krediter dras
+6. Återställ efteråt: `ZOLTRA_LEAD_SOURCE=`, `ZOLTRA_LIVE_TEST=`, `ZOLTRA_MOCK_EXTERNAL=1` och töm nyckeln.
+
+**Utan nyckel**, med `ZOLTRA_LEAD_SOURCE=scb` och mockläge, visar `npm run dev` SCB-testdata för Göteborg.

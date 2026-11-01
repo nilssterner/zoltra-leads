@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { SequenceStep } from '@/lib/db/types'
 
 interface SequenceBuilderProps {
-  /** Förifyllda steg från AI-genererat mail (originalmail + uppföljning) */
+  /** Förifyllda steg från AI-genererat mejl (originalmejl + uppföljning) */
   initialSteps?: SequenceStep[]
   initialName?: string
 }
@@ -56,13 +56,13 @@ export default function SequenceBuilder({ initialSteps, initialName }: SequenceB
     <div className="space-y-5">
       {initialSteps && initialSteps.length > 0 && (
         <div className="bg-blue-50 border border-blue-100 rounded-lg p-3 text-xs text-blue-700">
-          Sekvensen är förifylld med ditt AI-genererade mail och uppföljningsmail. Justera fritt.
+          Sekvensen är förifylld med ditt AI-genererade mejl och uppföljningsmejl. Justera fritt.
         </div>
       )}
 
       <div>
         <label className="block text-xs font-medium text-slate-700 mb-1">Namn på sekvensen</label>
-        <input className={inputClass} value={name} onChange={e => setName(e.target.value)} placeholder="t.ex. Bygg-outreach maj" />
+        <input className={inputClass} value={name} onChange={e => setName(e.target.value)} placeholder="t.ex. Byggföretag maj" />
       </div>
 
       <div className="space-y-4">
@@ -72,7 +72,7 @@ export default function SequenceBuilder({ initialSteps, initialName }: SequenceB
               <div className="flex items-center gap-2">
                 <span className="w-6 h-6 rounded-full bg-slate-900 text-white text-xs font-bold flex items-center justify-center">{i + 1}</span>
                 <span className="text-xs font-semibold text-slate-700">
-                  {i === 0 ? 'Ursprungligt mail' : `Uppföljning ${i}`}
+                  {i === 0 ? 'Ursprungligt mejl' : `Uppföljning ${i}`}
                 </span>
               </div>
               {i > 0 && (
@@ -108,7 +108,7 @@ export default function SequenceBuilder({ initialSteps, initialName }: SequenceB
                   rows={5}
                   value={step.body}
                   onChange={e => updateStep(i, 'body', e.target.value)}
-                  placeholder="Mailinnehåll…"
+                  placeholder="Mejlinnehåll…"
                 />
               </div>
             </div>
@@ -126,7 +126,7 @@ export default function SequenceBuilder({ initialSteps, initialName }: SequenceB
       )}
 
       {error && <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>}
-      {saved && <p className="text-sm text-green-600 font-medium">✓ Sekvens sparad!</p>}
+      {saved && <p className="text-sm text-green-600 font-medium">Sekvensen är sparad.</p>}
 
       <button
         onClick={save}

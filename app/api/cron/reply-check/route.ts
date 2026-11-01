@@ -1,11 +1,16 @@
+import { MAIL_INTEGRATIONS_ENABLED, mailIntegrationsDisabled } from '@/lib/features'
 import { NextRequest, NextResponse } from 'next/server'
 import { query } from '@/lib/db'
 import { ConnectedAccount } from '@/lib/db/types'
 import { hasGmailReply, hasOutlookReply } from '@/lib/mail/reply-detector'
 
+// Får aldrig förrenderas vid bygget – ska köras vid varje anrop
+export const dynamic = 'force-dynamic'
+
 function verifyCronSecret(req: NextRequest): boolean {
   const secret = process.env.CRON_SECRET
-  if (!secret) return true
+  // Utan hemlighet nekas alla anrop (fail closed)
+  if (!secret) return false
   return req.headers.get('authorization') === `Bearer ${secret}`
 }
 
@@ -16,6 +21,7 @@ function verifyCronSecret(req: NextRequest): boolean {
  *   { "path": "/api/cron/reply-check", "schedule": "* /10 * * * *" }
  */
 export async function GET(req: NextRequest) {
+  if (!MAIL_INTEGRATIONS_ENABLED) return mailIntegrationsDisabled()
   if (!verifyCronSecret(req)) return NextResponse.json({ error: 'Ej auktoriserat' }, { status: 401 })
 
   // Hämta aktiva enrollments som har ett skickat mail med thread_id

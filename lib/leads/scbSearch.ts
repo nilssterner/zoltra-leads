@@ -1,0 +1,115 @@
+import { NextResponse } from 'next/server'
+import { checkAvailable, reserveUsage, refundUsage, serviceUnavailable } from '@/lib/usage'
+import { suggestIndustries } from '@/lib/searchSuggestions'
+import { randomUUID } from 'crypto'
+import { findKommun, findNaringsgrenar, resolveNaringsgrenar, registerUpdatedAt, searchScbWorkplaces, ScbError, scbUsesMock } from '@/lib/leads/scb'
+import { callCounter, logApiCosts, costMode } from '@/lib/apiCosts'
+
+// Leadsökning mot SCB:s företagsregister med samma kreditregler som Google Places-sökningen:
+// 10 krediter dras bara när en sökning faktiskt genomförs och återförs vid tekniska fel.
+// Rate limiting, lås och inloggning hanteras av /api/find-leads innan detta anropas.
+
+interface Body { leadIndustry?: string; searchCity?: string; targetAudience?: string; sniCodes?: unknown; searchRadiusKm?: number }
+
+// Hela sökningen avslutas här, före maxDuration i /api/find-leads (120 s). Annars kan plattformen (t.ex. Vercel)
+// avbryta anropet innan krediterna återförts. ZOLTRA_SCB_SEARCH_DEADLINE_MS används bara i tester.
+const SEARCH_DEADLINE_MS = 100_000
+const searchDeadlineMs = () => Number(process.env.ZOLTRA_SCB_SEARCH_DEADLINE_MS) || SEARCH_DEADLINE_MS
+
+export class SearchTimeoutError extends Error {}
+
+/** Väntar på arbetet högst ms millisekunder; annars SearchTimeoutError. */
+export function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  if (ms <= 0) return Promise.reject(new SearchTimeoutError())
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new SearchTimeoutError()), ms) })
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer))
+}
+
+const fail = (error: string, status: number) => NextResponse.json({ leads: [], error, isMock: false }, { status })
+
+function scbUnavailable(err: unknown) {
+  // Säker felinformation: status, sökväg (koder, ingen nyckel), feltyp och SCB:s felbesked
+  if (err instanceof ScbError) console.error('[zoltra] SCB-fel:', { status: err.status, message: err.message, path: err.path, detail: err.detail })
+  else console.error('[zoltra] SCB-sökning misslyckades:', err)
+  return fail('SCB:s företagsregister svarar inte just nu. Försök igen om en stund.', 503)
+}
+
+export async function searchLeadsScb(userId: string, body: Body): Promise<NextResponse> {
+  // Antal SCB-anrop i sökningen räknas och loggas (SCB tar ingen avgift)
+  const counter = { calls: 0 }
+  return callCounter.run(counter, async () => {
+    try {
+      return await search(userId, body)
+    } finally {
+      // Riktiga SCB-anrop märks inte som mock även om Google/Claude är mockade
+      const mode = scbUsesMock() ? 'mock' : costMode() === 'mock' ? 'live_test' : costMode()
+      if (counter.calls) await logApiCosts('leadSearch', [{ item: 'scb:api', calls: counter.calls }], { requestId: randomUUID(), userId, mode })
+    }
+  })
+}
+
+async function search(userId: string, body: Body): Promise<NextResponse> {
+  const deadlineAt = Date.now() + searchDeadlineMs()
+  const terms = (body.leadIndustry?.trim() || suggestIndustries(body.targetAudience))
+    .split(/,| och | eller | & |\/|;/i).map(t => t.trim()).filter(Boolean).slice(0, 5)
+  const city = body.searchCity?.trim()
+  if (!terms.length) return fail('Ange vilka kunder du vill nå eller vilka branscher du vill söka efter.', 400)
+  if (!city) return fail('Ange i vilken stad du vill hitta kunder.', 400)
+
+  try {
+    const available = await checkAvailable(userId, 'leadSearch')
+    if (!available.ok) return fail(available.error, 402)
+  } catch (err) {
+    console.error('Kreditkontroll misslyckades:', err)
+    return serviceUnavailable({ leads: [], isMock: false })
+  }
+
+  // Okänd kommun eller bransch kostar inga krediter
+  let kommun: Awaited<ReturnType<typeof findKommun>>
+  let sni: Awaited<ReturnType<typeof findNaringsgrenar>>
+  try {
+    kommun = await findKommun(city)
+    if (!kommun) return fail(`Kunde inte hitta kommunen "${city}". Kontrollera stavningen.`, 400)
+    // Användarens valda branscher (kontrollerade mot SCB:s kodtabell) går före matchningen av sökorden
+    const chosen = await resolveNaringsgrenar(body.sniCodes)
+    sni = Array.isArray(body.sniCodes) && body.sniCodes.length ? chosen : await findNaringsgrenar(terms)
+    if (!sni.length) return fail('Hittade ingen bransch i SCB:s register som matchar. Prova ett annat ord, t.ex. "restaurang".', 400)
+  } catch (err) {
+    return scbUnavailable(err)
+  }
+
+  let reserved: Awaited<ReturnType<typeof reserveUsage>>
+  try {
+    reserved = await reserveUsage(userId, 'leadSearch')
+  } catch (err) {
+    console.error('Kreditreservation misslyckades:', err)
+    return serviceUnavailable({ leads: [], isMock: false })
+  }
+  if (!reserved.ok) return fail(reserved.error, 402)
+
+  let succeeded = false
+  try {
+    // Radien används för närliggande kommuner ("100+ km" räknas som 150 km)
+    const radius = Math.min(Math.max(Number(body.searchRadiusKm) || 0, 0), 150)
+    const { leads, truncated, kommuner = [], updatedAt } = await withDeadline(
+      searchScbWorkplaces(kommun, sni, radius).then(async r => ({ ...r, updatedAt: await registerUpdatedAt() })),
+      deadlineAt - Date.now()
+    )
+    const others = kommuner.slice(1).map(k => k.namn)
+    const area = others.length ? `${kommun.namn} och närliggande kommuner (${others.join(', ')})` : `${kommun.namn} kommun`
+    succeeded = true
+    const message = leads.length
+      ? `Hittade ${leads.length} arbetsställen i ${area}${truncated ? ' (urvalet är begränsat – förfina branschen för fler träffar)' : ''}`
+      : `Inga arbetsställen hittades i ${area} för vald bransch.`
+    return NextResponse.json({ leads, message, isMock: false, quota: reserved.quota, source: 'scb', sourceUpdatedAt: updatedAt, branches: sni })
+  } catch (err) {
+    if (err instanceof SearchTimeoutError) {
+      console.error('[zoltra] SCB-sökningen avbröts efter tidsgränsen', { radius: body.searchRadiusKm, branscher: sni.length })
+      return fail('Sökningen tog för lång tid och avbröts. Inga krediter har dragits. Prova en mindre radie eller färre branscher.', 504)
+    }
+    return scbUnavailable(err)
+  } finally {
+    if (!succeeded) await refundUsage(reserved.reservation)
+  }
+}

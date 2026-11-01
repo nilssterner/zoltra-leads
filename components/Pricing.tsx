@@ -1,30 +1,36 @@
 import { PLANS } from '@/lib/plans'
+import { priceExclVat, formatSek } from '@/lib/pricing'
 
 function CheckIcon() {
   return (
-    <svg className="w-4 h-4 text-blue-600 flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+    <svg className="w-4 h-4 text-slate-400 flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
     </svg>
   )
 }
 
-const PLAN_ORDER = ['free', 'start', 'pro', 'pro_max'] as const
+// Start visas inte längre; pro_max visas som Premium
+const PLAN_ORDER = ['free', 'pro', 'pro_max'] as const
 
-export default function Pricing() {
+interface PricingProps {
+  /** Köpbara planer enligt servern (Stripe konfigurerat). Saknas: inget går att köpa. */
+  available?: { pro: boolean; pro_max: boolean }
+  onChoose?: (planId: 'pro' | 'pro_max') => void
+}
+
+export default function Pricing({ available, onChoose }: PricingProps = {}) {
+  const anyAvailable = Boolean(available?.pro || available?.pro_max)
   return (
     <section id="pris" className="py-16 sm:py-20 bg-white border-b border-slate-100">
       <div className="max-w-6xl mx-auto px-4 sm:px-6">
         <div className="text-center mb-12">
           <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 mb-3">Välj din plan</h2>
-          <p className="text-slate-500 text-sm sm:text-base">
-            Börja gratis. Uppgradera när du vill växa.
-          </p>
-          <p className="text-slate-400 text-xs mt-2">
-            Free-planen är gratis. Betalplanerna gäller från idag.
+          <p className="text-slate-600 text-sm sm:text-base">
+            Alla planer använder samma krediter. Free kan användas direkt.{anyAvailable ? ' Betalplanerna är personliga månadsabonnemang.' : ' Betalplanerna går inte att köpa ännu.'}
           </p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {PLAN_ORDER.map(planId => {
             const plan = PLANS[planId]
             const isHighlighted = plan.badge != null
@@ -33,14 +39,9 @@ export default function Pricing() {
               <div
                 key={plan.id}
                 className={`relative rounded-2xl border flex flex-col overflow-hidden ${
-                  isHighlighted ? 'border-slate-900 shadow-lg' : 'border-slate-200'
+                  isHighlighted ? 'border-slate-900' : 'border-slate-200'
                 }`}
               >
-                {plan.badge && (
-                  <div className="bg-slate-900 text-white text-xs font-semibold text-center py-1.5 tracking-wide">
-                    {plan.badge}
-                  </div>
-                )}
 
                 {/* Header */}
                 <div className={`px-5 pt-5 pb-4 ${isHighlighted ? 'bg-slate-900' : 'bg-slate-50'}`}>
@@ -52,27 +53,32 @@ export default function Pricing() {
                       <span className={`text-3xl font-bold ${isHighlighted ? 'text-white' : 'text-slate-900'}`}>0 kr</span>
                     </div>
                   ) : (
-                    <div className="flex items-baseline gap-1">
-                      <span className={`text-3xl font-bold ${isHighlighted ? 'text-white' : 'text-slate-900'}`}>
-                        {plan.price.toLocaleString('sv-SE')} kr
-                      </span>
-                      <span className={`text-sm ${isHighlighted ? 'text-slate-300' : 'text-slate-400'}`}>/mån</span>
-                    </div>
+                    <>
+                      <div className="flex items-baseline gap-1">
+                        <span className={`text-3xl font-bold ${isHighlighted ? 'text-white' : 'text-slate-900'}`}>
+                          {formatSek(plan.price)} kr
+                        </span>
+                        <span className={`text-sm ${isHighlighted ? 'text-slate-300' : 'text-slate-500'}`}>/mån inkl. moms</span>
+                      </div>
+                      <p className={`text-sm mt-0.5 ${isHighlighted ? 'text-slate-300' : 'text-slate-500'}`}>
+                        {formatSek(priceExclVat(plan.price))} kr/mån exkl. moms · förnyas varje månad
+                      </p>
+                    </>
                   )}
                   <p className={`text-xs mt-1 ${isHighlighted ? 'text-slate-300' : 'text-slate-400'}`}>
-                    {plan.isOneTime ? 'Engångskvot – återställs ej' : 'Kvot återställs månadsvis'}
+                    {plan.isOneTime ? 'Engångskrediter som inte fylls på' : 'Nya krediter varje betald period'}
                   </p>
                 </div>
 
-                {/* Quota highlight */}
+                {/* Krediter och sökgräns */}
                 <div className="px-5 py-3 border-b border-slate-100 bg-white">
                   <div className="flex items-center justify-between text-xs text-slate-600">
-                    <span>Leads</span>
-                    <span className="font-semibold text-slate-900">{plan.leadsQuota.toLocaleString('sv-SE')}</span>
+                    <span>Krediter</span>
+                    <span className="font-semibold text-slate-900">{plan.limits.credits.toLocaleString('sv-SE')}</span>
                   </div>
                   <div className="flex items-center justify-between text-xs text-slate-600 mt-1">
-                    <span>Mailförslag</span>
-                    <span className="font-semibold text-slate-900">{plan.mailQuota.toLocaleString('sv-SE')}</span>
+                    <span>Max leadsökningar</span>
+                    <span className="font-semibold text-slate-900">{plan.limits.leadSearches.toLocaleString('sv-SE')}</span>
                   </div>
                 </div>
 
@@ -97,19 +103,18 @@ export default function Pricing() {
                     >
                       Kom igång gratis
                     </a>
-                  ) : (
+                  ) : (planId === 'pro' || planId === 'pro_max') && available?.[planId] && onChoose ? (
                     <button
                       type="button"
-                      className={`w-full py-2.5 rounded-xl font-semibold text-sm transition-colors ${
-                        isHighlighted
-                          ? 'bg-slate-900 text-white hover:bg-slate-800'
-                          : 'bg-slate-900 text-white hover:bg-slate-800'
-                      }`}
-                      // TODO: koppla till betalflöde (Stripe, Klarna el. liknande)
-                      onClick={() => alert('Betalning kommer snart. Registrera dig för att bli notifierad när det är klart.')}
+                      onClick={() => onChoose(planId)}
+                      className="block w-full text-center py-2.5 rounded-xl bg-slate-900 text-white font-semibold text-sm hover:bg-slate-800 transition-colors"
                     >
                       Välj {plan.name}
                     </button>
+                  ) : (
+                    <p className="w-full py-2.5 rounded-xl border border-dashed border-slate-300 text-center text-sm text-slate-600">
+                      Går inte att teckna ännu
+                    </p>
                   )}
                 </div>
               </div>
@@ -118,7 +123,7 @@ export default function Pricing() {
         </div>
 
         <p className="text-center text-xs text-slate-400 mt-6">
-          Alla priser exkl. moms. Inga bindningstider. Avsluta när du vill.
+          Priserna är inklusive 25 % moms. Priset exklusive moms visas under. Läs mer i <a href="/abonnemangsvillkor" className="underline hover:text-slate-700">abonnemangsvillkoren</a>.
         </p>
       </div>
     </section>

@@ -1,0 +1,16 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "../.test-build",
+    "rootDir": "..",
+    "module": "node20",
+    "moduleResolution": "node16",
+    "incremental": false,
+    "plugins": [],
+    "jsx": "react-jsx"
+  },
+  "include": [
+    "./*.ts"
+  ]
+}

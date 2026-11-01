@@ -1,30 +1,66 @@
 'use client'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { LeadContact, LeadStatus, LEAD_STATUSES } from '@/lib/db/types'
+import { createStatusSaver, SaveState } from '@/lib/pipelineStatus'
+
+const SAVED_VISIBLE_MS = 2000
+
+async function putStatus(id: string, status: LeadStatus): Promise<LeadContact | null> {
+  const res = await fetch(`/api/leads/${id}/status`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status }),
+  }).catch(() => null)
+  if (!res?.ok) return null
+  return (await res.json().catch(() => null))?.lead ?? null
+}
 
 export default function PipelineView() {
   const [leads, setLeads] = useState<LeadContact[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  // Sparstatus per lead: Sparar… / Ändring sparad (döljs efter 2 s) / Kunde inte spara ändringen
+  const [saveState, setSaveState] = useState<Record<string, SaveState>>({})
+  const hideTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  const saver = useRef(createStatusSaver<LeadStatus, LeadContact>(putStatus, {
+    onState: (id, state) => {
+      clearTimeout(hideTimers.current.get(id))
+      setSaveState(prev => ({ ...prev, [id]: state }))
+      if (state === 'saved') {
+        hideTimers.current.set(id, setTimeout(() => setSaveState(prev => ({ ...prev, [id]: prev[id] === 'saved' ? null : prev[id] })), SAVED_VISIBLE_MS))
+      }
+    },
+    onRestore: (id, status) => setLeads(prev => prev.map(l => l.id === id ? { ...l, status } : l)),
+    onSaved: (id, lead) => setLeads(prev => prev.map(l => l.id === id ? { ...l, updated_at: lead.updated_at } : l)),
+  })).current
+
+  useEffect(() => {
+    const timers = hideTimers.current
+    return () => timers.forEach(clearTimeout)
+  }, [])
 
   useEffect(() => {
     fetch('/api/leads')
       .then(r => r.json())
       .then(d => {
         if (d.error) { setError(d.error); return }
-        setLeads(d.leads ?? [])
+        const loaded: LeadContact[] = d.leads ?? []
+        loaded.forEach(l => saver.init(l.id, l.status))
+        setLeads(loaded)
       })
       .catch(() => setError('Kunde inte ladda pipeline'))
       .finally(() => setLoading(false))
   }, [])
 
-  const updateStatus = async (id: string, status: LeadStatus) => {
+  // Sparas automatiskt; det senaste valet vinner även vid snabba ändringar
+  const updateStatus = (id: string, status: LeadStatus) => {
     setLeads(prev => prev.map(l => l.id === id ? { ...l, status } : l))
-    await fetch(`/api/leads/${id}/status`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status }),
-    }).catch(() => null)
+    void saver.change(id, status)
+  }
+
+  const remove = async (id: string) => {
+    const res = await fetch(`/api/leads/${id}`, { method: 'DELETE' }).catch(() => null)
+    if (res?.ok) setLeads(prev => prev.filter(l => l.id !== id))
   }
 
   if (loading) return <p className="text-sm text-slate-400 py-4">Laddar pipeline…</p>
@@ -33,7 +69,7 @@ export default function PipelineView() {
   if (!leads.length) {
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-12 text-center text-slate-400">
-        <p className="text-sm">Inga leads i pipeline ännu. Leads läggs till automatiskt när du skickar mail.</p>
+        <p className="text-sm">Inga sparade leads ännu. Spara leads från sökresultaten med knappen Spara lead.</p>
       </div>
     )
   }
@@ -52,7 +88,7 @@ export default function PipelineView() {
         <thead className="bg-slate-50 border-b border-slate-100">
           <tr>
             <th className="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">Lead</th>
-            <th className="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">Företag</th>
+            <th className="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">Kontaktuppgifter</th>
             <th className="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">Status</th>
             <th className="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">Uppdaterad</th>
           </tr>
@@ -62,10 +98,16 @@ export default function PipelineView() {
             <tr key={lead.id} className="hover:bg-slate-50">
               <td className="px-4 py-3">
                 <p className="font-medium text-slate-900">{lead.name}</p>
-                <p className="text-xs text-slate-400">{lead.email}</p>
+                <p className="text-xs text-slate-400">{lead.email || 'Ingen e-post hittad'}</p>
               </td>
-              <td className="px-4 py-3 text-slate-600">{lead.company || '—'}</td>
+              <td className="px-4 py-3 text-xs text-slate-500">
+                {[lead.address, lead.phone].filter(Boolean).join(' · ') || lead.company || '—'}
+                {lead.website && (
+                  <a href={lead.website} target="_blank" rel="noreferrer" className="block text-blue-600 hover:underline">Hemsida ↗</a>
+                )}
+              </td>
               <td className="px-4 py-3">
+                <div className="flex items-center gap-2">
                 <select
                   value={lead.status}
                   onChange={e => updateStatus(lead.id, e.target.value as LeadStatus)}
@@ -75,9 +117,23 @@ export default function PipelineView() {
                     <option key={s.value} value={s.value}>{s.label}</option>
                   ))}
                 </select>
+                {saveState[lead.id] === 'saving' && <span className="text-xs text-slate-400 whitespace-nowrap">Sparar…</span>}
+                {saveState[lead.id] === 'saved' && (
+                  <span role="status" className="inline-flex items-center gap-1 text-xs font-medium text-green-600 whitespace-nowrap">
+                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3} aria-hidden="true">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                    </svg>
+                    Ändring sparad
+                  </span>
+                )}
+                {saveState[lead.id] === 'error' && <span role="alert" className="text-xs text-red-600 whitespace-nowrap">Kunde inte spara ändringen</span>}
+                </div>
               </td>
               <td className="px-4 py-3 text-xs text-slate-400">
                 {new Date(lead.updated_at).toLocaleDateString('sv-SE')}
+                <button type="button" onClick={() => remove(lead.id)} className="block mt-1 text-slate-400 hover:text-red-600 transition-colors">
+                  Ta bort
+                </button>
               </td>
             </tr>
           ))}

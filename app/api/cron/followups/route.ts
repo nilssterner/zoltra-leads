@@ -1,43 +1,41 @@
+import { MAIL_INTEGRATIONS_ENABLED, mailIntegrationsDisabled } from '@/lib/features'
 import { NextRequest, NextResponse } from 'next/server'
 import { query, queryOne } from '@/lib/db'
 import { ConnectedAccount, SequenceEnrollment, SequenceStep } from '@/lib/db/types'
 import { sendMail } from '@/lib/mail/sender'
-import { getSendCount } from '@/lib/db/sendCount'
-import { PLANS } from '@/lib/plans'
-import { deserializeQuota, DEFAULT_QUOTA, QUOTA_COOKIE_MAX_AGE } from '@/lib/quota'
+import { getUserPlan, reserveUsage, refundUsage } from '@/lib/usage'
+
+// Får aldrig förrenderas vid bygget – ska köras vid varje anrop
+export const dynamic = 'force-dynamic'
 
 // TODO: sätt CRON_SECRET i .env.local och Vercel Environment Variables
 function verifyCronSecret(req: NextRequest): boolean {
   const secret = process.env.CRON_SECRET
-  if (!secret) return true
+  // Utan hemlighet nekas alla anrop (fail closed)
+  if (!secret) return false
   return req.headers.get('authorization') === `Bearer ${secret}`
 }
 
 /**
  * Vercel Cron-jobb – körs var 5:e minut.
  * Skickar väntande uppföljningsmail för aktiva enrollments.
- * Kontrollerar utskickskvoten via DB (ingen cookie-session tillgänglig i cron).
+ * Plan och utskickskvot läses från databasen (subscriptions/usage_counters).
  *
  * Driftsättning: konfigureras automatiskt via vercel.json.
- * TODO: koppla in betalplan via DB (user_plans-tabell) när äkta auth läggs till –
- *   just nu läses planId från det krypterade quota-cookie-värdet om tillgängligt i DB.
  */
 export async function GET(req: NextRequest) {
+  if (!MAIL_INTEGRATIONS_ENABLED) return mailIntegrationsDisabled()
   if (!verifyCronSecret(req)) return NextResponse.json({ error: 'Ej auktoriserat' }, { status: 401 })
 
   type DueRow = SequenceEnrollment & {
     steps: SequenceStep[]
     sequence_name: string
-    quota_snapshot: string | null
-    last_reset: string | null
   }
 
   const due = await query<DueRow>(
     `SELECT e.*,
             s.steps,
-            s.name AS sequence_name,
-            NULL   AS quota_snapshot,
-            NULL   AS last_reset
+            s.name AS sequence_name
      FROM sequence_enrollments e
      JOIN sequences s ON s.id = e.sequence_id
      WHERE e.status = 'active' AND e.next_send_at <= NOW()
@@ -59,33 +57,12 @@ export async function GET(req: NextRequest) {
         continue
       }
 
-      // ── DB-baserad kvotcheck (cron har ingen cookie-session) ────────────────
-      // Hämta planId från den senaste outbox-raden för användaren (indirekt heuristik).
-      // TODO: ersätt med user_plans-tabell när riktig auth implementeras.
-      const lastOutbox = await queryOne<{ plan_hint: string | null }>(
-        `SELECT NULL AS plan_hint FROM outbox WHERE user_id=$1 LIMIT 1`,
-        [enrollment.user_id]
-      ).catch(() => null)
-
-      // Försök tolka plan från cookie-snapshot om det lagrats
-      // (i nuläget används free-plan som standard i cron – kvoter tillämpas konservativt)
-      const quotaData = enrollment.quota_snapshot
-        ? (() => { try { return deserializeQuota(enrollment.quota_snapshot!) } catch { return { ...DEFAULT_QUOTA } } })()
-        : { ...DEFAULT_QUOTA }
-
-      const plan = PLANS[quotaData.planId]
-      if (!plan.canSendEmail) {
+      // ── Plan och kvot från databasen ────────────────────────────────────────
+      const userPlan = await getUserPlan(enrollment.user_id)
+      const { plan } = userPlan
+      if (!plan.canSendEmail || !plan.canAutoFollowUp) {
         // Planen tillåter inte utskick – avbryt enrollment
         await query(`UPDATE sequence_enrollments SET status='cancelled' WHERE id=$1`, [enrollment.id])
-        skippedQuota++
-        continue
-      }
-
-      const sendLimit = plan.mailQuota + quotaData.extraMailQuota
-      const sendCount = await getSendCount(enrollment.user_id, quotaData.lastReset)
-      if (sendCount >= sendLimit) {
-        // Kvoten slut – hoppa över tills nästa återställning
-        console.warn(`[cron/followups] Kvot slut för user ${enrollment.user_id} (${sendCount}/${sendLimit})`)
         skippedQuota++
         continue
       }
@@ -100,12 +77,23 @@ export async function GET(req: NextRequest) {
         continue
       }
 
+      // Kvoten förbrukas atomärt före utskicket – slut på kvot: hoppa över tills nästa period
+      const consumed = await reserveUsage(enrollment.user_id, 'send', userPlan)
+      if (!consumed.ok) {
+        console.warn(`[cron/followups] Kvot slut för user ${enrollment.user_id}`)
+        skippedQuota++
+        continue
+      }
+
       const step = steps[stepIndex]
       const sendResult = await sendMail({
         account,
         to: enrollment.lead_email,
         subject: step.subject,
         body: step.body,
+      }).catch(async err => {
+        await refundUsage(consumed.reservation)
+        throw err
       })
 
       await query(

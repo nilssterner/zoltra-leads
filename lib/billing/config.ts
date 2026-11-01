@@ -1,0 +1,116 @@
+import Stripe from 'stripe'
+import { PLANS, type PlanId } from '@/lib/plans'
+import { priceExclVat } from '@/lib/pricing'
+
+// Stripe-konfiguration (endast server). Nycklar läses från miljön och skickas aldrig till klienten.
+//   STRIPE_SECRET_KEY        sk_test_… (lokalt och i test: ENDAST testnycklar)
+//   STRIPE_WEBHOOK_SECRET    whsec_…
+//   STRIPE_PRICE_PRO         price_… för Pro (899 kr/mån inkl. moms, tax_behavior inclusive)
+//   STRIPE_PRICE_PREMIUM     price_… för Premium (1 499 kr/mån inkl. moms, tax_behavior inclusive)
+//   STRIPE_AUTOMATIC_TAX=1   Stripe Tax beräknar momsen (kräver momsregistrering i Stripe Tax)
+//   ZOLTRA_STRIPE_LIVE=1     krävs för att en live-nyckel ska användas, och bara i produktion
+
+export type PaidPlanId = Extract<PlanId, 'pro' | 'pro_max'>
+
+const PRICE_ENV: Record<PaidPlanId, string> = { pro: 'STRIPE_PRICE_PRO', pro_max: 'STRIPE_PRICE_PREMIUM' }
+
+export function isPaidPlanId(value: unknown): value is PaidPlanId {
+  return value === 'pro' || value === 'pro_max'
+}
+
+/** Hemlig nyckel om den får användas: testnycklar alltid, live-nycklar bara i produktion med ZOLTRA_STRIPE_LIVE=1. */
+function secretKey(): string | null {
+  const key = process.env.STRIPE_SECRET_KEY ?? ''
+  if (key.startsWith('sk_test_')) return key
+  if (key.startsWith('sk_live_') && process.env.NODE_ENV === 'production' && process.env.ZOLTRA_STRIPE_LIVE === '1') return key
+  return null
+}
+
+export function stripeConfigured(): boolean {
+  return Boolean(secretKey() && process.env.STRIPE_WEBHOOK_SECRET)
+}
+
+/** Alla pris-id för planen. Miljövariabeln kan vara en kommaseparerad lista: första är aktuellt pris,
+ *  övriga är äldre priser som befintliga abonnemang kan ha kvar efter ett prisbyte. */
+function priceIdsFor(planId: PaidPlanId): string[] {
+  return (process.env[PRICE_ENV[planId]] ?? '').split(',').map(s => s.trim()).filter(Boolean)
+}
+
+/** Aktuellt pris för nya köp. */
+export function priceIdFor(planId: PaidPlanId): string | null {
+  return priceIdsFor(planId)[0] ?? null
+}
+
+export function planForPrice(priceId: string | null | undefined): PaidPlanId | null {
+  if (!priceId) return null
+  return (Object.keys(PRICE_ENV) as PaidPlanId[]).find(p => priceIdsFor(p).includes(priceId)) ?? null
+}
+
+/** Kan planen köpas nu? Kräver Stripe-nycklar, webhookhemlighet och ett pris för planen. */
+export function paidPlanAvailable(planId: PlanId): boolean {
+  return isPaidPlanId(planId) && stripeConfigured() && Boolean(priceIdFor(planId))
+}
+
+/**
+ * Kontrollerar att Stripe-priset motsvarar Zoltras prislista (plans.ts anger pris INKLUSIVE 25 % moms):
+ * SEK, månadsvis, aktivt och antingen
+ *   - inklusive moms med samma belopp (899 / 1 499 kr) – kunden betalar exakt det Zoltra visar, eller
+ *   - exklusive moms (719,20 / 1 199,20 kr) – bara om Stripe Tax lägger på momsen (STRIPE_AUTOMATIC_TAX=1).
+ * Så läggs momsen aldrig på två gånger.
+ * Returnerar en beskrivning av avvikelsen, eller null om priset stämmer.
+ */
+export function priceMismatch(planId: PaidPlanId, price: Stripe.Price): string | null {
+  const inclOre = Math.round(PLANS[planId].price * 100)
+  const exclOre = Math.round(priceExclVat(PLANS[planId].price) * 100)
+  if (!price.active) return 'priset är inaktivt'
+  if (price.currency !== 'sek') return 'valutan är inte SEK'
+  if (price.type !== 'recurring' || price.recurring?.interval !== 'month' || price.recurring.interval_count !== 1) return 'priset är inte månadsvis'
+  const automaticTax = process.env.STRIPE_AUTOMATIC_TAX === '1'
+  if (price.tax_behavior === 'exclusive' && price.unit_amount === exclOre) {
+    return automaticTax ? null : 'priset är exklusive moms men Stripe Tax är inte aktiverat (STRIPE_AUTOMATIC_TAX=1), så ingen moms skulle läggas på'
+  }
+  if (price.tax_behavior === 'inclusive' && price.unit_amount === inclOre) return null
+  return `belopp eller moms stämmer inte (förväntat ${inclOre} öre inklusive moms, eller ${exclOre} öre exklusive moms med Stripe Tax)`
+}
+
+const verifiedPrices = new Map<string, number>()
+
+/** Hämtar och kontrollerar priset i Stripe (cachas 10 minuter). Kastar fel vid avvikelse. */
+export async function assertPriceMatches(stripe: Stripe, planId: PaidPlanId, priceId: string): Promise<void> {
+  const cachedAt = verifiedPrices.get(priceId)
+  if (cachedAt && Date.now() - cachedAt < 10 * 60 * 1000) return
+  const problem = priceMismatch(planId, await stripe.prices.retrieve(priceId))
+  if (problem) throw new PriceMismatchError(`Stripe-priset för ${PLANS[planId].name}: ${problem}`)
+  verifiedPrices.set(priceId, Date.now())
+}
+
+export class PriceMismatchError extends Error {}
+
+/** Teknisk logg för Stripe-fel utan nycklar eller kortuppgifter (typ, kod, meddelande och request-id). */
+export function logStripeError(context: string, err: unknown): void {
+  const e = err as { type?: string; code?: string; message?: string; requestId?: string; statusCode?: number }
+  console.error(`[zoltra] ${context}:`, { type: e?.type, code: e?.code, status: e?.statusCode, requestId: e?.requestId, message: e?.message })
+}
+
+/** Får en Stripe-händelse i liveläge tillämpas? Bara i produktion med ZOLTRA_STRIPE_LIVE=1. */
+export function liveModeAllowed(): boolean {
+  return process.env.NODE_ENV === 'production' && process.env.ZOLTRA_STRIPE_LIVE === '1'
+}
+
+let client: Stripe | null = null
+let clientKey = ''
+
+/** Stripe-klient (fetch-baserad, utan automatiska omförsök). Null om Stripe inte är konfigurerat. */
+export function getStripe(): Stripe | null {
+  const key = secretKey()
+  if (!key) return null
+  if (!client || clientKey !== key) {
+    client = new Stripe(key, { httpClient: Stripe.createFetchHttpClient(), maxNetworkRetries: 0, telemetry: false })
+    clientKey = key
+  }
+  return client
+}
+
+export function appBaseUrl(): string {
+  return process.env.BETTER_AUTH_URL ?? process.env.NEXT_PUBLIC_BASE_URL ?? 'http://localhost:3000'
+}

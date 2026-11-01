@@ -25,7 +25,7 @@ export default function OutboxView() {
   if (!entries.length) {
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-12 text-center text-slate-400">
-        <p className="text-sm">Inga utskick ännu. Skicka ditt första mail under "Skicka".</p>
+        <p className="text-sm">Inga utskick ännu. Skicka ditt första mejl under "Skicka".</p>
       </div>
     )
   }

@@ -1,82 +1,100 @@
-import { FormData } from './types'
+import { FormData, Tone, Length } from './types'
 
-export function buildSalesEmailPrompt(data: FormData, leadContext?: string): string {
-  const langInstruction = data.language === 'Svenska'
-    ? 'Skriv ALLT på svenska.'
-    : 'Write EVERYTHING in English.'
+/** De tre förslagens vinklar. Titlarna visas i gränssnittet och sätts av servern, inte av AI:n. */
+export const EMAIL_ANGLES = [
+  { title: 'Kort och direkt', instruction: 'Short and direct: 3-4 sentences. Who we are, what we offer, one clear ask. No background, no small talk.' },
+  { title: 'Personlig och relevant', instruction: 'Personal and industry-specific: open with a verified detail about the prospect (industry, location or lead data) and connect it to how this type of business typically works.' },
+  { title: 'Värdebaserad', instruction: 'Value-based: open with one concrete outcome the sender\'s offer can give this type of business (time, cost, quality or customer experience), described in general terms without invented numbers.' },
+] as const
 
-  const lengthInstruction = data.length === 'Kort'
-    ? 'Keep each email under 120 words. Be punchy and concise.'
-    : 'Each email can be up to 200 words. Allow slightly more context.'
+const TONE_INSTRUCTIONS: Record<Tone, string> = {
+  Professionell: 'Professional: factual, correct and respectful.',
+  Personlig: 'Personal: warm and written directly to this specific recipient.',
+  Avslappnad: 'Relaxed: light, everyday language, still polite and respectful.',
+  Säljande: 'Sales-oriented: a clear value proposition and a confident call-to-action, without exaggeration or pressure.',
+}
 
-  const leadContextBlock = leadContext?.trim()
+const LENGTH_INSTRUCTIONS: Record<Length, string> = {
+  Kort: 'Each email body: at most 80 words.',
+  Medel: 'Each email body: 80–140 words.',
+  Långt: 'Each email body: 140–220 words.',
+}
+
+// Fri text begränsas så att prompten inte kan växa obegränsat
+function clip(value: string | undefined, max: number): string {
+  const text = (value ?? '').trim()
+  return text.length > max ? `${text.slice(0, max)}…` : text
+}
+
+export function buildSalesEmailPrompt(data: FormData, leadContext?: string, previousSubjects: string[] = []): string {
+  const en = data.language === 'Engelska'
+  const langInstruction = en
+    ? 'Write EVERYTHING (subjects, emails, analysis, LinkedIn message, follow-up) in English.'
+    : 'Skriv ALLT på svenska (ämnesrader, mejl, analys, LinkedIn-meddelande och uppföljning).'
+
+  const leadBlock = clip(leadContext, 1500)
     ? `
-DISCOVERED LEAD CONTEXT:
-${leadContext}
+VERIFIED LEAD DATA (from the lead source, e.g. SCB's business register or Google Places – treat as facts, but nothing beyond this):
+${clip(leadContext, 1500)}
+`
+    : ''
 
-Use this information as a starting point for the outreach. Do not invent facts beyond what is written here.
+  const avoidBlock = previousSubjects.length
+    ? `
+The user asked for NEW suggestions. Do not reuse or closely paraphrase these earlier subject lines, and use new wording in the emails:
+${previousSubjects.map(s => `- ${clip(s, 150)}`).join('\n')}
 `
     : ''
 
   return `You are an expert B2B sales copywriter helping small and medium Swedish businesses with cold outreach.
 
 ${langInstruction}
-${lengthInstruction}
 
 SENDER COMPANY:
-- Name: ${data.companyName}
-- What they do: ${data.companyDescription}
-- Product/Service: ${data.productService}
-- Primary audience: ${data.targetAudience}
-- Based in: ${data.companyCity || 'Not provided'}
+- Name: ${clip(data.companyName, 200)}
+- What they do: ${clip(data.companyDescription, 600)}
+${clip(data.productService, 300) ? `- Product/Service: ${clip(data.productService, 300)}\n` : ''}- Primary audience: ${clip(data.targetAudience, 300) || 'Not provided'}
+- Based in: ${clip(data.companyCity, 100) || 'Not provided'}
 
 PROSPECT:
-- Company: ${data.prospectName}
-- Website: ${data.prospectWebsite || 'Not provided'}
-- Industry: ${data.prospectIndustry}
-- Likely problem/need: ${data.prospectProblem || 'Not specified'}
-${leadContextBlock}
-EMAIL SETTINGS:
-- Tone: ${data.tone}
-- Call-to-action: ${data.cta}
+- Company: ${clip(data.prospectName, 200)}
+- Website: ${clip(data.prospectWebsite, 200) || 'Not provided'}
+- Industry: ${clip(data.prospectIndustry, 200) || 'Not provided'}
+- Sender's own reason for reaching out (an assumption, not a verified fact): ${clip(data.prospectProblem, 500) || 'Not specified'}
+${leadBlock}${avoidBlock}
+EMAIL SETTINGS (mandatory, apply to every text):
+- Tone: ${TONE_INSTRUCTIONS[data.tone]} Use this tone in all emails, the LinkedIn message and the follow-up.
+- Length: ${LENGTH_INSTRUCTIONS[data.length]}
+- Call-to-action: every email and the follow-up end with one clear ask matching "${clip(data.cta, 100)}".
 
-RULES:
-- Write like a real human, not a marketing bot
-- Be specific and sales-oriented WITHOUT being spammy
-- Tailor each email to the prospect's industry and likely needs
-- Never make up facts about the prospect
-- If no website was provided, base everything only on the info above
-- Avoid exaggerated claims ("revolutionize", "game-changer", etc.)
-- Create genuine variation between the 3 email drafts
-- Focus on relevant business value for the prospect
-- Subject lines must be short (max 8 words), curiosity-driven, not clickbait
-- LinkedIn message: max 60 words, casual but professional
-- Follow-up: reference the first email, add a soft nudge, max 80 words
+FACT RULES (most important):
+- Use ONLY facts stated above. Never invent names of people, numbers, prices, results, customers, references, awards or anything about the prospect's situation, plans or problems.
+- Do not claim to have visited their website or premises, read reviews or spoken to anyone.
+- The sender's reason for reaching out is an assumption: phrase it as a question or possibility, never as a fact.
+- Keep verified facts and possible needs apart: anything not stated above is at most a possible need and must be phrased as a question or possibility, never as a fact about the prospect.
+- Never assume operational problems or shortcomings ("ni har säkert svårt att…", "you probably struggle with…"). Describe value positively and let the prospect judge whether it applies.
+- When information is missing, stay general rather than guessing. Use a neutral greeting (no invented contact name) and sign with the sender company name only.
 
-Return ONLY valid JSON — no markdown, no backticks, no explanation. Use this exact structure:
+WRITING RULES:
+- Write like a real human, not a marketing bot. No exaggerated claims and no generic sales phrases, e.g. "jag hoppas att allt är bra", "jag skriver för att", "ta ert företag till nästa nivå", "unik möjlighet", "I hope this finds you well", "just reaching out", "game-changer".
+- Write exactly 3 emails that are clearly different from each other, in this order:
+${EMAIL_ANGLES.map((a, i) => `  ${i + 1}. ${a.instruction}`).join('\n')}
+- The 3 emails must not share opening lines, sentences or main argument; each uses its own angle.
+- Make each email relevant to the prospect's business: connect the sender's offer to the prospect's verified industry (and size or location if given), not to generic benefits.
+- Each email has its own subject line: short (max 8 words), specific, not clickbait. All 3 subject lines must be different.
+- LinkedIn message: max 40 words. A natural connection request: one short reason for connecting and, at most, a light question. No pitch, no prices, no meeting request.
+- Follow-up email: max 80 words. No earlier contact with the prospect is verified, so write it as a standalone, value-adding contact proposal that makes sense on its own: ONE new value argument not used in the 3 emails and a soft ask. Never claim or imply that any earlier email, call, meeting or reply has taken place (no "following up", "as I wrote", "uppföljning på mitt mejl", "som jag skrev").
+
+Return ONLY valid JSON — no markdown, no backticks, no explanation — with exactly this structure:
 
 {
-  "customerAnalysis": "2-3 sentence analysis of the prospect based on available info",
-  "subjectLines": [
-    "Subject line 1",
-    "Subject line 2",
-    "Subject line 3"
-  ],
+  "customerAnalysis": "Three short parts on separate lines. '${en ? 'Verified:' : 'Verifierat:'}' only facts stated above about the prospect (write that little is known if so). '${en ? 'Possible needs:' : 'Möjliga behov:'}' 1-2 plausible needs, clearly framed as assumptions. '${en ? 'Selling points:' : 'Säljargument:'}' 1-2 reasons why the sender's offer could fit, based only on the sender's description",
   "emails": [
-    {
-      "title": "Kort och direkt",
-      "body": "Email body..."
-    },
-    {
-      "title": "Personlig och relevant",
-      "body": "Email body..."
-    },
-    {
-      "title": "Värdebaserad",
-      "body": "Email body..."
-    }
+    { "subject": "Subject line 1", "body": "Email 1" },
+    { "subject": "Subject line 2", "body": "Email 2" },
+    { "subject": "Subject line 3", "body": "Email 3" }
   ],
-  "linkedinMessage": "LinkedIn message text...",
-  "followUpEmail": "Follow-up email text..."
+  "linkedinMessage": "LinkedIn message",
+  "followUpEmail": "Follow-up email"
 }`
 }

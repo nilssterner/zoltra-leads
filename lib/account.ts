@@ -1,0 +1,71 @@
+import { sourcePolicy } from '@/lib/leads/sources'
+import { NextRequest } from 'next/server'
+import { auth } from '@/lib/auth'
+import { pool, query } from '@/lib/db'
+
+// Kontohantering: återautentisering, export av egna uppgifter och radering av konto.
+
+/** Kontrollerar lösenordet för den inloggade sessionen (återautentisering vid känsliga åtgärder). */
+export async function verifyCurrentPassword(req: NextRequest, password: unknown): Promise<boolean> {
+  if (typeof password !== 'string' || password.length === 0 || password.length > 128) return false
+  try {
+    await auth.api.verifyPassword({ body: { password }, headers: req.headers })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Alla uppgifter som är kopplade till kontot, i strukturerat format.
+ * Utelämnar säkerhetsuppgifter: lösenordshash, sessionstoken, verifieringstoken och OAuth-tokens.
+ */
+export async function exportUserData(userId: string) {
+  const one = async (sql: string) => (await query(sql, [userId]))[0] ?? null
+  const all = (sql: string) => query(sql, [userId])
+  return {
+    format: 'zoltra-export',
+    exportedAt: new Date().toISOString(),
+    account: await one(`SELECT email, name, "emailVerified" AS email_verified, "createdAt" AS created_at FROM users WHERE id = $1`),
+    companyProfile: await one(`SELECT company_name, description, target_audience, city, updated_at FROM company_profiles WHERE user_id = $1`),
+    emailSettings: await one(`SELECT email_tone, email_length, email_language, updated_at FROM user_preferences WHERE user_id = $1`),
+    subscription: await one(`SELECT plan_id, status, current_period_start, current_period_end, cancel_at_period_end, canceled_at, created_at FROM subscriptions WHERE user_id = $1`),
+    purchaseConsents: await all(`SELECT plan_id, customer_type, terms_version, immediate_start_consent, created_at FROM billing_consents WHERE user_id = $1 ORDER BY created_at`),
+    apiCosts: await all(`SELECT month, operation, mode, requests, external_calls, input_tokens, output_tokens, estimated_usd FROM user_api_costs WHERE user_id = $1 ORDER BY month`),
+    usage: await all(`SELECT period_start, credits_used, leads_used, generations_used, sends_used FROM usage_counters WHERE user_id = $1 ORDER BY period_start`),
+    emailHistory: await all(`SELECT id, form_data, result, selected_index, selected_subject, selected_body, created_at FROM email_generations WHERE user_id = $1 ORDER BY created_at DESC`),
+    // Källans policy styr om sparade uppgifter ingår i exporten (lib/leads/sources.ts)
+    savedLeads: (await all(`SELECT id, name, email, company, status, notes, place_id, website, phone, address, source, created_at, updated_at FROM lead_contacts WHERE user_id = $1 ORDER BY created_at`))
+      .filter(row => !row.place_id || sourcePolicy(row.source).export),
+    sessions: await all(`SELECT "createdAt" AS created_at, "expiresAt" AS expires_at, "ipAddress" AS ip_address, "userAgent" AS user_agent FROM sessions WHERE "userId" = $1 ORDER BY "createdAt" DESC`),
+    acceptedTerms: await all(`SELECT document, version, accepted_at FROM terms_acceptances WHERE user_id = $1 ORDER BY accepted_at`),
+    connectedMailAccounts: await all(`SELECT provider, email, created_at FROM connected_accounts WHERE user_id = $1`),
+    sentEmails: await all(`SELECT lead_email, lead_name, subject, body, status, sent_at FROM outbox WHERE user_id = $1 ORDER BY created_at`),
+    followUpSequences: await all(`SELECT name, steps, created_at FROM sequences WHERE user_id = $1`),
+  }
+}
+
+/**
+ * Raderar kontot och allt som är kopplat till det i en transaktion (främmande nycklar med ON DELETE CASCADE).
+ * Undantag: hashvärdet i free_credit_claims sparas för att hindra att gratiskrediter tas ut igen.
+ */
+export async function deleteUserAccount(userId: string): Promise<void> {
+  if (!pool) throw new Error('Databas ej konfigurerad')
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    // Äldre tabeller utan validerad koppling rensas uttryckligen, övrigt följer med users
+    for (const table of ['sequence_enrollments', 'outbox', 'sequences', 'lead_contacts', 'connected_accounts']) {
+      await client.query(`DELETE FROM ${table} WHERE user_id = $1`, [userId])
+    }
+    // Hashen sparas för att hindra nya gratiskrediter, men utan koppling till det raderade kontot
+    await client.query(`UPDATE free_credit_claims SET user_id = 'raderat-konto' WHERE user_id = $1`, [userId])
+    await client.query('DELETE FROM users WHERE id = $1', [userId])
+    await client.query('COMMIT')
+  } catch (err) {
+    await client.query('ROLLBACK')
+    throw err
+  } finally {
+    client.release()
+  }
+}

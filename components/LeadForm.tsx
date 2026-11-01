@@ -1,5 +1,5 @@
 'use client'
-import { FormData, Tone, Length, Language, CTA } from '@/lib/types'
+import { FormData, CTA, TONES, LENGTHS, LANGUAGES } from '@/lib/types'
 
 interface LeadFormProps {
   formData: FormData
@@ -12,10 +12,7 @@ interface LeadFormProps {
   submitLabel?: string
 }
 
-const TONES: Tone[] = ['Professionell', 'Vänlig', 'Direkt', 'Premium', 'Lokal']
-const LENGTHS: Length[] = ['Kort', 'Medium']
-const LANGUAGES: Language[] = ['Svenska', 'Engelska']
-const CTAS: CTA[] = ['Boka möte', 'Svara på mailet', 'Besöka hemsida', 'Telefonsamtal']
+const CTAS: CTA[] = ['Boka möte', 'Svara på mejlet', 'Besöka hemsida', 'Telefonsamtal']
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
@@ -30,7 +27,7 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
 const inputClass = "w-full px-3 py-2.5 text-sm rounded-lg border border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition"
 const textareaClass = inputClass + " resize-none"
 
-export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoadExample, loading, error, submitLabel = 'Generera mailförslag' }: LeadFormProps) {
+export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoadExample, loading, error, submitLabel = 'Generera mejlförslag' }: LeadFormProps) {
   const set = (key: keyof FormData) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
     onChange({ ...formData, [key]: e.target.value })
 
@@ -47,7 +44,7 @@ export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoad
 
       <div className="rounded-lg border border-blue-100 bg-blue-50 p-3">
         <p className="text-xs font-medium text-blue-800">Din företagsinformation används automatiskt som kontext.</p>
-        <p className="text-xs text-blue-700 mt-0.5">Fyll i vem mailet ska gå till och välj tonläge.</p>
+        <p className="text-xs text-blue-700 mt-0.5">Fyll i vem mejlet ska gå till och välj tonläge.</p>
       </div>
 
       <section>
@@ -61,7 +58,7 @@ export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoad
               placeholder="t.ex. Johanssons Bygg AB"
             />
           </Field>
-          <Field label="E-postadress" hint="Används för utskick via Utskick-fliken">
+          <Field label="E-postadress" hint="Valfritt. Zoltra skickar inget automatiskt.">
             <input className={inputClass} type="email" value={formData.prospectEmail} onChange={set('prospectEmail')} placeholder="kontakt@foretag.se" />
           </Field>
           <Field label="Hemsida">
@@ -70,7 +67,7 @@ export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoad
           <Field label="Bransch eller typ av verksamhet">
             <input className={inputClass} value={formData.prospectIndustry} onChange={set('prospectIndustry')} placeholder="t.ex. byggföretag, webbyrå, restaurang…" />
           </Field>
-          <Field label="Varför kontaktar du dem? (valfritt)" hint="Ju mer specifikt, desto mer relevant mail">
+          <Field label="Varför kontaktar du dem? (valfritt)" hint="Ju mer specifikt, desto mer relevant mejl">
             <textarea
               className={textareaClass}
               rows={3}
@@ -83,7 +80,7 @@ export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoad
       </section>
 
       <section>
-        <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-3">Mailinställningar</h3>
+        <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-3">Mejlinställningar</h3>
         <div className="space-y-3">
           <Field label="Ton">
             <div className="flex flex-wrap gap-2">
@@ -95,7 +92,7 @@ export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoad
               ))}
             </div>
           </Field>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="Längd">
               <div className="flex gap-2">
                 {LENGTHS.map(l => (
@@ -143,13 +140,13 @@ export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoad
               <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
               <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
             </svg>
-            Genererar mailförslag...
+            Genererar mejlförslag...
           </>
         ) : submitLabel}
       </button>
 
       <p className="text-center text-xs text-slate-400">
-        Läs alltid igenom och anpassa mailet innan du skickar det.
+        Läs alltid igenom och anpassa mejlet innan du skickar det.
       </p>
     </div>
   )

@@ -1,10 +1,34 @@
 'use client'
 import { useState, useEffect } from 'react'
+import { authClient } from '@/lib/authClient'
+
+function authErrorMessage(code: string | undefined, status: number): string {
+  if (status === 429) return 'För många försök. Vänta en stund och försök igen.'
+  switch (code) {
+    case 'USER_ALREADY_EXISTS':
+    case 'USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL':
+      return 'Det finns redan ett konto med den här e-postadressen. Logga in i stället.'
+    case 'INVALID_EMAIL_OR_PASSWORD':
+      return 'Fel e-postadress eller lösenord.'
+    case 'EMAIL_NOT_VERIFIED':
+      return 'Du behöver bekräfta din e-postadress först. Vi har skickat en ny verifieringslänk till din inkorg.'
+    case 'INVALID_EMAIL':
+      return 'Ange en giltig e-postadress.'
+    case 'DISPOSABLE_EMAIL':
+      return 'Tillfälliga e-postadresser kan inte användas. Registrera dig med din vanliga e-postadress.'
+    case 'PASSWORD_TOO_SHORT':
+      return 'Lösenordet måste vara minst 8 tecken.'
+    case 'PASSWORD_TOO_LONG':
+      return 'Lösenordet får vara högst 128 tecken.'
+    default:
+      return 'Något gick fel. Försök igen om en stund.'
+  }
+}
 
 interface AuthModalProps {
-  mode: 'login' | 'register'
+  mode: 'login' | 'register' | 'forgot'
   onClose: () => void
-  onSwitchMode: (mode: 'login' | 'register') => void
+  onSwitchMode: (mode: 'login' | 'register' | 'forgot') => void
 }
 
 export default function AuthModal({ mode, onClose, onSwitchMode }: AuthModalProps) {
@@ -29,11 +53,28 @@ export default function AuthModal({ mode, onClose, onSwitchMode }: AuthModalProp
     setError('')
 
     if (!email.includes('@')) { setError('Ange en giltig e-postadress.'); return }
-    if (password.length < 6) { setError('Lösenordet måste vara minst 6 tecken.'); return }
+
+    // Glömt lösenord: samma svar oavsett om kontot finns, så att konton inte kan kartläggas
+    if (mode === 'forgot') {
+      setLoading(true)
+      const { error: resetError } = await authClient.requestPasswordReset({ email, redirectTo: '/aterstall-losenord' })
+      setLoading(false)
+      if (resetError) { setError(authErrorMessage(resetError.code, resetError.status)); return }
+      setDone(true)
+      return
+    }
+
+    if (password.length < 8) { setError('Lösenordet måste vara minst 8 tecken.'); return }
 
     setLoading(true)
-    await new Promise(r => setTimeout(r, 800))
+    const callbackURL = '/#app'
+    const { error: authError } = mode === 'register'
+      ? await authClient.signUp.email({ email, password, name: '', callbackURL })
+      : await authClient.signIn.email({ email, password, callbackURL })
     setLoading(false)
+
+    if (authError) { setError(authErrorMessage(authError.code, authError.status)); return }
+    if (mode === 'login') { onClose(); return }
     setDone(true)
   }
 
@@ -41,18 +82,22 @@ export default function AuthModal({ mode, onClose, onSwitchMode }: AuthModalProp
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40"
       onClick={e => { if (e.target === e.currentTarget) onClose() }}
     >
-      <div className="w-full max-w-sm bg-white rounded-2xl shadow-xl overflow-hidden">
+      <div className="w-full max-w-sm bg-white rounded-2xl shadow-lg overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between px-6 pt-6 pb-4 border-b border-slate-100">
           <div>
             <h2 className="text-lg font-bold text-slate-900">
-              {mode === 'login' ? 'Logga in' : 'Skapa konto'}
+              {mode === 'login' ? 'Logga in' : mode === 'forgot' ? 'Glömt lösenord' : 'Skapa konto'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              {mode === 'login' ? 'Välkommen tillbaka till Zoltra' : 'Kom igång med Zoltra gratis'}
+              {mode === 'login'
+                ? 'Välkommen tillbaka till Zoltra'
+                : mode === 'forgot'
+                  ? 'Vi skickar en länk så att du kan välja ett nytt lösenord'
+                  : 'Kom igång med Zoltra gratis'}
             </p>
           </div>
           <button
@@ -73,14 +118,21 @@ export default function AuthModal({ mode, onClose, onSwitchMode }: AuthModalProp
                   <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                 </svg>
               </div>
-              <p className="font-semibold text-slate-900 mb-1">
-                {mode === 'register' ? 'Tack för din registrering!' : 'Inloggning mottagen!'}
-              </p>
-              <p className="text-sm text-slate-500">
-                {mode === 'register'
-                  ? 'Kontohantering är under uppbyggnad. Vi meddelar dig på ' + email + ' när det är klart.'
-                  : 'Inloggning är under uppbyggnad. Vi återkommer snart.'}
-              </p>
+              {mode === 'forgot' ? (
+                <>
+                  <p className="font-semibold text-slate-900 mb-1">Kolla din inkorg</p>
+                  <p className="text-sm text-slate-500">
+                    Om det finns ett konto för {email} har vi skickat en länk för att välja ett nytt lösenord. Länken gäller i en timme.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="font-semibold text-slate-900 mb-1">Tack för din registrering!</p>
+                  <p className="text-sm text-slate-500">
+                    Vi har skickat en verifieringslänk till {email}. Klicka på länken för att aktivera ditt konto.
+                  </p>
+                </>
+              )}
               <button
                 onClick={onClose}
                 className="mt-5 w-full py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition-colors"
@@ -98,21 +150,30 @@ export default function AuthModal({ mode, onClose, onSwitchMode }: AuthModalProp
                   placeholder="din@gmail.com"
                   value={email}
                   onChange={e => setEmail(e.target.value)}
+                  autoComplete="email"
                   autoFocus
                   required
                 />
               </div>
+              {mode !== 'forgot' && (
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">Lösenord</label>
                 <input
                   type="password"
                   className={inputClass}
-                  placeholder={mode === 'register' ? 'Minst 6 tecken' : '••••••••'}
+                  placeholder={mode === 'register' ? 'Minst 8 tecken' : '••••••••'}
                   value={password}
                   onChange={e => setPassword(e.target.value)}
+                  autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
                   required
                 />
+                {mode === 'login' && (
+                  <button type="button" onClick={() => onSwitchMode('forgot')} className="mt-1.5 text-xs text-blue-600 hover:underline">
+                    Glömt lösenord?
+                  </button>
+                )}
               </div>
+              )}
 
               {error && (
                 <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>
@@ -129,15 +190,32 @@ export default function AuthModal({ mode, onClose, onSwitchMode }: AuthModalProp
                       <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                       <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
                     </svg>
-                    {mode === 'login' ? 'Loggar in…' : 'Skapar konto…'}
+                    {mode === 'login' ? 'Loggar in…' : mode === 'forgot' ? 'Skickar…' : 'Skapar konto…'}
                   </>
                 ) : (
-                  mode === 'login' ? 'Logga in' : 'Skapa konto'
+                  mode === 'login' ? 'Logga in' : mode === 'forgot' ? 'Skicka länk' : 'Skapa konto'
                 )}
               </button>
 
+              {mode === 'register' && (
+                <p className="text-xs text-slate-500">
+                  Genom att skapa ett konto godkänner du våra{' '}
+                  <a href="/villkor" target="_blank" rel="noreferrer" className="text-blue-700 underline">användarvillkor</a>.
+                  Läs om hur vi behandlar personuppgifter i vår{' '}
+                  <a href="/integritet" target="_blank" rel="noreferrer" className="text-blue-700 underline">integritetspolicy</a>
+                  {' '}och om{' '}
+                  <a href="/cookies" target="_blank" rel="noreferrer" className="text-blue-700 underline">cookies</a>.
+                </p>
+              )}
+
               <p className="text-center text-xs text-slate-500 pt-1">
-                {mode === 'login' ? (
+                {mode === 'forgot' ? (
+                  <>Kom du ihåg lösenordet?{' '}
+                    <button type="button" onClick={() => onSwitchMode('login')} className="text-blue-600 font-medium hover:underline">
+                      Logga in
+                    </button>
+                  </>
+                ) : mode === 'login' ? (
                   <>Inget konto?{' '}
                     <button type="button" onClick={() => onSwitchMode('register')} className="text-blue-600 font-medium hover:underline">
                       Registrera dig
@@ -152,6 +230,12 @@ export default function AuthModal({ mode, onClose, onSwitchMode }: AuthModalProp
                 )}
               </p>
             </form>
+          )}
+          {process.env.NODE_ENV === 'development' && (
+            <p className="mt-4 text-center text-xs text-slate-500">
+              Lokalt testläge: verifieringslänkar finns i{' '}
+              <a href="/testmejl" target="_blank" rel="noreferrer" className="text-blue-700 underline">testinkorgen</a>.
+            </p>
           )}
         </div>
       </div>

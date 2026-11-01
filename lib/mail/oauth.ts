@@ -1,5 +1,9 @@
-import { ConnectedAccount } from '@/lib/db/types'
+import { MAIL_INTEGRATIONS_ENABLED } from '@/lib/features'
+import { randomBytes, timingSafeEqual } from 'crypto'
+import { NextRequest, NextResponse } from 'next/server'
+import { ConnectedAccount, Provider } from '@/lib/db/types'
 import { query } from '@/lib/db'
+import { getUserId } from '@/lib/db/session'
 
 // TODO: Registrera en Google OAuth-app på https://console.cloud.google.com
 //   – Aktivera Gmail API
@@ -18,6 +22,55 @@ export const MICROSOFT_CLIENT_ID = process.env.MICROSOFT_CLIENT_ID ?? ''
 export const MICROSOFT_CLIENT_SECRET = process.env.MICROSOFT_CLIENT_SECRET ?? ''
 
 export const BASE_URL = process.env.NEXT_PUBLIC_BASE_URL ?? 'http://localhost:3000'
+
+// ─── CSRF-skydd för OAuth (state) ───────────────────────────────────────────
+// state är ett slumpmässigt engångsvärde som även sparas i en HttpOnly-cookie i
+// webbläsaren som startade flödet. Callback godtas bara om värdena matchar, och
+// kontot kopplas alltid till sessionen i den webbläsaren – aldrig till state.
+
+const OAUTH_STATE_COOKIE_OPTS = {
+  httpOnly: true,
+  secure: process.env.NODE_ENV === 'production',
+  sameSite: 'lax' as const,
+  path: '/api/auth',
+  maxAge: 60 * 10,
+}
+
+function oauthStateCookie(provider: Provider): string {
+  return `zoltra_oauth_state_${provider}`
+}
+
+export function newOAuthState(): string {
+  return randomBytes(32).toString('base64url')
+}
+
+export function setOAuthState(res: NextResponse, provider: Provider, state: string): void {
+  res.cookies.set(oauthStateCookie(provider), state, OAUTH_STATE_COOKIE_OPTS)
+}
+
+export function clearOAuthState(res: NextResponse, provider: Provider): void {
+  res.cookies.set(oauthStateCookie(provider), '', { ...OAUTH_STATE_COOKIE_OPTS, maxAge: 0 })
+}
+
+/**
+ * Validerar callback: kräver code, inloggad användare och att state matchar cookien.
+ * Returnerar null om något saknas eller inte stämmer.
+ */
+export async function readOAuthCallback(req: NextRequest, provider: Provider): Promise<{ code: string; userId: string } | null> {
+  const { searchParams } = new URL(req.url)
+  const code = searchParams.get('code')
+  const state = searchParams.get('state')
+  const expected = req.cookies.get(oauthStateCookie(provider))?.value
+
+  if (!code || !state || !expected) return null
+  const a = Buffer.from(state)
+  const b = Buffer.from(expected)
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null
+
+  const userId = await getUserId(req)
+  if (!userId) return null
+  return { code, userId }
+}
 
 // ─── Gmail ──────────────────────────────────────────────────────────────────
 
@@ -95,6 +148,7 @@ export async function exchangeOutlookCode(code: string): Promise<{
 // ─── Token-förnyelse ─────────────────────────────────────────────────────────
 
 export async function refreshAccessToken(account: ConnectedAccount): Promise<string> {
+  if (!MAIL_INTEGRATIONS_ENABLED) throw new Error('Mejlintegrationer är avstängda')
   if (!account.refresh_token) throw new Error('Inget refresh_token – koppla om kontot')
 
   const isExpired = new Date(account.expires_at).getTime() - Date.now() < 60_000

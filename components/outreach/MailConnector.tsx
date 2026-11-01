@@ -57,9 +57,9 @@ export default function MailConnector() {
 
   return (
     <div className="bg-white border border-slate-200 rounded-xl p-5">
-      <h3 className="text-sm font-semibold text-slate-900 mb-1">Koppla ditt mailkonto</h3>
+      <h3 className="text-sm font-semibold text-slate-900 mb-1">Koppla ditt mejlkonto</h3>
       <p className="text-xs text-slate-500 mb-4">
-        Mailen skickas från din egna adress – vi har aldrig tillgång till din inkorg utan att du godkänner det.
+        Mejlen skickas från din egen adress. Vi har aldrig tillgång till din inkorg utan ditt godkännande.
       </p>
       <div className="flex flex-col sm:flex-row gap-3">
         <a
@@ -82,7 +82,7 @@ export default function MailConnector() {
         </a>
       </div>
       <p className="text-xs text-slate-400 mt-3">
-        Vi läser enbart av svarstrådar för att detektera svar. Vi skickar aldrig mail utan din godkänning.
+        Vi läser enbart av svarstrådar för att detektera svar. Vi skickar aldrig mejl utan din godkänning.
       </p>
     </div>
   )

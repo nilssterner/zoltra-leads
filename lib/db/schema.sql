@@ -7,7 +7,7 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";  -- för gen_random_uuid()
 -- ─── Kopplade mailkonton ────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS connected_accounts (
   id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id       TEXT NOT NULL,          -- från session-cookie (zoltra_uid)
+  user_id       TEXT NOT NULL,          -- users.id (inloggad användare)
   provider      TEXT NOT NULL,          -- 'gmail' | 'outlook'
   email         TEXT NOT NULL,
   access_token  TEXT NOT NULL,          -- TODO: kryptera i vila

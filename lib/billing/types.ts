@@ -1,0 +1,24 @@
+// Delade typer för abonnemangsstatus (klientsäkra – ingen Stripe-kod här).
+export interface BillingStatus {
+  available: { pro: boolean; pro_max: boolean }
+  subscription: {
+    /** Planen som faktiskt gäller nu (bestäms av servern) */
+    activePlanId: string
+    /** Planen i Stripe-abonnemanget, om ett finns */
+    stripePlanId: string | null
+    status: string | null
+    currentPeriodEnd: string | null
+    cancelAtPeriodEnd: boolean
+    /** När ett uppsagt abonnemang upphör */
+    cancelAt?: string | null
+    paymentFailed: boolean
+    canManage: boolean
+  } | null
+}
+
+export const EMPTY_BILLING: BillingStatus = { available: { pro: false, pro_max: false }, subscription: null }
+
+export async function fetchBillingStatus(): Promise<BillingStatus> {
+  const res = await fetch('/api/billing/status', { cache: 'no-store' }).catch(() => null)
+  return res?.ok ? res.json() : EMPTY_BILLING
+}

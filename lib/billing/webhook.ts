@@ -1,0 +1,236 @@
+import type Stripe from 'stripe'
+import type { PoolClient } from 'pg'
+import { pool } from '@/lib/db'
+import { planForPrice } from '@/lib/billing/config'
+import { PLANS } from '@/lib/plans'
+
+// Tillämpar VERIFIERADE Stripe-händelser på abonnemanget. Anropas bara efter signaturkontroll.
+// - Idempotent: varje händelse-id registreras i stripe_events i samma transaktion som ändringen.
+//   Samtidiga dubbletter väntar på primärnyckeln och blir "duplicate".
+// - Felordning: abonnemangsraden låses och händelser äldre än den senast tillämpade ignoreras.
+//   Händelser som inte kan kopplas till ett konto ännu kastar fel, så att Stripe försöker igen.
+// - Krediter: en betalplan gäller bara när perioden är betald (paid_through ≥ periodens slut, se lib/usage.ts).
+//   Förbrukningen räknas per period (usage_counters.period_start), så nya krediter ges högst en gång per period.
+
+export type EventResult = 'processed' | 'duplicate' | 'ignored'
+
+export class RetryLaterError extends Error {}
+
+type Obj = Record<string, unknown>
+const obj = (v: unknown): Obj => (v && typeof v === 'object' ? v as Obj : {})
+const idOf = (v: unknown): string | null => (typeof v === 'string' ? v : typeof obj(v).id === 'string' ? obj(v).id as string : null)
+const num = (v: unknown): number | null => (typeof v === 'number' ? v : null)
+
+interface SubscriptionRow {
+  user_id: string
+  stripe_customer_id: string | null
+  stripe_subscription_id: string | null
+  status: string
+  stripe_event_at: string | null
+}
+
+const ENDED = ['canceled', 'incomplete_expired']
+
+async function lockByCustomer(client: PoolClient, customerId: string | null): Promise<SubscriptionRow | null> {
+  if (!customerId) return null
+  const { rows } = await client.query<SubscriptionRow>(
+    'SELECT user_id, stripe_customer_id, stripe_subscription_id, status, stripe_event_at FROM subscriptions WHERE stripe_customer_id = $1 FOR UPDATE',
+    [customerId]
+  )
+  return rows[0] ?? null
+}
+
+/** Kopplar kund till konto via metadata som Zoltra själv satte vid Checkout (händelsen är verifierad). */
+async function lockByMetadataUser(client: PoolClient, userId: unknown, customerId: string | null): Promise<SubscriptionRow | null> {
+  if (typeof userId !== 'string' || !customerId) return null
+  const { rows } = await client.query<SubscriptionRow>(
+    `UPDATE subscriptions SET stripe_customer_id = $2, updated_at = NOW()
+     WHERE user_id = $1 AND (stripe_customer_id IS NULL OR stripe_customer_id = $2)
+     RETURNING user_id, stripe_customer_id, stripe_subscription_id, status, stripe_event_at`,
+    [userId, customerId]
+  )
+  return rows[0] ?? null
+}
+
+async function checkoutCompleted(client: PoolClient, session: Obj): Promise<EventResult> {
+  if (session.mode !== 'subscription') return 'ignored'
+  const customerId = idOf(session.customer)
+  const row = await lockByCustomer(client, customerId) ?? await lockByMetadataUser(client, session.client_reference_id, customerId)
+  if (!row || row.user_id !== session.client_reference_id) {
+    // Kunden tillhör ett annat konto: koppla aldrig om (ingen delning av abonnemang)
+    console.error('[zoltra] Checkout kunde inte kopplas till kontot', { session: session.id })
+    return 'ignored'
+  }
+  // Status och period sätts av abonnemangs- och fakturahändelserna
+  await client.query(
+    `UPDATE subscriptions SET stripe_subscription_id = COALESCE($2, stripe_subscription_id), updated_at = NOW()
+     WHERE user_id = $1 AND (stripe_subscription_id IS NULL OR status = ANY($3))`,
+    [row.user_id, idOf(session.subscription), ENDED]
+  )
+  return 'processed'
+}
+
+async function subscriptionChanged(client: PoolClient, event: Stripe.Event, sub: Obj): Promise<EventResult> {
+  const customerId = idOf(sub.customer)
+  const row = await lockByCustomer(client, customerId) ?? await lockByMetadataUser(client, obj(sub.metadata).userId, customerId)
+  if (!row) throw new RetryLaterError('Abonnemanget kan inte kopplas till ett konto ännu')
+
+  const subId = idOf(sub)
+  // Ett annat (äldre eller nyare) abonnemang än det aktuella: byt bara om det aktuella har upphört
+  if (row.stripe_subscription_id && row.stripe_subscription_id !== subId && !ENDED.includes(row.status)) {
+    // Ett andra abonnemang för samma konto (t.ex. två betalda Checkout-flikar): tillämpas inte utan sparas för
+    // manuell uppsägning och återbetalning i Stripe
+    if (event.type === 'customer.subscription.created' && !ENDED.includes(String(sub.status))) {
+      console.error('[zoltra] Dubbelt abonnemang för samma konto – kräver manuell åtgärd i Stripe', { subscription: subId })
+      await client.query(
+        `INSERT INTO billing_reviews (stripe_event_id, type, user_id) VALUES ($1, 'duplicate_subscription', $2)
+         ON CONFLICT (stripe_event_id) DO NOTHING`,
+        [event.id, row.user_id]
+      )
+    }
+    return 'ignored'
+  }
+  // Felordnade händelser: äldre än senast tillämpade ignoreras
+  if (row.stripe_subscription_id === subId && row.stripe_event_at && Number(row.stripe_event_at) > event.created) {
+    return 'ignored'
+  }
+
+  const item = obj((obj(sub.items).data as unknown[] | undefined)?.[0])
+  const priceId = idOf(item.price)
+  const planId = planForPrice(priceId)
+  if (!planId) {
+    console.error('[zoltra] Okänt Stripe-pris – abonnemanget ändras inte', { priceId })
+    return 'ignored'
+  }
+  const periodStart = num(item.current_period_start) ?? num(sub.current_period_start)
+  const periodEnd = num(item.current_period_end) ?? num(sub.current_period_end)
+  const status = event.type === 'customer.subscription.deleted' ? 'canceled' : String(sub.status ?? 'incomplete')
+  // Schemalagd uppsägning: Stripe använder cancel_at_period_end eller cancel_at (tidpunkt). Återaktivering nollställer båda.
+  const cancelAt = num(sub.cancel_at)
+  const cancelScheduled = sub.cancel_at_period_end === true || cancelAt != null
+
+  await client.query(
+    `UPDATE subscriptions SET
+       plan_id = $2, status = $3, stripe_subscription_id = $4, stripe_price_id = $5,
+       current_period_start = to_timestamp($6), current_period_end = to_timestamp($7),
+       cancel_at_period_end = $8, cancel_at = to_timestamp($10),
+       canceled_at = CASE WHEN $3 = 'canceled' THEN NOW() ELSE canceled_at END,
+       stripe_event_at = $9, updated_at = NOW()
+     WHERE user_id = $1`,
+    [row.user_id, planId, status, subId, priceId, periodStart, periodEnd, cancelScheduled, event.created, cancelAt]
+  )
+  return 'processed'
+}
+
+function invoiceSubscriptionId(invoice: Obj): string | null {
+  return idOf(obj(obj(invoice.parent).subscription_details).subscription) ?? idOf(invoice.subscription)
+}
+
+async function invoicePaid(client: PoolClient, invoice: Obj): Promise<EventResult> {
+  const subId = invoiceSubscriptionId(invoice)
+  if (!subId) return 'ignored' // inte en abonnemangsfaktura
+  const lines = ((obj(invoice.lines).data as unknown[] | undefined) ?? []).map(obj)
+  const periodEnd = Math.max(0, ...lines.map(l => num(obj(l.period).end) ?? 0))
+  if (!periodEnd) return 'ignored'
+  // Betald plan: den med högst krediter bland fakturans debiterade rader (en proraterad uppgradering räknas
+  // först när den är betald; krediteringar för oanvänd tid har negativt belopp och räknas inte)
+  const paidPlans = lines
+    .filter(l => (num(l.amount) ?? 1) > 0)
+    .map(l => planForPrice(idOf(obj(obj(l.pricing).price_details).price) ?? idOf(l.price)))
+    .filter((p): p is NonNullable<typeof p> => p != null)
+    .sort((a, b) => PLANS[b].limits.credits - PLANS[a].limits.credits)
+  const { rows } = await client.query<{ user_id: string; paid_through: Date | null; paid_plan_id: string | null }>(
+    `SELECT user_id, paid_through, paid_plan_id FROM subscriptions
+     WHERE stripe_subscription_id = $1 OR (stripe_customer_id = $2 AND stripe_subscription_id IS NULL) FOR UPDATE`,
+    [subId, idOf(invoice.customer)]
+  )
+  const row = rows[0]
+  if (!row) throw new RetryLaterError('Fakturan kan inte kopplas till ett abonnemang ännu')
+
+  // Ny period: den betalda planen gäller. Samma period (t.ex. proraterad uppgradering): den högre behålls.
+  const invoicePlan = paidPlans[0] ?? null
+  const samePeriod = row.paid_through != null && new Date(row.paid_through).getTime() >= periodEnd * 1000
+  const current = row.paid_plan_id && row.paid_plan_id in PLANS ? PLANS[row.paid_plan_id as keyof typeof PLANS] : null
+  const paidPlanId = !invoicePlan ? row.paid_plan_id
+    : samePeriod && current && current.limits.credits > PLANS[invoicePlan].limits.credits ? row.paid_plan_id
+    : invoicePlan
+
+  await client.query(
+    `UPDATE subscriptions SET paid_plan_id = $2,
+       paid_through = GREATEST(COALESCE(paid_through, to_timestamp(0)), to_timestamp($3)),
+       last_payment_failed_at = NULL, updated_at = NOW()
+     WHERE user_id = $1`,
+    [row.user_id, paidPlanId, periodEnd]
+  )
+  return 'processed'
+}
+
+async function invoiceFailed(client: PoolClient, invoice: Obj): Promise<EventResult> {
+  const subId = invoiceSubscriptionId(invoice)
+  if (!subId) return 'ignored'
+  // Status (past_due/unpaid) kommer med customer.subscription.updated; här markeras bara felet för gränssnittet
+  await client.query('UPDATE subscriptions SET last_payment_failed_at = NOW(), updated_at = NOW() WHERE stripe_subscription_id = $1', [subId])
+  return 'processed'
+}
+
+/** Återbetalningar och tvister: sparas för manuell granskning. Krediter och plan ändras inte automatiskt. */
+async function recordForReview(client: PoolClient, event: Stripe.Event, o: Obj): Promise<EventResult> {
+  const customerId = idOf(o.customer)
+  const { rows } = await client.query<{ user_id: string }>('SELECT user_id FROM subscriptions WHERE stripe_customer_id = $1', [customerId])
+  await client.query(
+    `INSERT INTO billing_reviews (stripe_event_id, type, user_id, amount, currency) VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (stripe_event_id) DO NOTHING`,
+    [event.id, event.type, rows[0]?.user_id ?? null, num(o.amount_refunded) ?? num(o.amount), typeof o.currency === 'string' ? o.currency : null]
+  )
+  return 'processed'
+}
+
+/** Händelsetyper som påverkar abonnemang och krediter (samma som webhooken hanterar). */
+export const HANDLED_EVENT_TYPES = [
+  'checkout.session.completed',
+  'customer.subscription.created', 'customer.subscription.updated', 'customer.subscription.deleted',
+  'customer.subscription.paused', 'customer.subscription.resumed',
+  'invoice.paid', 'invoice.payment_succeeded', 'invoice.payment_failed',
+  'charge.refunded', 'charge.dispute.created', 'charge.dispute.closed',
+] as const
+
+async function apply(client: PoolClient, event: Stripe.Event): Promise<EventResult> {
+  const o = obj(event.data.object)
+  switch (event.type) {
+    case 'checkout.session.completed': return checkoutCompleted(client, o)
+    case 'customer.subscription.created':
+    case 'customer.subscription.updated':
+    case 'customer.subscription.deleted':
+    case 'customer.subscription.paused':
+    case 'customer.subscription.resumed': return subscriptionChanged(client, event, o)
+    case 'invoice.paid':
+    case 'invoice.payment_succeeded': return invoicePaid(client, o)
+    case 'invoice.payment_failed': return invoiceFailed(client, o)
+    case 'charge.refunded':
+    case 'charge.dispute.created':
+    case 'charge.dispute.closed': return recordForReview(client, event, o)
+    default: return 'ignored'
+  }
+}
+
+export async function processStripeEvent(event: Stripe.Event): Promise<EventResult> {
+  if (!pool) throw new Error('Databas ej konfigurerad')
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const { rowCount } = await client.query('INSERT INTO stripe_events (id, type) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING', [event.id, event.type])
+    if (!rowCount) {
+      await client.query('ROLLBACK')
+      return 'duplicate'
+    }
+    const result = await apply(client, event)
+    await client.query('COMMIT')
+    return result
+  } catch (err) {
+    // Händelsen registreras inte – Stripe skickar den igen
+    await client.query('ROLLBACK').catch(() => null)
+    throw err
+  } finally {
+    client.release()
+  }
+}

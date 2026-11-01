@@ -1,64 +1,105 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import LegalLayout, { Section } from '@/components/LegalLayout'
 
-export const metadata: Metadata = {
-  title: 'Användarvillkor – Zoltra',
-}
+export const metadata: Metadata = { title: 'Användarvillkor | Zoltra Leads' }
 
 export default function VillkorPage() {
   return (
-    <div className="min-h-screen bg-slate-50">
-      <header className="bg-white border-b border-slate-200 px-4 sm:px-6 h-14 flex items-center">
-        <Link href="/" className="font-semibold text-slate-900 text-sm hover:text-blue-600 transition-colors">
-          ← Tillbaka till Zoltra
-        </Link>
-      </header>
-      <main className="max-w-2xl mx-auto px-4 sm:px-6 py-12">
-        <h1 className="text-2xl font-bold text-slate-900 mb-2">Användarvillkor</h1>
-        <p className="text-sm text-slate-400 mb-8">Beta-version – uppdateras löpande</p>
+    <LegalLayout title="Användarvillkor">
+      <Section title="Om villkoren">
+        <p>
+          Villkoren gäller när du använder Zoltra, som tillhandahålls av Zoltra Handelsbolag, organisationsnummer 969804-6092.
+          De gäller både dig som privatperson (konsument) och dig som använder Zoltra i din näringsverksamhet. För betalplaner
+          gäller dessutom <Link href="/abonnemangsvillkor">abonnemangsvillkoren</Link>.
+        </p>
+        <p>
+          Ingenting i villkoren begränsar de rättigheter du har som konsument enligt tvingande lag.
+        </p>
+      </Section>
 
-        <div className="prose prose-slate prose-sm max-w-none space-y-6 text-slate-700">
-          <section>
-            <h2 className="text-base font-semibold text-slate-900 mb-2">Tjänstens syfte</h2>
-            <p>
-              Zoltra är ett AI-stött verktyg för lokal B2B-outreach. Tjänsten hjälper dig att hitta potentiella kunder och skapa förslag på personliga säljmail. Alla mailtexter är förslag som du granskar och väljer att använda eller inte.
-            </p>
-          </section>
+      <Section title="Tjänsten">
+        <p>
+          Zoltra hjälper dig att hitta potentiella kunder bland företag, göra en relevansbedömning av dem och skriva förslag på
+          säljmejl. Zoltra skickar inga mejl åt dig. Du kopierar förslagen och skickar dem själv.
+        </p>
+        <p>Funktionerna kostar krediter enligt prisplanerna. Att kopiera, redigera och spara är gratis.</p>
+        <p>
+          För att skydda tjänsten finns också tekniska gränser för hur många förfrågningar som kan göras inom en viss tid,
+          och en sökning eller ett mejlförslag åt gången per konto. Når du en sådan gräns dras inga krediter.
+        </p>
+      </Section>
 
-          <section>
-            <h2 className="text-base font-semibold text-slate-900 mb-2">Acceptabel användning</h2>
-            <p>Du förbinder dig att använda Zoltra på ett ansvarsfullt och lagligt sätt. Det är inte tillåtet att:</p>
-            <ul className="list-disc pl-5 mt-2 space-y-1">
-              <li>använda tjänsten för massutskick eller spam</li>
-              <li>kontakta privatpersoner utan laglig grund under GDPR</li>
-              <li>använda genererade texter i vilseledande eller bedräglig kommunikation</li>
-              <li>försöka kringgå tekniska begränsningar i tjänsten</li>
-            </ul>
-          </section>
+      <Section title="Konto och personlig licens">
+        <ul>
+          <li>Ett konto är personligt och får bara användas av en person. Det gäller även konton som används i ett företag.</li>
+          <li>Ett konto kan vara inloggat på högst två enheter samtidigt.</li>
+          <li>Du ansvarar för att dina inloggningsuppgifter inte används av någon annan.</li>
+          <li>Du får inte skapa flera konton för att få gratiskrediter mer än en gång.</li>
+          <li>Du kan när som helst radera ditt konto under Konto i Zoltra.</li>
+        </ul>
+      </Section>
 
-          <section>
-            <h2 className="text-base font-semibold text-slate-900 mb-2">Ansvarsbegränsning</h2>
-            <p>
-              Zoltra tillhandahåller mailförslag och leadinformation som ett stöd, inte som juridisk eller affärsmässig rådgivning. Vi garanterar inte att genererade texter är optimala eller lämpliga för ditt specifika syfte. Du ansvarar alltid för innehållet i din kommunikation.
-            </p>
-          </section>
+      <Section title="AI-genererat innehåll">
+        <p>
+          Relevansbedömningar och mejlförslag tas fram med hjälp av AI. De kan vara ofullständiga eller felaktiga och är förslag,
+          inte fakta. Läs alltid igenom och anpassa innehållet innan du använder det. Du ansvarar för det du skickar.
+        </p>
+      </Section>
 
-          <section>
-            <h2 className="text-base font-semibold text-slate-900 mb-2">Beta-tjänst</h2>
-            <p>
-              Zoltra befinner sig i beta-fas. Tjänsten kan förändras, avbrytas eller uppdateras utan förvarning. Vi strävar efter att informera om väsentliga förändringar via tjänstens gränssnitt.
-            </p>
-          </section>
+      <Section title="Företagsuppgifter från Google">
+        <p>
+          Företagsuppgifter i sökresultaten kommer från Google Places. Genom att använda dem godkänner du
+          Googles <a href="https://maps.google.com/help/terms_maps/" target="_blank" rel="noreferrer">tilläggsvillkor för Google Maps</a> och
+          {' '}<a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer">Googles integritetspolicy</a>.
+        </p>
+      </Section>
 
-          <section>
-            <h2 className="text-base font-semibold text-slate-900 mb-2">Kontakt</h2>
-            <p>
-              Frågor om villkoren skickas till{' '}
-              <a href="mailto:kontakt@zoltra.se" className="text-blue-600 hover:underline">kontakt@zoltra.se</a>.
-            </p>
-          </section>
-        </div>
-      </main>
-    </div>
+      <Section title="Ditt ansvar när du kontaktar andra">
+        <p>
+          När du använder uppgifter från Zoltra för att kontakta någon ansvarar du själv för att kontakten följer gällande lag,
+          bland annat dataskyddsförordningen och marknadsföringslagen. Det innebär till exempel att du ska ha stöd i lag för
+          att kontakta en person, att mottagaren ska kunna tacka nej till fler kontakter och att du inte skickar
+          marknadsföring via e-post till privatpersoner utan deras samtycke.
+        </p>
+      </Section>
+
+      <Section title="Förbjuden användning">
+        <p>Du får inte använda Zoltra för att:</p>
+        <ul>
+          <li>skicka massutskick eller skräppost,</li>
+          <li>kontakta privatpersoner i strid med dataskyddsförordningen eller marknadsföringslagen,</li>
+          <li>vilseleda, trakassera eller bedra någon,</li>
+          <li>samla in, kopiera eller sälja vidare företagsuppgifter i stor skala utanför Zoltra,</li>
+          <li>kringgå krediter, sökgränser eller andra tekniska begränsningar,</li>
+          <li>använda tjänsten automatiserat eller på ett sätt som belastar den onormalt,</li>
+          <li>bryta mot lag eller mot Googles villkor för Google Maps.</li>
+        </ul>
+        <p>Vid allvarliga eller upprepade överträdelser kan vi stänga av kontot.</p>
+      </Section>
+
+      <Section title="Ansvar">
+        <p>
+          Vi strävar efter att tjänsten ska fungera, men kan inte garantera att den alltid är tillgänglig eller att
+          företagsuppgifterna är korrekta. För dig som använder Zoltra i näringsverksamhet ansvarar vi inte för indirekta
+          skador, till exempel utebliven affär. Den begränsningen gäller inte om vi har orsakat skadan med uppsåt eller genom
+          grov vårdslöshet, och den gäller inte konsumenter.
+        </p>
+      </Section>
+
+      <Section title="Ändringar">
+        <p>
+          Vi kan ändra villkoren. Väsentliga ändringar meddelar vi innan de börjar gälla. Vi sparar vilken version av
+          villkoren du godkände när du skapade ditt konto.
+        </p>
+      </Section>
+
+      <Section title="Tillämplig lag och tvister">
+        <p>
+          Svensk lag gäller. Tvister prövas av svensk allmän domstol. Som konsument kan du också vända dig till Allmänna
+          reklamationsnämnden (ARN), arn.se.
+        </p>
+      </Section>
+    </LegalLayout>
   )
 }

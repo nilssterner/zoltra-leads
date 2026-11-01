@@ -1,21 +1,32 @@
 'use client'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import LeadForm from '@/components/LeadForm'
 import ResultCards from '@/components/ResultCards'
+import LeadCard from '@/components/LeadCard'
+import { sourcePolicy } from '@/lib/leads/sources'
+import { findSelectedLead, buildLeadContext, savedLeadPayload, enrichedAfterSave } from '@/lib/leads/selection'
 import HistoryPanel from '@/components/HistoryPanel'
 import Hero from '@/components/Hero'
-import AnnouncementBanner from '@/components/AnnouncementBanner'
-import Demo from '@/components/Demo'
+import Benefits from '@/components/Benefits'
+import Faq from '@/components/Faq'
 import HowItWorks from '@/components/HowItWorks'
 import Trust from '@/components/Trust'
 import Pricing from '@/components/Pricing'
 import Footer from '@/components/Footer'
 import AuthModal from '@/components/AuthModal'
+import AccountModal from '@/components/AccountModal'
+import CheckoutPanel from '@/components/CheckoutPanel'
+import { BillingStatus, EMPTY_BILLING, fetchBillingStatus } from '@/lib/billing/types'
 import QuotaBar from '@/components/QuotaBar'
+import HeaderQuota from '@/components/HeaderQuota'
 import OutreachTab from '@/components/outreach/OutreachTab'
-import { FormData, GenerateResponse, HistoryEntry, LeadResult } from '@/lib/types'
+import { EmailDraft } from '@/components/ResultCards'
+import { FormData, GenerateResponse, HistoryEntry, LeadResult, normalizeEmailSettings } from '@/lib/types'
 import { EXAMPLE_DATA } from '@/lib/exampleData'
-import { UserQuota, DEFAULT_QUOTA } from '@/lib/quota'
+import { UserQuota, DEFAULT_QUOTA, creditsLeft, leadSearchesLeft } from '@/lib/quota'
+import { CREDIT_COSTS } from '@/lib/plans'
+import { suggestIndustries } from '@/lib/searchSuggestions'
+import { authClient } from '@/lib/authClient'
 
 const UNBOUNDED_RADIUS_KM = 9999
 const RADIUS_OPTIONS: { km: number; label: string }[] = [
@@ -56,94 +67,239 @@ function Spinner() {
   )
 }
 
-function LeadCard({ lead, onSelect }: { lead: LeadResult; onSelect: (lead: LeadResult) => void }) {
-  return (
-    <div className={`rounded-xl border p-4 transition ${lead.isBestMatch ? 'border-blue-200 bg-blue-50' : 'border-slate-200 bg-white'}`}>
-      <div className="flex items-start justify-between gap-3 mb-2">
-        <div className="min-w-0">
-          {lead.isBestMatch && (
-            <span className="inline-block mb-1.5 rounded-full bg-slate-900 px-2.5 py-0.5 text-xs font-semibold text-white">
-              ★ Bästa matchningen
-            </span>
-          )}
-          <p className="text-sm font-semibold text-slate-900 truncate">{lead.name}</p>
-          <p className="text-xs text-slate-500 mt-0.5">{lead.address}</p>
-        </div>
-        {lead.rating ? (
-          <span className="text-xs font-semibold text-amber-600 whitespace-nowrap flex-shrink-0">⭐ {lead.rating}</span>
-        ) : null}
-      </div>
-      {lead.matchReason && (
-        <p className="text-xs text-blue-700 mb-3 leading-relaxed">{lead.matchReason}</p>
-      )}
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500 mb-3">
-        {lead.distanceKm != null && <span>{lead.distanceKm.toFixed(1)} km bort</span>}
-        {lead.phone && <span>{lead.phone}</span>}
-        {lead.email && (
-          <a href={`mailto:${lead.email}`} className="text-blue-600 hover:underline truncate max-w-[180px]">{lead.email}</a>
-        )}
-        {lead.website && (
-          <a href={lead.website} target="_blank" rel="noreferrer" className="text-blue-600 hover:underline">
-            Öppna hemsida ↗
-          </a>
-        )}
-        {lead.googleMapsUrl && (
-          <a href={lead.googleMapsUrl} target="_blank" rel="noreferrer" className="text-blue-600 hover:underline">
-            Google Maps ↗
-          </a>
-        )}
-      </div>
-      <button
-        type="button"
-        onClick={() => onSelect(lead)}
-        className="w-full rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
-      >
-        Skapa mail till detta företag
-      </button>
-    </div>
-  )
-}
-
 export default function Home() {
   const [formData, setFormData] = useState<FormData>(EMPTY_FORM)
   const [result, setResult] = useState<GenerateResponse | null>(null)
   const [leadResults, setLeadResults] = useState<LeadResult[]>([])
   const [leadSummary, setLeadSummary] = useState<string | null>(null)
+  // SCB: branscher (SNI) som sökningen kommer att använda, och de användaren valt bort
+  const [branchPreview, setBranchPreview] = useState<{ kod: string; namn: string }[] | null>(null)
+  const [excludedSni, setExcludedSni] = useState<Set<string>>(new Set())
+  const [sourceUpdatedAt, setSourceUpdatedAt] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [history, setHistory] = useState<HistoryEntry[]>([])
   const [activeTab, setActiveTab] = useState<'company' | 'leads' | 'email' | 'outreach'>('company')
-  const [authModal, setAuthModal] = useState<'login' | 'register' | null>(null)
+  const [authModal, setAuthModal] = useState<'login' | 'register' | 'forgot' | null>(null)
+  const [accountOpen, setAccountOpen] = useState(false)
   const [quota, setQuota] = useState<UserQuota>({ ...DEFAULT_QUOTA })
+  // Sant först när kvoten kommit från servern – headern visar aldrig standardvärden
+  const [quotaLoaded, setQuotaLoaded] = useState(false)
+  const [billing, setBilling] = useState<BillingStatus>(EMPTY_BILLING)
+  const [checkoutPlan, setCheckoutPlan] = useState<'pro' | 'pro_max' | null>(null)
+  const [paymentNotice, setPaymentNotice] = useState<string | null>(null)
+  const [resultVersion, setResultVersion] = useState(0)
+  const [selectedDraft, setSelectedDraft] = useState<EmailDraft | null>(null)
+  const [currentHistoryId, setCurrentHistoryId] = useState<string | null>(null)
+  const [currentSelection, setCurrentSelection] = useState<HistoryEntry['selected']>(null)
+  const [savedLeadIds, setSavedLeadIds] = useState<Set<string>>(new Set())
+  // Valt lead (unikt id – flera arbetsställen kan ha samma namn)
+  const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null)
+  // Leads som sparades medan kontaktuppgifterna hämtades; uppdateras i pipelinen när uppgifterna kommit
+  const savedWhilePending = useRef<Set<string>>(new Set())
+  // Har användaren själv ändrat de föreslagna branscherna i steg 2?
+  const [industryEdited, setIndustryEdited] = useState(false)
+  const { data: session } = authClient.useSession()
+  const user = session?.user
+
+  const handleSignOut = async () => {
+    await authClient.signOut()
+  }
 
   const isCompanyComplete = Boolean(
     formData.companyName.trim() &&
     formData.companyDescription.trim() &&
-    formData.productService.trim() &&
     formData.targetAudience.trim()
   )
   const isLeadChosen = Boolean(formData.prospectName.trim())
   const canAccessLeads = isCompanyComplete || activeTab === 'leads'
   const canAccessEmail = isCompanyComplete && (isLeadChosen || activeTab === 'email')
-  const canAccessOutreach = canAccessEmail || activeTab === 'outreach'
+  const canAccessOutreach = Boolean(user) || canAccessEmail || activeTab === 'outreach'
 
+  // Historiken sparas på kontot. Äldre historik i webbläsaren tas bort så att den inte visas för nästa användare.
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem('ll_history')
-      if (stored) setHistory(JSON.parse(stored))
-    } catch { /* ignore */ }
-    // Hämta aktuell kvot från servern (applicerar ev. månadsåterställning)
-    fetch('/api/quota')
-      .then(r => r.json())
-      .then(d => { if (d.quota) setQuota(d.quota) })
-      .catch(() => { /* quota visas med default-värde */ })
+    try { localStorage.removeItem('ll_history') } catch { /* ignore */ }
+    if (!user?.id) { setHistory([]); return }
+    fetch('/api/history')
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => setHistory(d?.entries ?? []))
+      .catch(() => setHistory([]))
+  }, [user?.id])
+
+  // Hämta sparad företagsprofil (steg 1) för inloggad användare
+  useEffect(() => {
+    if (!user?.id) return
+    fetch('/api/profile')
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => { if (d?.profile) setFormData(prev => ({ ...prev, ...d.profile })) })
+      .catch(() => { /* formuläret fylls i manuellt */ })
+  }, [user?.id])
+
+  /** Till steg 2: sparar profilen på kontot och föreslår ort och branscher från den. */
+  const goToLeads = () => {
+    if (!isCompanyComplete) return
+    setFormData(prev => ({
+      ...prev,
+      searchCity: prev.searchCity.trim() ? prev.searchCity : prev.companyCity,
+      leadIndustry: industryEdited && prev.leadIndustry.trim() ? prev.leadIndustry : suggestIndustries(prev.targetAudience),
+    }))
+    if (user) {
+      const { companyName, companyDescription, targetAudience, companyCity } = formData
+      fetch('/api/profile', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ companyName, companyDescription, targetAudience, companyCity }),
+      }).catch(() => { /* profilen gäller ändå i den här sessionen */ })
+    }
+    setActiveTab('leads')
+  }
+
+  // Hämta sparade mejlinställningar (ton, längd, språk) för inloggad användare
+  useEffect(() => {
+    if (!user?.id) return
+    fetch('/api/preferences')
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => { if (d?.settings) setFormData(prev => ({ ...prev, ...normalizeEmailSettings(d.settings) })) })
+      .catch(() => { /* standardinställningar används */ })
+  }, [user?.id])
+
+  // Köpbara planer och abonnemangsstatus från servern
+  // Inloggad: hämta först missade Stripe-händelser (idempotent på servern), så att planen och kvoten stämmer
+  // även om en webhook – t.ex. vid förnyelse – aldrig levererades
+  useEffect(() => {
+    if (!user?.id) { fetchBillingStatus().then(setBilling); return }
+    fetch('/api/billing/sync', { method: 'POST' })
+      .then(r => (r.ok ? r.json() : null)).catch(() => null)
+      .then(async sync => {
+        setBilling(await fetchBillingStatus())
+        if (!sync?.processed) return
+        const d = await fetch('/api/quota', { cache: 'no-store' }).then(r => r.json()).catch(() => null)
+        if (d?.quota) { setQuota(d.quota); setQuotaLoaded(true) }
+      })
+  }, [user?.id])
+
+  // Retur från Stripe Checkout: planen aktiveras först när servern fått en verifierad betalning (webhook)
+  useEffect(() => {
+    const result = new URLSearchParams(window.location.search).get('betalning')
+    if (!result) return
+    window.history.replaceState(null, '', window.location.pathname + window.location.hash)
+    if (result === 'avbruten') { setPaymentNotice('Betalningen avbröts. Ingenting har debiterats.'); return }
+    setPaymentNotice('Tack! Din betalning behandlas. Planen aktiveras när betalningen är bekräftad, oftast inom någon minut.')
+    let tries = 0
+    const timer = setInterval(async () => {
+      tries++
+      const status = await fetchBillingStatus()
+      setBilling(status)
+      if (status.subscription && status.subscription.activePlanId !== 'free') {
+        setPaymentNotice(null)
+        fetch('/api/quota').then(r => r.json()).then(d => { if (d.quota) { setQuota(d.quota); setQuotaLoaded(true) } }).catch(() => null)
+        clearInterval(timer)
+      } else if (tries >= 20) clearInterval(timer)
+    }, 3000)
+    return () => clearInterval(timer)
   }, [])
 
-  const saveToHistory = (form: FormData, res: GenerateResponse) => {
-    const entry: HistoryEntry = { id: Date.now().toString(), timestamp: Date.now(), formData: form, result: res }
-    const updated = [entry, ...history].slice(0, 5)
-    setHistory(updated)
-    try { localStorage.setItem('ll_history', JSON.stringify(updated)) } catch { /* ignore */ }
+  const handleChoosePlan = (planId: 'pro' | 'pro_max') => {
+    if (!user) { setAuthModal('register'); return }
+    setCheckoutPlan(planId)
+  }
+
+  // Hämta aktuell kvot från servern när inloggad användare ändras
+  useEffect(() => {
+    setQuotaLoaded(false)
+    fetch('/api/quota')
+      .then(r => r.json())
+      .then(d => { setQuota(d.quota ?? { ...DEFAULT_QUOTA }); setQuotaLoaded(Boolean(d.quota)) })
+      .catch(() => { /* quota visas med default-värde i appen, inte i headern */ })
+  }, [user?.id])
+
+  const saveToHistory = (historyId: string | null, form: FormData, res: GenerateResponse) => {
+    setCurrentHistoryId(historyId)
+    setCurrentSelection(null)
+    if (historyId) {
+      setHistory(prev => [{ id: historyId, timestamp: Date.now(), formData: form, result: res, selected: null }, ...prev].slice(0, 20))
+    }
+  }
+
+  const clearHistory = () => {
+    setHistory([])
+    fetch('/api/history', { method: 'DELETE' }).catch(() => { /* ignore */ })
+  }
+
+  /** Sparar valt och redigerat mejl i historiken. Kostar inga krediter. */
+  const handleSaveDraft = async (index: number, draft: EmailDraft): Promise<boolean> => {
+    if (!currentHistoryId) return false
+    const res = await fetch(`/api/history/${currentHistoryId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ index, subject: draft.subject, body: draft.body }),
+    }).catch(() => null)
+    if (!res?.ok) return false
+    const selected = { index, ...draft }
+    setCurrentSelection(selected)
+    setHistory(prev => prev.map(e => (e.id === currentHistoryId ? { ...e, selected } : e)))
+    return true
+  }
+
+  /** Sparar ett lead i pipelinen. Kostar inga krediter. */
+  const handleSaveLead = async (lead: LeadResult) => {
+    if (!user) { setAuthModal('login'); return }
+    if (lead.contactStatus === 'pending') savedWhilePending.current.add(lead.id)
+    const res = await fetch('/api/leads', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(savedLeadPayload(lead)),
+    }).catch(() => null)
+    if (res?.ok) setSavedLeadIds(prev => new Set(prev).add(lead.id))
+    else {
+      savedWhilePending.current.delete(lead.id)
+      setError('Kunde inte spara leadet just nu. Försök igen.')
+    }
+  }
+
+  // Kontaktuppgifter som kom efter att leadet sparats skrivs till det sparade leadet (samma id, uppdateras på servern)
+  useEffect(() => {
+    for (const lead of enrichedAfterSave(leadResults, savedWhilePending.current)) {
+      savedWhilePending.current.delete(lead.id)
+      void fetch('/api/leads', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(savedLeadPayload(lead)),
+      }).catch(() => null)
+    }
+  }, [leadResults])
+
+  // Förhandsvisa SCB-branscher när sökorden ändras (kostar inga krediter)
+  useEffect(() => {
+    if (!user) { setBranchPreview(null); return }
+    const q = formData.leadIndustry.trim()
+    const audience = formData.targetAudience.trim()
+    if (!q && !audience) { setBranchPreview(null); return }
+    const timer = setTimeout(async () => {
+      const res = await fetch(`/api/find-leads/branches?q=${encodeURIComponent(q)}&audience=${encodeURIComponent(audience)}`).catch(() => null)
+      const data = res?.ok ? await res.json().catch(() => null) : null
+      setBranchPreview(data?.source === 'scb' ? data.branches : null)
+      setExcludedSni(new Set())
+    }, 600)
+    return () => clearTimeout(timer)
+  }, [formData.leadIndustry, formData.targetAudience, user?.id])
+
+  // SCB: hämta telefon och e-post efter att resultatet visats, två företag åt gången
+  const loadContacts = async (leads: LeadResult[]) => {
+    const queue = leads.filter(l => l.sourceId === 'scb' && l.contactStatus === 'pending')
+    const worker = async () => {
+      for (let lead = queue.shift(); lead; lead = queue.shift()) {
+        const id = lead.id
+        const res = await fetch('/api/find-leads/contact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }).catch(() => null)
+        const data = res?.ok ? await res.json().catch(() => null) : null
+        setLeadResults(prev => prev.map(l => l.id !== id ? l : data?.contactStatus === 'loaded'
+          ? { ...l, contactStatus: 'loaded', phone: data.phone.value ?? '', phoneStatus: data.phone.status, phoneSource: data.phone.source, phoneScope: data.phone.scope,
+              email: data.email.value, emailStatus: data.email.status, emailSource: data.email.source, emailScope: data.email.scope,
+              website: data.website?.value ?? '', websiteSource: data.website?.source, websiteStatus: data.website?.value ? data.website.status : undefined }
+          : { ...l, contactStatus: 'unavailable' }))
+      }
+    }
+    await Promise.all([worker(), worker()])
   }
 
   const handleFindLeads = async () => {
@@ -152,8 +308,10 @@ export default function Home() {
     setLeadSummary(null)
     setResult(null)
 
-    if (!formData.leadIndustry.trim()) { setError('Ange en bransch att söka efter.'); return }
-    if (!formData.searchCity.trim()) { setError('Ange en stad att söka i.'); return }
+    if (!formData.leadIndustry.trim() && !formData.targetAudience.trim()) { setError('Ange vilka kunder du vill nå eller vilka branscher du vill söka efter.'); return }
+    if (!formData.searchCity.trim()) { setError('Ange i vilken stad du vill hitta kunder.'); return }
+    const sniCodes = branchPreview?.filter(b => !excludedSni.has(b.kod)).map(b => b.kod)
+    if (branchPreview && branchPreview.length > 0 && !sniCodes?.length) { setError('Välj minst en bransch att söka efter.'); return }
 
     setLoading(true)
     try {
@@ -169,15 +327,19 @@ export default function Home() {
           companyDescription: formData.companyDescription,
           productService: formData.productService,
           targetAudience: formData.targetAudience,
+          ...(sniCodes?.length ? { sniCodes } : {}),
         }),
       })
       const data = await res.json()
-      if (data.quota) setQuota(data.quota)
+      if (data.quota) { setQuota(data.quota); setQuotaLoaded(true) }
+      if (res.status === 401) { setError(data.error); setAuthModal('login'); return }
       if (!res.ok) { setError(data.error || 'Vi kunde inte hitta leads just nu. Prova att bredda sökningen eller välja en annan stad.'); return }
 
       const hasLeads = Array.isArray(data.leads) && data.leads.length > 0
       setLeadResults(hasLeads ? data.leads : [])
       setLeadSummary(data.message || null)
+      setSourceUpdatedAt(data.sourceUpdatedAt ?? null)
+      if (hasLeads) void loadContacts(data.leads)
       if (!hasLeads) { setError('Inga leads hittades i det här området. Prova ett större avstånd eller en annan bransch.'); return }
     } catch {
       setError('Kunde inte ansluta till servern. Kontrollera din internetanslutning och försök igen.')
@@ -187,45 +349,43 @@ export default function Home() {
   }
 
   const handleSelectLead = (lead: LeadResult) => {
+    setSelectedLeadId(lead.id)
     setFormData({
       ...formData,
       prospectName: lead.name,
       prospectEmail: lead.email ?? '',
       prospectWebsite: lead.website,
       prospectIndustry: formData.leadIndustry,
-      prospectProblem: lead.matchReason || formData.prospectProblem,
+      // AI-rankningens motivering är en bedömning, inte ett verifierat faktum – den används inte i mejlen
+      prospectProblem: formData.prospectProblem,
     })
     setActiveTab('email')
   }
 
-  const handleGenerate = async () => {
+  /** previousSubjects skickas när användaren begär 3 nya förslag, så att de nya skiljer sig från de gamla. */
+  const handleGenerate = async (previousSubjects?: string[]) => {
     setError(null)
-    setResult(null)
+    if (!previousSubjects) setResult(null)
     setLoading(true)
     try {
-      const selectedLead = leadResults.find(l => l.name === formData.prospectName)
-      const contextLeads = selectedLead ? [selectedLead] : leadResults
-      const leadContext = contextLeads
-        .map(lead => {
-          const details = [lead.name, lead.address, lead.phone, lead.website, lead.email].filter(Boolean).join(' | ')
-          const rating = lead.rating ? `⭐ ${lead.rating}` : ''
-          const reviews = lead.reviewCount ? `(${lead.reviewCount} omdömen)` : ''
-          const reason = lead.matchReason ? ` — ${lead.matchReason}` : ''
-          return `- ${details}${rating ? ` ${rating}` : ''}${reviews ? ` ${reviews}` : ''}${reason}`
-        })
-        .join('\n')
+      // Det valda arbetsstället (efter id, inte namn) – endast verifierade uppgifter skickas som leadkontext
+      const selectedLead = findSelectedLead(leadResults, selectedLeadId, formData.prospectName)
+      const leadContext = buildLeadContext(selectedLead)
 
       const res = await fetch('/api/generate-email', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...formData, leadContext }),
+        body: JSON.stringify({ ...formData, leadContext, leadSource: selectedLead?.sourceId ?? 'google_places', previousSubjects }),
       })
       const data = await res.json()
-      if (data.quota) setQuota(data.quota)
+      if (data.quota) { setQuota(data.quota); setQuotaLoaded(true) }
+      if (res.status === 401) { setError(data.error); setAuthModal('login'); return }
       if (!res.ok) { setError(data.error || 'Något gick fel vid genereringen. Försök igen.'); return }
-      const { quota: _q, ...resultData } = data
+      const { quota: _q, historyId, ...resultData } = data
       setResult(resultData)
-      saveToHistory(formData, data)
+      setResultVersion(v => v + 1)
+      setSelectedDraft(null)
+      saveToHistory(historyId ?? null, formData, resultData)
       setTimeout(() => document.getElementById('results')?.scrollIntoView({ behavior: 'smooth' }), 100)
     } catch {
       setError('Kunde inte ansluta till servern. Kontrollera din internetanslutning och försök igen.')
@@ -234,15 +394,15 @@ export default function Home() {
     }
   }
 
-  const handleExport = () => {
+  const handleExport = (selected: EmailDraft | null) => {
     if (!result) return
     const lines = [
-      `Zoltra – Export`,
+      `Zoltra, export`,
       `Mottagare: ${formData.prospectName}`,
       `Datum: ${new Date().toLocaleString('sv-SE')}`,
+      ...(selected ? [`\n--- VALT MEJL ---\nÄmne: ${selected.subject}\n\n${selected.body}`] : []),
       `\n--- KUNDANALYS ---\n${result.customerAnalysis}`,
-      `\n--- ÄMNESRADER ---\n${result.subjectLines.map((s, i) => `${i + 1}. ${s}`).join('\n')}`,
-      ...result.emails.map(e => `\n--- ${e.title.toUpperCase()} ---\n${e.body}`),
+      ...result.emails.map((e, i) => `\n--- ${e.title.toUpperCase()} ---\nÄmne: ${e.subject ?? result.subjectLines?.[i] ?? ''}\n\n${e.body}`),
       `\n--- LINKEDIN ---\n${result.linkedinMessage}`,
       `\n--- UPPFÖLJNING ---\n${result.followUpEmail}`,
     ]
@@ -255,9 +415,42 @@ export default function Home() {
     URL.revokeObjectURL(url)
   }
 
-  const handleNewVersion = () => {
-    setResult(null)
-    setTimeout(() => document.getElementById('email-form')?.scrollIntoView({ behavior: 'smooth' }), 50)
+  const handleRegenerate = () => {
+    if (result) handleGenerate(result.emails.map((e, i) => e.subject ?? result.subjectLines?.[i] ?? ''))
+  }
+
+  // Kreditkostnad visas innan en funktion startas; servern avgör alltid det slutliga saldot
+  const credits = creditsLeft(quota)
+  const searches = leadSearchesLeft(quota)
+  const searchBlockedReason = searches === 0
+    ? 'Du har inga leadsökningar kvar. Du kan fortfarande skapa mejlförslag med dina krediter.'
+    : credits < CREDIT_COSTS.leadSearch
+      ? `En leadsökning kostar ${CREDIT_COSTS.leadSearch} krediter och du har ${credits} kvar.`
+      : null
+  const regenerateDisabledReason = credits < CREDIT_COSTS.emailGeneration
+    ? 'Dina krediter är slut. Nya förslag kostar 1 kredit.'
+    : null
+
+  /** Uppdaterar formuläret och sparar ton, längd och språk för inloggade användare. */
+  const updateFormData = (next: FormData) => {
+    const changed = next.tone !== formData.tone || next.length !== formData.length || next.language !== formData.language
+    setFormData(next)
+    if (changed && user) {
+      fetch('/api/preferences', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tone: next.tone, length: next.length, language: next.language }),
+      }).catch(() => { /* inställningen gäller ändå i den här sessionen */ })
+    }
+  }
+
+  const loadHistoryEntry = (e: HistoryEntry) => {
+    setFormData({ ...e.formData, ...normalizeEmailSettings(e.formData) })
+    setResult(e.result)
+    setResultVersion(v => v + 1)
+    setCurrentHistoryId(e.id)
+    setCurrentSelection(e.selected ?? null)
+    setSelectedDraft(e.selected ? { subject: e.selected.subject, body: e.selected.body } : null)
   }
 
   const clearAll = () => {
@@ -270,44 +463,102 @@ export default function Home() {
 
   return (
     <div className="min-h-screen bg-white">
-      <AnnouncementBanner />
       {/* Header */}
       <header className="bg-white border-b border-slate-100 sticky top-0 z-20">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between">
-          <a href="/" className="font-bold text-slate-900 text-base tracking-tight">Zoltra</a>
-          <nav className="hidden sm:flex items-center gap-4 text-sm">
+          <a href="/" className="font-bold text-slate-900 text-base tracking-tight">Zoltra Leads</a>
+          {user && quotaLoaded && (
+            <div className="hidden lg:block mx-6">
+              <HeaderQuota quota={quota} />
+            </div>
+          )}
+          <nav className="hidden sm:flex items-center gap-4 text-sm ml-auto">
             <a href="#demo" className="text-slate-500 hover:text-slate-900 transition-colors">Exempel</a>
             <a href="#how" className="text-slate-500 hover:text-slate-900 transition-colors">Hur det fungerar</a>
             <a href="#pris" className="text-slate-500 hover:text-slate-900 transition-colors">Pris</a>
+            <a href="#faq" className="text-slate-500 hover:text-slate-900 transition-colors">Frågor</a>
             <div className="w-px h-4 bg-slate-200" />
-            <button
-              type="button"
-              onClick={() => setAuthModal('login')}
-              className="text-slate-600 hover:text-slate-900 font-medium transition-colors"
-            >
-              Logga in
-            </button>
-            <button
-              type="button"
-              onClick={() => setAuthModal('register')}
-              className="px-4 py-1.5 rounded-lg bg-slate-900 text-white font-semibold text-xs hover:bg-slate-800 transition-colors"
-            >
-              Registrera dig
-            </button>
+            {user ? (
+              <>
+                {quotaLoaded && (
+                  <details className="lg:hidden relative">
+                    <summary className="list-none cursor-pointer text-slate-500 hover:text-slate-900 transition-colors">Kvot</summary>
+                    <div className="absolute right-0 mt-3 w-64 rounded-xl border border-slate-200 bg-white shadow-lg p-4">
+                      <HeaderQuota quota={quota} stacked />
+                    </div>
+                  </details>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setAccountOpen(true)}
+                  className="text-slate-600 hover:text-slate-900 font-medium transition-colors"
+                  title={user.email}
+                >
+                  Mitt konto
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="text-slate-600 hover:text-slate-900 font-medium transition-colors"
+                >
+                  Logga ut
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setAuthModal('login')}
+                  className="text-slate-600 hover:text-slate-900 font-medium transition-colors"
+                >
+                  Logga in
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuthModal('register')}
+                  className="px-4 py-1.5 rounded-lg bg-slate-900 text-white font-semibold text-xs hover:bg-slate-800 transition-colors"
+                >
+                  Registrera dig
+                </button>
+              </>
+            )}
           </nav>
           <div className="sm:hidden flex items-center gap-2">
-            <button type="button" onClick={() => setAuthModal('login')} className="text-xs text-slate-600 font-medium">Logga in</button>
-            <button type="button" onClick={() => setAuthModal('register')} className="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-semibold text-xs hover:bg-slate-800 transition-colors">Registrera</button>
+            {user ? (
+              <>
+                {quotaLoaded && (
+                  <details className="relative">
+                    <summary className="list-none cursor-pointer text-xs text-slate-600 font-medium">Kvot</summary>
+                    <div className="absolute right-0 mt-3 w-60 rounded-xl border border-slate-200 bg-white shadow-lg p-4">
+                      <HeaderQuota quota={quota} stacked />
+                    </div>
+                  </details>
+                )}
+                <button type="button" onClick={() => setAccountOpen(true)} className="text-xs text-slate-600 font-medium">Mitt konto</button>
+                <button type="button" onClick={handleSignOut} className="text-xs text-slate-600 font-medium">Logga ut</button>
+              </>
+            ) : (
+              <>
+                <button type="button" onClick={() => setAuthModal('login')} className="text-xs text-slate-600 font-medium">Logga in</button>
+                <button type="button" onClick={() => setAuthModal('register')} className="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-semibold text-xs hover:bg-slate-800 transition-colors">Registrera</button>
+              </>
+            )}
           </div>
         </div>
       </header>
 
       {/* Landing sections */}
       <Hero />
-      <div id="demo"><Demo /></div>
+      <Benefits />
       <div id="how"><HowItWorks /></div>
       <Trust />
-      <div id="pris"><Pricing /></div>
+      {paymentNotice && (
+        <div role="status" className="max-w-6xl mx-auto px-4 sm:px-6 mt-6">
+          <p className="text-sm text-slate-700 bg-slate-50 border border-slate-200 rounded-xl px-4 py-3">{paymentNotice}</p>
+        </div>
+      )}
+      <Pricing available={billing.available} onChoose={handleChoosePlan} />
+      <Faq />
 
       {/* App section */}
       <section id="app" className="py-16 sm:py-20 bg-slate-50 border-b border-slate-100">
@@ -315,7 +566,7 @@ export default function Home() {
           <div className="text-center mb-10">
             <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 mb-3">Kom igång</h2>
             <p className="text-slate-500 max-w-xl mx-auto text-sm sm:text-base">
-              Beskriv ditt företag så hjälper Zoltra dig att hitta relevanta leads och skapa personliga mailförslag.
+              Beskriv ditt företag så hjälper Zoltra dig att hitta potentiella kunder och skriva personliga mejlförslag.
             </p>
           </div>
 
@@ -324,16 +575,16 @@ export default function Home() {
             <button
               type="button"
               onClick={() => setActiveTab('company')}
-              className={`flex-1 rounded-lg px-4 py-2.5 text-sm font-semibold transition ${activeTab === 'company' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50'}`}
+              className={`flex-1 rounded-lg px-2 sm:px-4 py-2.5 text-xs sm:text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${activeTab === 'company' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50'}`}
             >
               1. Ditt företag
             </button>
             <button
               type="button"
-              onClick={() => canAccessLeads && setActiveTab('leads')}
+              onClick={() => (activeTab === 'leads' ? undefined : isCompanyComplete ? goToLeads() : canAccessLeads && setActiveTab('leads'))}
               disabled={!canAccessLeads}
               title={!canAccessLeads ? 'Fyll i om ditt företag först' : undefined}
-              className={`flex-1 rounded-lg px-4 py-2.5 text-sm font-semibold transition ${activeTab === 'leads' ? 'bg-slate-900 text-white shadow-sm' : canAccessLeads ? 'text-slate-500 hover:text-slate-800 hover:bg-slate-50' : 'text-slate-300 cursor-not-allowed'}`}
+              className={`flex-1 rounded-lg px-2 sm:px-4 py-2.5 text-xs sm:text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${activeTab === 'leads' ? 'bg-slate-900 text-white shadow-sm' : canAccessLeads ? 'text-slate-500 hover:text-slate-800 hover:bg-slate-50' : 'text-slate-400 cursor-not-allowed'}`}
             >
               2. Hitta leads
             </button>
@@ -342,18 +593,18 @@ export default function Home() {
               onClick={() => canAccessEmail && setActiveTab('email')}
               disabled={!canAccessEmail}
               title={!canAccessEmail ? 'Hitta och välj ett lead först' : undefined}
-              className={`flex-1 rounded-lg px-4 py-2.5 text-sm font-semibold transition ${activeTab === 'email' ? 'bg-slate-900 text-white shadow-sm' : canAccessEmail ? 'text-slate-500 hover:text-slate-800 hover:bg-slate-50' : 'text-slate-300 cursor-not-allowed'}`}
+              className={`flex-1 rounded-lg px-2 sm:px-4 py-2.5 text-xs sm:text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${activeTab === 'email' ? 'bg-slate-900 text-white shadow-sm' : canAccessEmail ? 'text-slate-500 hover:text-slate-800 hover:bg-slate-50' : 'text-slate-400 cursor-not-allowed'}`}
             >
-              3. Skapa mail
+              3. Skapa mejl
             </button>
             <button
               type="button"
               onClick={() => canAccessOutreach && setActiveTab('outreach')}
               disabled={!canAccessOutreach}
-              title={!canAccessOutreach ? 'Generera ett mail först' : undefined}
-              className={`flex-1 rounded-lg px-4 py-2.5 text-sm font-semibold transition ${activeTab === 'outreach' ? 'bg-slate-900 text-white shadow-sm' : canAccessOutreach ? 'text-slate-500 hover:text-slate-800 hover:bg-slate-50' : 'text-slate-300 cursor-not-allowed'}`}
+              title={!canAccessOutreach ? 'Logga in för att se dina sparade leads' : undefined}
+              className={`flex-1 rounded-lg px-2 sm:px-4 py-2.5 text-xs sm:text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${activeTab === 'outreach' ? 'bg-slate-900 text-white shadow-sm' : canAccessOutreach ? 'text-slate-500 hover:text-slate-800 hover:bg-slate-50' : 'text-slate-400 cursor-not-allowed'}`}
             >
-              4. Utskick
+              4. Pipeline
             </button>
           </div>
 
@@ -367,7 +618,7 @@ export default function Home() {
             <div className="space-y-4">
               <div className="bg-white rounded-xl border border-slate-200 p-6">
                 <h3 className="text-base font-semibold text-slate-900 mb-1">Om ditt företag</h3>
-                <p className="text-sm text-slate-500 mb-5">Informationen används för att hitta rätt leads och skapa personliga mail.</p>
+                <p className="text-sm text-slate-500 mb-5">Uppgifterna används för att hitta potentiella kunder och skriva personliga mejl.</p>
                 <div className="space-y-4">
                   <Field label="Ditt företagsnamn">
                     <input className={inputClass} value={formData.companyName} onChange={e => setFormData({ ...formData, companyName: e.target.value })} placeholder="t.ex. Johanssons Redovisning AB" />
@@ -381,24 +632,21 @@ export default function Home() {
                       placeholder="t.ex. Vi är en redovisningsbyrå som hjälper mindre företag med bokföring, löner och bokslut."
                     />
                   </Field>
-                  <Field label="Produkt eller tjänst">
-                    <input className={inputClass} value={formData.productService} onChange={e => setFormData({ ...formData, productService: e.target.value })} placeholder="t.ex. redovisningstjänster, IT-support, kontorsstädning, elinstallationer…" />
+                  <Field label="Vilka kunder vill du nå?" hint="Separera med kommatecken. Vi föreslår sökbranscher utifrån svaret.">
+                    <input className={inputClass} value={formData.targetAudience} onChange={e => setFormData({ ...formData, targetAudience: e.target.value })} placeholder="t.ex. restauranger, fastighetsbolag, kontor…" />
                   </Field>
-                  <Field label="Vem vill du nå?">
-                    <input className={inputClass} value={formData.targetAudience} onChange={e => setFormData({ ...formData, targetAudience: e.target.value })} placeholder="t.ex. restauranger, fastighetsbolag, webbyråer, kontor…" />
-                  </Field>
-                  <Field label="Stad" hint="Staden ditt företag utgår ifrån">
+                  <Field label="Var finns ditt företag? (valfritt)" hint="Föreslås som sökort i nästa steg">
                     <input className={inputClass} value={formData.companyCity} onChange={e => setFormData({ ...formData, companyCity: e.target.value })} placeholder="t.ex. Göteborg" />
                   </Field>
                 </div>
                 <div className="mt-6 flex flex-wrap items-center gap-3">
                   <button
                     type="button"
-                    onClick={() => isCompanyComplete && setActiveTab('leads')}
+                    onClick={goToLeads}
                     disabled={!isCompanyComplete}
                     className="rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    Hitta leads →
+                    Hitta leads
                   </button>
                   <button
                     type="button"
@@ -409,13 +657,13 @@ export default function Home() {
                   </button>
                 </div>
                 {!isCompanyComplete && (
-                  <p className="mt-3 text-xs text-slate-400">Fyll i namn, beskrivning, produkt/tjänst och målgrupp för att gå vidare.</p>
+                  <p className="mt-3 text-xs text-slate-400">Fyll i företagsnamn, vad du säljer och vilka kunder du vill nå för att gå vidare.</p>
                 )}
               </div>
               <HistoryPanel
                 history={history}
-                onLoad={e => { setFormData(e.formData); setResult(e.result) }}
-                onClear={() => { setHistory([]); localStorage.removeItem('ll_history') }}
+                onLoad={loadHistoryEntry}
+                onClear={clearHistory}
               />
             </div>
           )}
@@ -425,22 +673,57 @@ export default function Home() {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               <div className="space-y-4">
                 <div className="bg-white rounded-xl border border-slate-200 p-6">
-                  <h3 className="text-base font-semibold text-slate-900 mb-1">Hitta lokala företag</h3>
-                  <p className="text-sm text-slate-500 mb-5">Sök på stad, bransch och avstånd. Vi rangordnar träffarna med AI.</p>
+                  <h3 className="text-base font-semibold text-slate-900 mb-1">Hitta potentiella kunder</h3>
+                  <p className="text-sm text-slate-500 mb-5">Ort och branscher föreslås utifrån din företagsprofil och kan ändras. Varje träff får en relevansbedömning utifrån din målgrupp.</p>
                   <div className="space-y-4">
-                    <Field label="Stad *" hint="Den stad Google Places söker från">
-                      <input className={inputClass} value={formData.searchCity} onChange={e => setFormData({ ...formData, searchCity: e.target.value })} placeholder="t.ex. Göteborg" />
+                    <Field
+                      label="I vilken stad vill du hitta kunder?"
+                      hint={formData.companyCity.trim() && formData.searchCity.trim() === formData.companyCity.trim()
+                        ? 'Förslaget är ditt företags ort. Du kan välja vilken ort som helst.'
+                        : 'Du kan välja vilken ort som helst'}
+                    >
+                      <input className={inputClass} value={formData.searchCity} onChange={e => setFormData({ ...formData, searchCity: e.target.value })} placeholder={formData.companyCity || 't.ex. Göteborg'} />
                     </Field>
-                    <Field label="Bransch">
-                      <input className={inputClass} value={formData.leadIndustry} onChange={e => setFormData({ ...formData, leadIndustry: e.target.value })} placeholder="t.ex. restaurang, bygg, webbyrå, redovisning…" />
+                    <Field label="Branscher att söka efter" hint="Föreslås utifrån vilka kunder du vill nå. Separera med kommatecken, högst 5.">
+                      <input
+                        className={inputClass}
+                        value={formData.leadIndustry}
+                        onChange={e => { setIndustryEdited(true); setFormData({ ...formData, leadIndustry: e.target.value }) }}
+                        placeholder={suggestIndustries(formData.targetAudience) || 't.ex. restaurang, bygg, webbyrå…'}
+                      />
+                      {branchPreview && (
+                        <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                          {branchPreview.length ? (
+                            <>
+                              <p className="text-xs font-medium text-slate-700 mb-1.5">Branscher som används i SCB:s register – bocka ur de som inte passar:</p>
+                              <ul className="space-y-1">
+                                {branchPreview.map(b => (
+                                  <li key={b.kod}>
+                                    <label className="flex items-start gap-2 text-xs text-slate-700">
+                                      <input
+                                        type="checkbox" className="mt-0.5"
+                                        checked={!excludedSni.has(b.kod)}
+                                        onChange={e => setExcludedSni(prev => { const next = new Set(prev); if (e.target.checked) next.delete(b.kod); else next.add(b.kod); return next })}
+                                      />
+                                      <span>{b.namn} <span className="text-slate-400">(SNI {b.kod})</span></span>
+                                    </label>
+                                  </li>
+                                ))}
+                              </ul>
+                            </>
+                          ) : (
+                            <p className="text-xs text-amber-700">Ingen bransch i SCB:s register matchar. Prova ett annat ord, t.ex. &quot;restaurang&quot; eller &quot;bageri&quot;.</p>
+                          )}
+                        </div>
+                      )}
                     </Field>
-                    <Field label="Beskriv mer specifikt vad du söker" hint="Ju mer specifikt, desto bättre matchning">
+                    <Field label="Vill du precisera sökningen? (valfritt)" hint="Till exempel storlek eller inriktning. Du behöver inte upprepa din målgrupp.">
                       <textarea
                         className={inputClass + ' resize-none'}
                         rows={4}
                         value={formData.leadCriteria}
                         onChange={e => setFormData({ ...formData, leadCriteria: e.target.value })}
-                        placeholder="t.ex. restauranger med take away som troligtvis använder mycket engångsförpackningar…"
+                        placeholder="t.ex. med take away, nyöppnade eller minst 10 anställda…"
                       />
                     </Field>
                     <div>
@@ -462,11 +745,16 @@ export default function Home() {
                   <button
                     type="button"
                     onClick={handleFindLeads}
-                    disabled={loading}
+                    disabled={loading || Boolean(user && searchBlockedReason)}
                     className="mt-6 w-full py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-semibold text-sm transition-colors"
                   >
-                    {loading ? 'Söker leads…' : 'Hitta leads'}
+                    {loading ? 'Söker leads…' : `Hitta leads (${CREDIT_COSTS.leadSearch} krediter)`}
                   </button>
+                  <p className="mt-2 text-xs text-slate-500 text-center">
+                    {user && searchBlockedReason
+                      ? searchBlockedReason
+                      : `Kostar ${CREDIT_COSTS.leadSearch} krediter och visar upp till 20 företag. Du har ${credits} krediter och ${searches} leadsökningar kvar.`}
+                  </p>
                   {error && (
                     <div className="mt-4 rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
                       {error}
@@ -475,8 +763,8 @@ export default function Home() {
                 </div>
                 <HistoryPanel
                   history={history}
-                  onLoad={e => { setFormData(e.formData); setResult(e.result) }}
-                  onClear={() => { setHistory([]); localStorage.removeItem('ll_history') }}
+                  onLoad={loadHistoryEntry}
+                  onClear={clearHistory}
                 />
               </div>
 
@@ -484,18 +772,23 @@ export default function Home() {
                 {loading && (
                   <div className="bg-white rounded-xl border border-slate-200 p-12 flex flex-col items-center gap-4 text-slate-500">
                     <Spinner />
-                    <p className="text-sm text-center">Söker och rangordnar lokala företag…</p>
+                    <p className="text-sm text-center">Söker företag och gör en relevansbedömning…</p>
                   </div>
                 )}
                 {!loading && leadResults.length > 0 && (
                   <>
                     <div className="flex items-center justify-between mb-1">
                       <h3 className="text-sm font-semibold text-slate-900">Hittade leads</h3>
-                      <p className="text-xs text-slate-400">Rangordnade efter bäst passform</p>
+                      <p className="text-xs text-slate-400">{leadResults[0].sourceId === 'scb' ? 'Störst först (storleksklass)' : 'Sorterade efter relevans'}</p>
                     </div>
                     {leadResults.map((lead, i) => (
-                      <LeadCard key={lead.id || i} lead={lead} onSelect={handleSelectLead} />
+                      <LeadCard key={lead.id || i} lead={lead} onSelect={handleSelectLead} onSave={handleSaveLead} saved={savedLeadIds.has(lead.id)} />
                     ))}
+                    {/* Källans attribuering (krävs för Google Places när data visas utan Google-karta) */}
+                    <p className="text-xs text-slate-500 text-right">
+                      {sourcePolicy(leadResults[0].sourceId).attribution}
+                      {leadResults[0].sourceId === 'scb' && sourceUpdatedAt ? `, uppdaterat ${new Date(sourceUpdatedAt).toLocaleDateString('sv-SE')}` : ''}
+                    </p>
                   </>
                 )}
                 {!loading && leadSummary && !error && (
@@ -513,26 +806,26 @@ export default function Home() {
             </div>
           )}
 
-          {/* Tab: Skapa mail */}
+          {/* Tab: Skapa mejl */}
           {activeTab === 'email' && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               <div className="space-y-4" id="email-form">
                 <div className="bg-white rounded-xl border border-slate-200 p-6">
                   <LeadForm
                     formData={formData}
-                    onChange={setFormData}
-                    onSubmit={handleGenerate}
+                    onChange={updateFormData}
+                    onSubmit={() => handleGenerate()}
                     onClear={clearAll}
-                    onLoadExample={() => setFormData(EXAMPLE_DATA)}
+                    onLoadExample={() => updateFormData(EXAMPLE_DATA)}
                     loading={loading}
                     error={error}
-                    submitLabel="Generera mailförslag"
+                    submitLabel={`Generera 3 mejlförslag (${CREDIT_COSTS.emailGeneration} kredit)`}
                   />
                 </div>
                 <HistoryPanel
                   history={history}
-                  onLoad={e => { setFormData(e.formData); setResult(e.result) }}
-                  onClear={() => { setHistory([]); localStorage.removeItem('ll_history') }}
+                  onLoad={loadHistoryEntry}
+                  onClear={clearHistory}
                 />
               </div>
 
@@ -540,18 +833,27 @@ export default function Home() {
                 {loading && (
                   <div className="bg-white rounded-xl border border-slate-200 p-12 flex flex-col items-center gap-4 text-slate-500">
                     <Spinner />
-                    <p className="text-sm">Genererar personliga säljmail…</p>
+                    <p className="text-sm">Genererar personliga säljmejl…</p>
                   </div>
                 )}
                 {!loading && result && (
-                  <ResultCards result={result} onExport={handleExport} onNewVersion={handleNewVersion} />
+                  <ResultCards
+                    key={resultVersion}
+                    result={result}
+                    onExport={handleExport}
+                    onRegenerate={handleRegenerate}
+                    regenerateDisabledReason={regenerateDisabledReason}
+                    onSelectionChange={setSelectedDraft}
+                    initialSelection={currentSelection}
+                    onSave={currentHistoryId ? handleSaveDraft : undefined}
+                  />
                 )}
                 {!loading && !result && !error && (
                   <div className="bg-white rounded-xl border border-slate-200 p-12 flex flex-col items-center gap-3 text-slate-400">
                     <svg className="w-10 h-10" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 01-2.25 2.25h-15a2.25 2.25 0 01-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25m19.5 0v.243a2.25 2.25 0 01-1.07 1.916l-7.5 4.615a2.25 2.25 0 01-2.36 0L3.32 8.91a2.25 2.25 0 01-1.07-1.916V6.75" />
                     </svg>
-                    <p className="text-sm text-center">Fyll i mottagaren och klicka på<br /><span className="font-medium text-slate-600">Generera mailförslag</span>.</p>
+                    <p className="text-sm text-center">Fyll i mottagaren och klicka på<br /><span className="font-medium text-slate-600">Generera mejlförslag</span>.</p>
                   </div>
                 )}
               </div>
@@ -565,12 +867,21 @@ export default function Home() {
               result={result}
               prospectName={formData.prospectName}
               prospectEmail={formData.prospectEmail}
+              draft={selectedDraft}
             />
           )}
         </div>
       </section>
 
       <Footer />
+
+      {checkoutPlan && user && (
+        <CheckoutPanel planId={checkoutPlan} onClose={() => setCheckoutPlan(null)} />
+      )}
+
+      {accountOpen && user && (
+        <AccountModal email={user.email} onClose={() => setAccountOpen(false)} />
+      )}
 
       {authModal && (
         <AuthModal

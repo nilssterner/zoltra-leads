@@ -2,10 +2,13 @@
 import { useEffect, useState } from 'react'
 
 interface Stats {
-  totalSent: number
-  totalReplied: number
+  savedLeads: number
+  contacted: number
+  replied: number
+  meetings: number
   replyRate: number
-  totalMeetings: number
+  leadSearches: number
+  generations: number
 }
 
 function StatCard({ label, value, sub }: { label: string; value: string; sub?: string }) {
@@ -33,11 +36,18 @@ export default function StatsView() {
   if (!stats) return <p className="text-sm text-slate-400 py-4">Laddar statistik…</p>
 
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-      <StatCard label="Skickade" value={String(stats.totalSent)} />
-      <StatCard label="Svar" value={String(stats.totalReplied)} />
-      <StatCard label="Svarsfrekvens" value={`${stats.replyRate} %`} sub="av skickade" />
-      <StatCard label="Möten bokade" value={String(stats.totalMeetings)} />
+    <div className="space-y-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        <StatCard label="Sparade leads" value={String(stats.savedLeads)} />
+        <StatCard label="Kontaktade" value={String(stats.contacted)} />
+        <StatCard label="Svar" value={String(stats.replied)} sub={`${stats.replyRate} % av kontaktade`} />
+        <StatCard label="Möten bokade" value={String(stats.meetings)} />
+        <StatCard label="Leadsökningar" value={String(stats.leadSearches)} />
+        <StatCard label="Mejlgenereringar" value={String(stats.generations)} />
+      </div>
+      <p className="text-xs text-slate-400">
+        Kontakter, svar och möten bygger på de statusar du själv sätter på dina sparade leads.
+      </p>
     </div>
   )
 }
