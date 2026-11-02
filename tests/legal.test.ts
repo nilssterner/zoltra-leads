@@ -32,21 +32,32 @@ test('alla juridiska sidor renderas utan interna markeringar eller påhittade up
 
 test('integritetspolicyn täcker användare, kontaktpersoner, grunder, mottagare, överföring, lagring och rättigheter', () => {
   const t = text(render(Integritet))
-  for (const re of [/artikel 6\.1 b/, /berättigat intresse/, /Anthropic/, /Google Places/, /USA/, /högst dina 50 senaste/,
+  for (const re of [/artikel 6\.1 b/, /berättigat intresse/, /Anthropic/, /SCB:s företagsregister/, /reklamspärr/, /Stripe/, /bokföringslagen/, /tar inte bort uppgifter hos Stripe/, /USA/, /högst dina 50 senaste/,
     /30 dagar/, /Integritetsskyddsmyndigheten/, /IP-adress och konto-id/, /HMAC/, /inte längre kopplat till ditt konto/, /Felloggar/, /Till dig som är kontaktperson/, /rätt att invända/, /dataportabilitet/]) {
     assert.match(t, re)
   }
   assert.ok(!/lagras inte din information på servern|genererar aldrig/.test(t), 'gamla felaktiga påståenden borta')
 })
 
-test('abonnemangsvillkor: ärlig tillgänglighet, priser inkl. moms och konsumenträttigheter', () => {
+test('abonnemangsvillkor: endast företag, priser inkl. moms, förnyelse och uppsägning', () => {
   const t = text(render(Abonnemangsvillkor))
-  assert.match(t, /Betalplanerna Pro och Premium går ännu inte att teckna/)
+  assert.ok(!/går ännu inte att teckna/.test(t), 'betalplanerna beskrivs som tillgängliga')
+  assert.match(t, /säljs endast till företag/)
+  assert.match(t, /förnyas och debiteras automatiskt varje månad/)
+  assert.match(t, /Uppsägningen gäller från slutet av den period du har betalat för/)
   assert.match(t, /Pro: 899 kr\/mån inklusive moms \(719,20 kr exklusive moms\)/)
   assert.match(t, /Premium: 1 499 kr\/mån inklusive moms \(1 199,20 kr exklusive moms\)/)
-  assert.match(t, /14 dagars ångerrätt/)
-  assert.match(t, /begränsar dina rättigheter som konsument/)
+  assert.match(t, /rättigheter du har som konsument enligt tvingande lag/, 'befintliga konsumentabonnemang påverkas inte')
   assert.match(t, /förs inte över till nästa period/)
+})
+
+test('användarvillkor: avsedda för företag, SCB som källa, befintliga konsumenters rättigheter kvar', () => {
+  const t = text(render(Villkor))
+  assert.match(t, /avsett för företag/)
+  assert.match(t, /Betalplanerna säljs endast till företag/)
+  assert.match(t, /SCB:s företagsregister/)
+  assert.match(t, /rättigheter du har som konsument enligt tvingande lag/)
+  assert.ok(!/både dig som privatperson|relevansbedömning|Företagsuppgifter i sökresultaten kommer från Google Places/.test(t), 'inga inaktuella påståenden')
 })
 
 test('cookiesidan listar de cookies koden använder och kräver inget samtycke', () => {

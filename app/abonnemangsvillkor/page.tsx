@@ -11,10 +11,14 @@ const { free, pro, pro_max: premium } = PLANS
 export default function AbonnemangsvillkorPage() {
   return (
     <LegalLayout title="Abonnemangsvillkor">
-      <Section title="Tillgänglighet">
+      <Section title="Vem kan teckna en betalplan">
         <p>
-          Betalplanerna Pro och Premium går ännu inte att teckna. Villkoren beskriver vad som kommer att gälla när de öppnar.
-          Free går att använda redan nu. Ingenting i villkoren begränsar dina rättigheter som konsument enligt tvingande lag.
+          Betalplanerna Pro och Premium säljs endast till företag och andra som köper i sin näringsverksamhet. När du tecknar
+          en betalplan bekräftar du att du köper för ett företag. Zoltra Leads säljs inte till privatpersoner.
+        </p>
+        <p>
+          Har du tecknat ett abonnemang som privatperson innan de här villkoren började gälla påverkas det inte, och du har kvar
+          de rättigheter du har som konsument enligt tvingande lag.
         </p>
       </Section>
 
@@ -43,26 +47,36 @@ export default function AbonnemangsvillkorPage() {
         </ul>
       </Section>
 
-      <Section title="Period, förnyelse och uppsägning">
+      <Section title="Betalning och förnyelse">
+        <ul>
+          <li>Betalningen hanteras av vår betalleverantör Stripe. Zoltra tar inte emot och lagrar inte dina kortuppgifter.</li>
+          <li>En betalplan gäller en månad i taget och betalas i förskott. Den förnyas och debiteras automatiskt varje månad tills den sägs upp.</li>
+          <li>Planen och periodens krediter blir tillgängliga när betalningen är bekräftad, både vid start och vid varje förnyelse.</li>
+          <li>Om en betalning inte går igenom gäller Free tills betalningen är genomförd.</li>
+        </ul>
+      </Section>
+
+      <Section title="Uppsägning och tillgång">
         <p>
-          En betalplan gäller en månad i taget och förnyas automatiskt tills den sägs upp. Uppsägningen gäller från slutet av
-          den period du har betalat för, och du behåller tillgången till dess.
+          Du kan säga upp abonnemanget när som helst under Konto, Hantera abonnemang. Uppsägningen gäller från slutet av den
+          period du har betalat för. Du behåller planen och periodens krediter till dess, och därefter gäller Free.
+        </p>
+        <p>
+          Ett pågående abonnemang måste sägas upp innan du kan radera ditt konto.
         </p>
       </Section>
 
-      <Section title="Ångerrätt för konsumenter">
+      <Section title="Ångerrätt">
         <p>
-          Som konsument har du 14 dagars ångerrätt från den dag avtalet ingås, enligt lagen om distansavtal och avtal utanför
-          affärslokaler. Om du uttryckligen begär att tjänsten ska börja tillhandahållas under ångerfristen och sedan ångrar
-          dig, kan du behöva betala för den del av tjänsten som redan har tillhandahållits.
+          Ångerrätten enligt lagen om distansavtal och avtal utanför affärslokaler gäller konsumenter. Eftersom betalplanerna
+          endast säljs till företag finns ingen ångerrätt.
         </p>
-        <p>Företag som tecknar en betalplan i sin näringsverksamhet har ingen ångerrätt.</p>
       </Section>
 
       <Section title="Fel i tjänsten">
         <p>
-          Om tjänsten inte fungerar som utlovat har du som konsument rätt till de påföljder som följer av lag, till exempel
-          att felet avhjälps eller att priset sätts ned. Kontakta oss på kontakt@zoltra.se.
+          Om tjänsten inte fungerar som utlovat, kontakta oss på kontakt@zoltra.se. Ansvarsbegränsningar finns i{' '}
+          <Link href="/villkor">användarvillkoren</Link>.
         </p>
       </Section>
 

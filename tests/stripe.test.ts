@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { NextRequest } from 'next/server'
 import { BASE, request, startTestDatabase, load, createVerifiedUser, type TestDb } from './helpers'
 import Pricing from '@/components/Pricing'
+import { LEGAL_VERSIONS } from '@/lib/legal'
 import type * as AuthRoute from '@/app/api/auth/[...all]/route'
 import type * as WebhookRoute from '@/app/api/stripe/webhook/route'
 import type * as CheckoutRoute from '@/app/api/billing/checkout/route'
@@ -159,7 +160,7 @@ async function subscribe(email: string, customer: string, subId: string, at = no
 
 const checkout = (cookie: string, body: Record<string, unknown>) =>
   load<typeof CheckoutRoute>('@/app/api/billing/checkout/route').POST(request('/api/billing/checkout', { body, cookie }))
-const VALID_CHECKOUT = { planId: 'pro', customerType: 'konsument', acceptTerms: true, immediateStartConsent: true }
+const VALID_CHECKOUT = { planId: 'pro', customerType: 'foretag', acceptTerms: true, immediateStartConsent: true }
 
 // ─── Konfiguration ─────────────────────────────────────────────────────────
 
@@ -186,11 +187,11 @@ test('prissidan: köpknapp bara när planen är köpbar enligt servern', () => {
 
 // ─── Checkout ──────────────────────────────────────────────────────────────
 
-test('checkout kräver inloggning, kundtyp, villkor och samtycke – och nycklar', async () => {
+test('checkout kräver inloggning, företagskund, villkor och samtycke – och nycklar', async () => {
   const cookie = await createVerifiedUser(authRoute, 'stripe-val@example.se')
   const anon = await load<typeof CheckoutRoute>('@/app/api/billing/checkout/route').POST(request('/api/billing/checkout', { body: VALID_CHECKOUT }))
   assert.equal(anon.status, 401)
-  for (const [field, value] of [['planId', 'free'], ['customerType', 'annan'], ['acceptTerms', false], ['immediateStartConsent', false]] as const) {
+  for (const [field, value] of [['planId', 'free'], ['customerType', 'annan'], ['customerType', 'konsument'], ['customerType', null], ['acceptTerms', false], ['immediateStartConsent', false]] as const) {
     assert.equal((await checkout(cookie, { ...VALID_CHECKOUT, [field]: value })).status, 400, field)
   }
   delete process.env.STRIPE_SECRET_KEY
@@ -216,7 +217,7 @@ test('checkout skapar en kund per konto och sparar samtycket; planen aktiveras i
   const { rows } = await db.query<{ customer_type: string; immediate_start_consent: boolean; terms_version: string }>(
     'SELECT customer_type, immediate_start_consent, terms_version FROM billing_consents WHERE user_id = $1', [uid]
   )
-  assert.deepEqual({ ...rows[0] }, { customer_type: 'foretag', immediate_start_consent: true, terms_version: '2026-10-25' })
+  assert.deepEqual({ ...rows[0] }, { customer_type: 'foretag', immediate_start_consent: true, terms_version: LEGAL_VERSIONS.abonnemangsvillkor })
   // Kunden är kopplad, men utan betalning gäller Free
   assert.equal((await db.query<{ c: string }>('SELECT stripe_customer_id AS c FROM subscriptions WHERE user_id = $1', [uid])).rows[0].c, `cus_${uid.slice(0, 8)}`)
   assert.equal((await plan('stripe-kop@example.se')).planId, 'free')

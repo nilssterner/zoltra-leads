@@ -21,7 +21,7 @@ export const BASE = 'http://localhost:3000'
 export function load<T>(id: string): T {
   return require(id) as T
 }
-const PROJECT_ROOT = path.resolve(__dirname, '..', '..')
+export const PROJECT_ROOT = path.resolve(__dirname, '..', '..')
 
 export function migrationSql(): string[] {
   return MIGRATIONS.map(file => readFileSync(path.join(PROJECT_ROOT, 'lib/db', file), 'utf8'))

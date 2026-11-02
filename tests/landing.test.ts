@@ -1,6 +1,9 @@
 import { fetchCalls, resetFetchCalls } from './setup'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'fs'
+import path from 'path'
+import { PROJECT_ROOT } from './helpers'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import Hero from '@/components/Hero'
@@ -58,6 +61,13 @@ test('startsidans texter: konsekvent språk utan klyschor, falska siffror eller 
   assert.match(t, /Pro 899 kr/)
   assert.match(t, /Premium 1 499 kr/)
   assert.match(t, /Betalplanerna går inte att köpa ännu/)
+  assert.match(t, /SCB:s företagsregister/)
+  assert.ok(!/relevansbedömning/.test(t), 'SCB-sökningen gör ingen AI-bedömning')
+})
+
+test('vercel.json schemalägger bara Stripe-avstämningen (mejlintegrationerna är avstängda)', () => {
+  const { crons } = JSON.parse(readFileSync(path.join(PROJECT_ROOT, 'vercel.json'), 'utf8')) as { crons: { path: string }[] }
+  assert.deepEqual(crons.map(c => c.path), ['/api/cron/billing-sync'])
 })
 
 test('FAQ: kort, tangentbordsnåbar och med samma siffror som prisplanerna och kreditsystemet', () => {

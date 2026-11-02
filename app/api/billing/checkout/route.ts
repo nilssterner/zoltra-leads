@@ -25,8 +25,9 @@ export async function POST(req: NextRequest) {
     console.error('[zoltra] Checkout: Stripe är inte fullständigt konfigurerat (nyckel, webhookhemlighet eller pris saknas)')
     return NextResponse.json({ error: 'Betalplanerna går inte att teckna ännu.' }, { status: 503 })
   }
-  if (customerType !== 'konsument' && customerType !== 'foretag') {
-    return NextResponse.json({ error: 'Välj om du köper som privatperson eller företag.' }, { status: 400 })
+  // Zoltra Leads säljs endast till företag. Befintliga abonnemang och samtycken påverkas inte.
+  if (customerType !== 'foretag') {
+    return NextResponse.json({ error: 'Zoltra Leads säljs endast till företag. Bekräfta att du köper för ett företag.' }, { status: 400 })
   }
   if (body.acceptTerms !== true) {
     return NextResponse.json({ error: 'Du behöver godkänna abonnemangsvillkoren.' }, { status: 400 })
@@ -53,7 +54,7 @@ export async function POST(req: NextRequest) {
 }
 
 async function createCheckout(
-  stripe: NonNullable<ReturnType<typeof getStripe>>, userId: string, planId: 'pro' | 'pro_max', priceId: string, customerType: 'konsument' | 'foretag'
+  stripe: NonNullable<ReturnType<typeof getStripe>>, userId: string, planId: 'pro' | 'pro_max', priceId: string, customerType: 'foretag'
 ) {
   try {
     // Säljer aldrig till ett annat pris än det Zoltra visar
@@ -113,8 +114,8 @@ async function createCheckout(
       success_url: `${base}/?betalning=klar`,
       cancel_url: `${base}/?betalning=avbruten#pris`,
       ...(automaticTax ? { automatic_tax: { enabled: true }, billing_address_collection: 'required' as const } : {}),
-      ...(customerType === 'foretag' ? { tax_id_collection: { enabled: true } } : {}),
-      ...(automaticTax || customerType === 'foretag' ? { customer_update: { address: 'auto' as const, name: 'auto' as const } } : {}),
+      tax_id_collection: { enabled: true },
+      customer_update: { address: 'auto' as const, name: 'auto' as const },
     }, { idempotencyKey })
 
     await queryOne(

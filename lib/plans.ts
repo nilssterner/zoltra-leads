@@ -87,7 +87,6 @@ export const PLANS: Record<PlanId, Plan> = {
     limits: { credits: 1300, leadSearches: 100, sends: 250 },
     isOneTime: false,
     ...UNFINISHED_FEATURES,
-    badge: 'Populärast',
     features: [
       '1 300 krediter / mån',
       'Högst 100 leadsökningar / mån',

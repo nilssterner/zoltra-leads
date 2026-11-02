@@ -3,8 +3,8 @@ import { useEffect, useState } from 'react'
 import { PLANS } from '@/lib/plans'
 import { priceExclVat, vatIncluded, formatSek } from '@/lib/pricing'
 
-// Val före Stripe Checkout: kundtyp, abonnemangsvillkor och samtycke till att tjänsten börjar direkt.
-// Texten om ångerrätt hänvisar till villkoren och är underlag för juridisk granskning.
+// Val före Stripe Checkout: bekräftelse att köpet görs för ett företag (endast B2B), abonnemangsvillkor och
+// samtycke till att tjänsten börjar direkt. Servern kräver samma bekräftelse.
 
 interface CheckoutPanelProps {
   planId: 'pro' | 'pro_max'
@@ -13,7 +13,7 @@ interface CheckoutPanelProps {
 
 export default function CheckoutPanel({ planId, onClose }: CheckoutPanelProps) {
   const plan = PLANS[planId]
-  const [customerType, setCustomerType] = useState<'konsument' | 'foretag' | null>(null)
+  const [isBusiness, setIsBusiness] = useState(false)
   const [acceptTerms, setAcceptTerms] = useState(false)
   const [immediateStart, setImmediateStart] = useState(false)
   const [state, setState] = useState<{ loading: boolean; redirecting?: boolean; error: string }>({ loading: false, error: '' })
@@ -30,7 +30,7 @@ export default function CheckoutPanel({ planId, onClose }: CheckoutPanelProps) {
     setState({ loading: true, error: '' })
     const res = await fetch('/api/billing/checkout', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ planId, customerType, acceptTerms, immediateStartConsent: immediateStart }),
+      body: JSON.stringify({ planId, customerType: isBusiness ? 'foretag' : null, acceptTerms, immediateStartConsent: immediateStart }),
     }).catch(() => null)
     const data = await res?.json().catch(() => ({})) ?? {}
     if (!res?.ok || !data.url) {
@@ -60,15 +60,10 @@ export default function CheckoutPanel({ planId, onClose }: CheckoutPanelProps) {
           </p>
         </div>
 
-        <fieldset className="space-y-2">
-          <legend className="text-xs font-medium text-slate-700 mb-1">Jag köper som</legend>
-          {([['konsument', 'Privatperson'], ['foretag', 'Företag']] as const).map(([value, label]) => (
-            <label key={value} className="flex items-center gap-2 text-sm text-slate-700">
-              <input type="radio" name="customerType" value={value} checked={customerType === value} onChange={() => setCustomerType(value)} required />
-              {label}
-            </label>
-          ))}
-        </fieldset>
+        <label className="flex items-start gap-2 text-sm text-slate-700">
+          <input type="checkbox" className="mt-1" checked={isBusiness} onChange={e => setIsBusiness(e.target.checked)} required />
+          <span>Jag köper för ett företag eller i min näringsverksamhet. Zoltra Leads säljs inte till privatpersoner.</span>
+        </label>
 
         <label className="flex items-start gap-2 text-sm text-slate-700">
           <input type="checkbox" className="mt-1" checked={acceptTerms} onChange={e => setAcceptTerms(e.target.checked)} required />
@@ -78,9 +73,6 @@ export default function CheckoutPanel({ planId, onClose }: CheckoutPanelProps) {
           <input type="checkbox" className="mt-1" checked={immediateStart} onChange={e => setImmediateStart(e.target.checked)} required />
           <span>Jag vill att abonnemanget och krediterna börjar gälla direkt när betalningen är genomförd.</span>
         </label>
-        {customerType === 'konsument' && (
-          <p className="text-xs text-slate-500">Som privatperson har du ångerrätt enligt abonnemangsvillkoren.</p>
-        )}
 
         {state.error && <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{state.error}</p>}
         <div className="flex gap-2">

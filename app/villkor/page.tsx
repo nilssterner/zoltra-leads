@@ -10,18 +10,18 @@ export default function VillkorPage() {
       <Section title="Om villkoren">
         <p>
           Villkoren gäller när du använder Zoltra, som tillhandahålls av Zoltra Handelsbolag, organisationsnummer 969804-6092.
-          De gäller både dig som privatperson (konsument) och dig som använder Zoltra i din näringsverksamhet. För betalplaner
-          gäller dessutom <Link href="/abonnemangsvillkor">abonnemangsvillkoren</Link>.
+          Zoltra Leads är avsett för företag och för dig som använder tjänsten i din näringsverksamhet. Betalplanerna säljs
+          endast till företag. För betalplaner gäller dessutom <Link href="/abonnemangsvillkor">abonnemangsvillkoren</Link>.
         </p>
         <p>
-          Ingenting i villkoren begränsar de rättigheter du har som konsument enligt tvingande lag.
+          Har du tecknat ett abonnemang som privatperson innan betalplanerna begränsades till företag har du kvar de rättigheter
+          du har som konsument enligt tvingande lag. Ingenting i villkoren begränsar dem.
         </p>
       </Section>
 
       <Section title="Tjänsten">
         <p>
-          Zoltra hjälper dig att hitta potentiella kunder bland företag, göra en relevansbedömning av dem och skriva förslag på
-          säljmejl. Zoltra skickar inga mejl åt dig. Du kopierar förslagen och skickar dem själv.
+          Zoltra hjälper dig att hitta potentiella kunder bland företag och skriva förslag på säljmejl. Zoltra skickar inga mejl åt dig. Du kopierar förslagen och skickar dem själv.
         </p>
         <p>Funktionerna kostar krediter enligt prisplanerna. Att kopiera, redigera och spara är gratis.</p>
         <p>
@@ -42,14 +42,19 @@ export default function VillkorPage() {
 
       <Section title="AI-genererat innehåll">
         <p>
-          Relevansbedömningar och mejlförslag tas fram med hjälp av AI. De kan vara ofullständiga eller felaktiga och är förslag,
+          Mejlförslag tas fram med hjälp av AI. De kan vara ofullständiga eller felaktiga och är förslag,
           inte fakta. Läs alltid igenom och anpassa innehållet innan du använder det. Du ansvarar för det du skickar.
         </p>
       </Section>
 
-      <Section title="Företagsuppgifter från Google">
+      <Section title="Företagsuppgifter">
         <p>
-          Företagsuppgifter i sökresultaten kommer från Google Places. Genom att använda dem godkänner du
+          Företagsuppgifter i sökresultaten kommer från SCB:s företagsregister. Telefonnummer och e-postadress som saknas i
+          registret kan kompletteras från företagets egen webbplats. Uppgifter som är spärrade hos SCB visas inte. Uppgifterna
+          kan vara inaktuella eller felaktiga. Kontrollera dem innan du kontaktar företaget.
+        </p>
+        <p>
+          Leads som sparades med en tidigare version av Zoltra kan innehålla uppgifter från Google Places. För dem gäller
           Googles <a href="https://maps.google.com/help/terms_maps/" target="_blank" rel="noreferrer">tilläggsvillkor för Google Maps</a> och
           {' '}<a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer">Googles integritetspolicy</a>.
         </p>
@@ -73,7 +78,7 @@ export default function VillkorPage() {
           <li>samla in, kopiera eller sälja vidare företagsuppgifter i stor skala utanför Zoltra,</li>
           <li>kringgå krediter, sökgränser eller andra tekniska begränsningar,</li>
           <li>använda tjänsten automatiserat eller på ett sätt som belastar den onormalt,</li>
-          <li>bryta mot lag eller mot Googles villkor för Google Maps.</li>
+          <li>bryta mot lag eller mot villkoren för de källor som företagsuppgifterna kommer från.</li>
         </ul>
         <p>Vid allvarliga eller upprepade överträdelser kan vi stänga av kontot.</p>
       </Section>
@@ -83,7 +88,7 @@ export default function VillkorPage() {
           Vi strävar efter att tjänsten ska fungera, men kan inte garantera att den alltid är tillgänglig eller att
           företagsuppgifterna är korrekta. För dig som använder Zoltra i näringsverksamhet ansvarar vi inte för indirekta
           skador, till exempel utebliven affär. Den begränsningen gäller inte om vi har orsakat skadan med uppsåt eller genom
-          grov vårdslöshet, och den gäller inte konsumenter.
+          grov vårdslöshet, och den gäller inte befintliga konsumentkunder.
         </p>
       </Section>
 
@@ -96,8 +101,8 @@ export default function VillkorPage() {
 
       <Section title="Tillämplig lag och tvister">
         <p>
-          Svensk lag gäller. Tvister prövas av svensk allmän domstol. Som konsument kan du också vända dig till Allmänna
-          reklamationsnämnden (ARN), arn.se.
+          Svensk lag gäller. Tvister prövas av svensk allmän domstol. Om du är befintlig konsumentkund kan du också vända dig
+          till Allmänna reklamationsnämnden (ARN), arn.se.
         </p>
       </Section>
     </LegalLayout>

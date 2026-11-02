@@ -27,28 +27,41 @@ export default function IntegritetPage() {
           <li><strong>Användning:</strong> dina inställningar för mejlförslag, din plan, förbrukade krediter och antal sökningar.</li>
           <li><strong>Innehåll du skapar:</strong> sökningar, mejlförslag och dina redigeringar i historiken samt sparade leads med status och anteckningar.</li>
           <li><strong>Skydd mot flera gratiskonton:</strong> ett hashvärde av din normaliserade e-postadress, beräknat med en hemlig nyckel (HMAC) så att det inte kan jämföras mot listor med kända e-postadresser.</li>
+          <li><strong>Betalning och abonnemang:</strong> plan, abonnemangsstatus, betalda perioder, uppsägning och misslyckade betalningar, id-nummer hos Stripe för dig som kund och för abonnemanget, att du har bekräftat att du köper för ett företag, vilken version av abonnemangsvillkoren du godkände och när, samt belopp vid återbetalningar och tvister som hanteras manuellt.</li>
+          <li><strong>Uppgifter du lämnar i betalningen:</strong> kortuppgifter, namn, faktureringsadress och momsregistreringsnummer anger du direkt hos Stripe. Zoltra tar inte emot och lagrar inte kortuppgifter.</li>
           <li><strong>Felloggar:</strong> när ett tekniskt fel uppstår kan en fellogg hos vår driftleverantör innehålla uppgifter från förfrågan, till exempel innehållet i ett mejlförslag.</li>
         </ul>
       </Section>
 
       <Section title="Varför vi behandlar uppgifterna och med vilket stöd">
         <ul>
-          <li><strong>För att tillhandahålla tjänsten enligt avtalet med dig</strong> (artikel 6.1 b i dataskyddsförordningen): konto, inloggning, företagsprofil, sökningar, mejlförslag, historik, sparade leads och krediter.</li>
+          <li><strong>För att tillhandahålla tjänsten enligt avtalet med dig</strong> (artikel 6.1 b i dataskyddsförordningen): konto, inloggning, företagsprofil, sökningar, mejlförslag, historik, sparade leads och krediter, samt för att administrera ditt abonnemang och ta betalt för det.</li>
           <li><strong>För säkerhet och för att förhindra missbruk</strong> (berättigat intresse, artikel 6.1 f): sessioner, IP-adresser och räknare i skyddet mot missbruk och för att begränsa kostnaderna för externa tjänster, felloggar och hashvärdet som hindrar att gratiskrediter tas ut flera gånger.</li>
-          <li><strong>För att uppfylla rättsliga skyldigheter</strong> (artikel 6.1 c), till exempel bokföring när betalplanerna har öppnat.</li>
+          <li><strong>För att kunna visa vad som har avtalats</strong> (berättigat intresse, artikel 6.1 f): vilken version av abonnemangsvillkoren du godkände, att du bekräftade att du köper för ett företag, och uppgifter om återbetalningar och tvister.</li>
+          <li><strong>För att uppfylla rättsliga skyldigheter</strong> (artikel 6.1 c): bokföring av betalningar enligt bokföringslagen.</li>
         </ul>
         <p>Vi använder inte dina uppgifter för reklam och säljer dem inte.</p>
       </Section>
 
       <Section title="Uppgifter om företag och kontaktpersoner i sökresultat">
         <p>
-          När du söker efter potentiella kunder hämtar Zoltra företagsuppgifter från Google Places: namn, adress, telefonnummer,
-          webbplats, betyg, antal omdömen, position och länk till Google Maps. Om företagets webbplats anger en e-postadress kan
-          Zoltra visa den. Vi gissar eller konstruerar aldrig e-postadresser.
+          När du söker efter potentiella kunder hämtar Zoltra uppgifter om arbetsställen ur SCB:s företagsregister: namn,
+          besöksadress, organisationsnummer, bransch och storleksklass. Efter sökningen hämtas telefonnummer och e-postadress som
+          finns registrerade hos SCB. Arbetsställen med reklamspärr visas inte, spärrade telefonnummer och e-postadresser visas
+          inte, och enskilda näringsidkare visas inte.
         </p>
         <p>
-          Uppgifterna används för att visa sökresultat, göra en relevansbedömning och skriva mejlförslag åt dig. De sparas
-          bara om du själv sparar ett lead eller använder uppgifterna i ett mejlförslag som hamnar i din historik.
+          Saknas telefonnummer eller e-postadress i registret kan Zoltra komplettera från företagets egen webbplats, men bara om
+          webbplatsen kan kopplas till företaget. Webbplatsens robots.txt följs. Vi gissar eller konstruerar aldrig e-postadresser.
+        </p>
+        <p>
+          Uppgifterna kommer från registret och från företagens webbplatser. De kan vara inaktuella eller felaktiga, och Zoltra
+          kontrollerar dem inte utöver det som beskrivs här. Leads som sparades med en tidigare version av Zoltra kan innehålla
+          uppgifter från Google Places, till exempel adress, telefonnummer, webbplats och betyg.
+        </p>
+        <p>
+          Uppgifterna används för att visa sökresultat och skriva mejlförslag åt dig. De sparas bara om du själv sparar ett lead
+          eller använder uppgifterna i ett mejlförslag som hamnar i din historik.
         </p>
         <p>
           När du använder uppgifterna för att kontakta någon ansvarar du för att kontakten följer dataskyddsförordningen och
@@ -59,8 +72,9 @@ export default function IntegritetPage() {
       <Section title="Mottagare och leverantörer">
         <p>Vi delar uppgifter med leverantörer som behandlar dem för vår räkning och enligt våra instruktioner:</p>
         <ul>
-          <li><strong>Anthropic:</strong> AI-tjänst som tar emot din företagsprofil och uppgifter om det företag du skriver till, för att ta fram relevansbedömningar och mejlförslag.</li>
-          <li><strong>Google:</strong> Google Places och Google Geocoding tar emot den ort och de branscher du söker efter.</li>
+          <li><strong>Anthropic:</strong> AI-tjänst som tar emot din företagsprofil och uppgifter om det företag du skriver till, för att ta fram mejlförslag.</li>
+          <li><strong>SCB:</strong> tar emot den kommun och de branscher du söker efter, men inga uppgifter om dig.</li>
+          <li><strong>Stripe:</strong> hanterar betalningar och abonnemang. Stripe tar emot din e-postadress och ett id för ditt konto från oss, och de uppgifter du själv anger i betalningen. Stripe behandlar vissa uppgifter som självständigt personuppgiftsansvarig, till exempel för att förhindra bedrägerier och uppfylla egna lagkrav. Läs mer i Stripes integritetspolicy.</li>
           <li><strong>Leverantörer av drift, databas och e-postutskick:</strong> lagrar uppgifterna och skickar e-post om bekräftelse av e-postadress och lösenordsåterställning.</li>
         </ul>
         <p>
@@ -71,7 +85,7 @@ export default function IntegritetPage() {
 
       <Section title="Överföring utanför EU/EES">
         <p>
-          Anthropic och Google är amerikanska företag och kan behandla uppgifter i USA. Sådana överföringar ska ha stöd i
+          Anthropic och Stripe är amerikanska företag eller ingår i amerikanska koncerner och kan behandla uppgifter i USA. Sådana överföringar ska ha stöd i
           dataskyddsförordningen, till exempel genom EU-kommissionens beslut om adekvat skyddsnivå för organisationer som är
           anslutna till EU-US Data Privacy Framework eller genom EU-kommissionens standardavtalsklausuler.
         </p>
@@ -84,11 +98,19 @@ export default function IntegritetPage() {
           <li>En inloggningssession gäller i högst 30 dagar. Länkar för att bekräfta e-postadress gäller i 24 timmar och länkar för lösenordsåterställning i en timme.</li>
           <li>Uppgifter i skyddet mot för många förfrågningar (IP-adress och konto-id) rensas bort när de är äldre än ett dygn. Räknare för sökningar och AI-anrop per dag rensas bort när de är äldre än sju dagar.</li>
           <li>Hur länge felloggar sparas beror på driftleverantörens inställningar.</li>
+          <li>Uppgifter om plan, abonnemang och godkända abonnemangsvillkor sparas så länge du har ett konto.</li>
+          <li>Kvitton och betalningsuppgifter som är räkenskapsinformation sparas hos Stripe och i vår bokföring så länge bokföringslagen kräver.</li>
           <li>Hashvärdet av din e-postadress sparas även efter att kontot raderats, för att hindra att gratiskrediter tas ut igen. Efter raderingen är det inte längre kopplat till ditt konto.</li>
         </ul>
         <p>
-          När du raderar ditt konto tas kontot och alla uppgifter som är kopplade till det bort direkt, med undantag för
-          hashvärdet ovan. Uppgifter i skyddet mot missbruk rensas enligt tiderna ovan.
+          När du raderar ditt konto tas kontot och alla uppgifter som är kopplade till det bort direkt från Zoltra, med undantag
+          för hashvärdet ovan och belopp i ärenden om återbetalning eller tvist, som sparas utan koppling till dig. Uppgifter i
+          skyddet mot missbruk rensas enligt tiderna ovan.
+        </p>
+        <p>
+          Kontoraderingen tar inte bort uppgifter hos Stripe. Om du har haft en betalplan finns uppgifter om dig som kund, dina
+          betalningar och kvitton kvar hos Stripe, för vår bokföring och enligt Stripes egna lagringsregler. Kontakta
+          kontakt@zoltra.se om du vill att vi begär radering av uppgifter som inte längre behöver sparas.
         </p>
       </Section>
 
@@ -115,9 +137,10 @@ export default function IntegritetPage() {
 
       <Section title="Till dig som är kontaktperson hos ett företag">
         <p>
-          Om ditt företag finns i Google Places kan dess uppgifter visas för användare av Zoltra som söker efter potentiella
-          kunder. Om en e-postadress till dig står på företagets webbplats kan även den visas. Källan är Google Places och
-          företagets egen webbplats.
+          Om ditt företag finns i SCB:s företagsregister kan dess uppgifter visas för användare av Zoltra som söker efter
+          potentiella kunder. Om en e-postadress till dig är registrerad hos SCB för arbetsstället, eller står på företagets
+          webbplats, kan även den visas. Källan är SCB:s företagsregister och företagets egen webbplats. Spärrar för reklam,
+          telefon och e-post som är registrerade hos SCB följs.
         </p>
         <p>
           Vi behandlar uppgifterna med stöd av berättigat intresse: att göra det möjligt för användare att hitta relevanta

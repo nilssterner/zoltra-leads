@@ -7,7 +7,7 @@ const STEPS = [
   {
     n: '2',
     title: 'Hitta potentiella kunder',
-    text: 'Zoltra söker bland företag i den ort du väljer och gör en relevansbedömning utifrån din målgrupp.',
+    text: 'Zoltra söker i SCB:s företagsregister efter företag i den kommun och de branscher du väljer.',
   },
   {
     n: '3',

@@ -10,7 +10,7 @@ const { free, pro, pro_max: premium } = PLANS
 const QUESTIONS = [
   {
     q: 'Vad kostar Zoltra?',
-    a: `Free är gratis och ger ${free.limits.credits} krediter en gång. Pro kostar ${sv(pro.price)} kr/mån och Premium ${sv(premium.price)} kr/mån inklusive moms, det vill säga ${formatSek(priceExclVat(pro.price))} kr respektive ${formatSek(priceExclVat(premium.price))} kr exklusive moms. Betalplanerna är personliga månadsabonnemang som förnyas varje månad tills du säger upp dem.`,
+    a: `Free är gratis och ger ${free.limits.credits} krediter en gång. Pro kostar ${sv(pro.price)} kr/mån och Premium ${sv(premium.price)} kr/mån inklusive moms, det vill säga ${formatSek(priceExclVat(pro.price))} kr respektive ${formatSek(priceExclVat(premium.price))} kr exklusive moms. Betalplanerna är personliga månadsabonnemang för företag som förnyas varje månad tills du säger upp dem.`,
   },
   {
     q: 'Hur fungerar krediterna?',
@@ -26,7 +26,7 @@ const QUESTIONS = [
   },
   {
     q: 'Var kommer uppgifterna om företagen ifrån?',
-    a: 'Företagsuppgifterna kommer från Google Places. En e-postadress visas bara om den står på företagets webbplats. Relevansbedömningen görs av AI och är en bedömning, inte ett faktum.',
+    a: 'Företagsuppgifterna kommer från SCB:s företagsregister. Saknas telefonnummer eller e-postadress kan de kompletteras från företagets egen webbplats. Uppgifter som är spärrade hos SCB visas inte. Uppgifterna kan vara inaktuella, så kontrollera dem innan du kontaktar företaget.',
   },
   {
     q: 'Vem kan se mina uppgifter?',
