@@ -5,7 +5,7 @@ import { authClient } from '@/lib/authClient'
 
 // Sidan som länken i mejlet "Välj ett nytt lösenord" leder till (?token=…).
 
-const inputClass = "w-full px-4 py-3 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition"
+const inputClass = "w-full px-4 py-3 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition"
 
 export default function AterstallLosenordPage() {
   const [token, setToken] = useState<string | null>(null)
@@ -65,16 +65,16 @@ export default function AterstallLosenordPage() {
           ) : (
             <form onSubmit={handleSubmit} className="mt-4 space-y-4">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">Nytt lösenord</label>
-                <input type="password" className={inputClass} placeholder="Minst 8 tecken" value={password}
+                <label htmlFor="reset-password" className="block text-xs font-medium text-slate-700 mb-1.5">Nytt lösenord</label>
+                <input id="reset-password" type="password" className={inputClass} placeholder="Minst 8 tecken" value={password}
                   onChange={e => setPassword(e.target.value)} autoComplete="new-password" required autoFocus />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">Upprepa lösenordet</label>
-                <input type="password" className={inputClass} value={confirm}
+                <label htmlFor="reset-password-confirm" className="block text-xs font-medium text-slate-700 mb-1.5">Upprepa lösenordet</label>
+                <input id="reset-password-confirm" type="password" className={inputClass} value={confirm}
                   onChange={e => setConfirm(e.target.value)} autoComplete="new-password" required />
               </div>
-              {error && <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>}
+              {error && <p role="alert" className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>}
               <button type="submit" disabled={loading}
                 className="w-full py-3 rounded-xl bg-slate-900 text-white font-semibold text-sm hover:bg-slate-800 disabled:opacity-60 transition-colors">
                 {loading ? 'Sparar…' : 'Spara nytt lösenord'}

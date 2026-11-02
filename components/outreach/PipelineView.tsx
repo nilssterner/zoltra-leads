@@ -63,12 +63,12 @@ export default function PipelineView() {
     if (res?.ok) setLeads(prev => prev.filter(l => l.id !== id))
   }
 
-  if (loading) return <p className="text-sm text-slate-400 py-4">Laddar pipeline…</p>
+  if (loading) return <p className="text-sm text-slate-500 py-4">Laddar pipeline…</p>
   if (error) return <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>
 
   if (!leads.length) {
     return (
-      <div className="bg-white border border-slate-200 rounded-xl p-12 text-center text-slate-400">
+      <div className="bg-white border border-slate-200 rounded-xl p-12 text-center text-slate-500">
         <p className="text-sm">Inga sparade leads ännu. Spara leads från sökresultaten med knappen Spara lead.</p>
       </div>
     )
@@ -98,7 +98,7 @@ export default function PipelineView() {
             <tr key={lead.id} className="hover:bg-slate-50">
               <td className="px-4 py-3">
                 <p className="font-medium text-slate-900">{lead.name}</p>
-                <p className="text-xs text-slate-400">{lead.email || 'Ingen e-post hittad'}</p>
+                <p className="text-xs text-slate-500">{lead.email || 'Ingen e-post hittad'}</p>
               </td>
               <td className="px-4 py-3 text-xs text-slate-500">
                 {[lead.address, lead.phone].filter(Boolean).join(' · ') || lead.company || '—'}
@@ -117,7 +117,7 @@ export default function PipelineView() {
                     <option key={s.value} value={s.value}>{s.label}</option>
                   ))}
                 </select>
-                {saveState[lead.id] === 'saving' && <span className="text-xs text-slate-400 whitespace-nowrap">Sparar…</span>}
+                {saveState[lead.id] === 'saving' && <span className="text-xs text-slate-500 whitespace-nowrap">Sparar…</span>}
                 {saveState[lead.id] === 'saved' && (
                   <span role="status" className="inline-flex items-center gap-1 text-xs font-medium text-green-600 whitespace-nowrap">
                     <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3} aria-hidden="true">
@@ -129,9 +129,9 @@ export default function PipelineView() {
                 {saveState[lead.id] === 'error' && <span role="alert" className="text-xs text-red-600 whitespace-nowrap">Kunde inte spara ändringen</span>}
                 </div>
               </td>
-              <td className="px-4 py-3 text-xs text-slate-400">
+              <td className="px-4 py-3 text-xs text-slate-500">
                 {new Date(lead.updated_at).toLocaleDateString('sv-SE')}
-                <button type="button" onClick={() => remove(lead.id)} className="block mt-1 text-slate-400 hover:text-red-600 transition-colors">
+                <button type="button" onClick={() => remove(lead.id)} className="block mt-1 text-slate-500 hover:text-red-600 transition-colors">
                   Ta bort
                 </button>
               </td>

@@ -1,5 +1,6 @@
 'use client'
-import { useEffect, useState } from 'react'
+import { useRef, useState } from 'react'
+import { useDialogFocus } from '@/components/useDialogFocus'
 import { PLANS } from '@/lib/plans'
 import { priceExclVat, vatIncluded, formatSek } from '@/lib/pricing'
 
@@ -18,11 +19,8 @@ export default function CheckoutPanel({ planId, onClose }: CheckoutPanelProps) {
   const [immediateStart, setImmediateStart] = useState(false)
   const [state, setState] = useState<{ loading: boolean; redirecting?: boolean; error: string }>({ loading: false, error: '' })
 
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
-    document.addEventListener('keydown', handleKey)
-    return () => document.removeEventListener('keydown', handleKey)
-  }, [onClose])
+  const dialogRef = useRef<HTMLFormElement>(null)
+  useDialogFocus(dialogRef, onClose)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -47,7 +45,7 @@ export default function CheckoutPanel({ planId, onClose }: CheckoutPanelProps) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40" onClick={e => { if (e.target === e.currentTarget) onClose() }}>
-      <form role="dialog" aria-modal="true" aria-labelledby="checkout-title" onSubmit={handleSubmit} className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white rounded-2xl shadow-lg px-6 py-6 space-y-4">
+      <form ref={dialogRef} role="dialog" aria-modal="true" tabIndex={-1} aria-labelledby="checkout-title" onSubmit={handleSubmit} className="focus:outline-none w-full max-w-md max-h-[90vh] overflow-y-auto bg-white rounded-2xl shadow-lg px-6 py-6 space-y-4">
         <div>
           <h2 id="checkout-title" className="text-lg font-bold text-slate-900">Teckna {plan.name}</h2>
           <dl className="mt-3 text-sm text-slate-700 space-y-1">
@@ -74,14 +72,14 @@ export default function CheckoutPanel({ planId, onClose }: CheckoutPanelProps) {
           <span>Jag vill att abonnemanget och krediterna börjar gälla direkt när betalningen är genomförd.</span>
         </label>
 
-        {state.error && <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{state.error}</p>}
+        {state.error && <p role="alert" className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{state.error}</p>}
         <div className="flex gap-2">
           <button type="button" onClick={onClose} className="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-semibold text-sm hover:bg-slate-50 transition-colors">Avbryt</button>
           <button type="submit" disabled={state.loading || state.redirecting} className="flex-1 py-2.5 rounded-xl bg-slate-900 text-white font-semibold text-sm hover:bg-slate-800 disabled:opacity-60 transition-colors">
             {state.loading || state.redirecting ? 'Öppnar betalning…' : `Gå till betalning – ${total}/mån`}
           </button>
         </div>
-        <p className="text-xs text-slate-400">Betalningen sker hos Stripe. Planen aktiveras när betalningen är bekräftad.</p>
+        <p className="text-xs text-slate-500">Betalningen sker hos Stripe. Planen aktiveras när betalningen är bekräftad.</p>
       </form>
     </div>
   )

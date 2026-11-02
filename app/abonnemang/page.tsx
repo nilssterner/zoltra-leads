@@ -204,7 +204,7 @@ export default function AbonnemangPage() {
           </section>
         )}
 
-        <p className="text-xs text-slate-400">
+        <p className="text-xs text-slate-500">
           Betalningar och ändringar hanteras säkert av Stripe. Läs mer i <a href="/abonnemangsvillkor" className="underline hover:text-slate-600">abonnemangsvillkoren</a>.
         </p>
       </main>

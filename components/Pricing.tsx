@@ -45,7 +45,7 @@ export default function Pricing({ available, onChoose }: PricingProps = {}) {
 
                 {/* Header */}
                 <div className={`px-5 pt-5 pb-4 ${isHighlighted ? 'bg-slate-900' : 'bg-slate-50'}`}>
-                  <p className={`text-xs font-semibold uppercase tracking-wider mb-1 ${isHighlighted ? 'text-slate-300' : 'text-slate-400'}`}>
+                  <p className={`text-xs font-semibold uppercase tracking-wider mb-1 ${isHighlighted ? 'text-slate-300' : 'text-slate-500'}`}>
                     {plan.name}
                   </p>
                   {plan.price === 0 ? (
@@ -65,7 +65,7 @@ export default function Pricing({ available, onChoose }: PricingProps = {}) {
                       </p>
                     </>
                   )}
-                  <p className={`text-xs mt-1 ${isHighlighted ? 'text-slate-300' : 'text-slate-400'}`}>
+                  <p className={`text-xs mt-1 ${isHighlighted ? 'text-slate-300' : 'text-slate-500'}`}>
                     {plan.isOneTime ? 'Engångskrediter som inte fylls på' : 'Nya krediter varje betald period'}
                   </p>
                 </div>
@@ -122,7 +122,7 @@ export default function Pricing({ available, onChoose }: PricingProps = {}) {
           })}
         </div>
 
-        <p className="text-center text-xs text-slate-400 mt-6">
+        <p className="text-center text-xs text-slate-500 mt-6">
           Priserna är inklusive 25 % moms. Priset exklusive moms visas under. Läs mer i <a href="/abonnemangsvillkor" className="underline hover:text-slate-700">abonnemangsvillkoren</a>.
         </p>
       </div>

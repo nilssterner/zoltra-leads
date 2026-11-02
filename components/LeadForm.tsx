@@ -14,17 +14,27 @@ interface LeadFormProps {
 
 const CTAS: CTA[] = ['Boka möte', 'Svara på mejlet', 'Besöka hemsida', 'Telefonsamtal']
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+// Etiketten kopplas till fältet med id (tipset via aria-describedby). En knappgrupp (group) namnges av etiketten.
+function Field({ id, label, hint, group, children }: { id: string; label: string; hint?: string; group?: boolean; children: React.ReactNode }) {
   return (
     <div>
-      <label className="block text-xs font-medium text-slate-700 mb-1">{label}</label>
-      {children}
-      {hint && <p className="mt-1 text-xs text-slate-400">{hint}</p>}
+      {group ? (
+        <div role="group" aria-labelledby={`${id}-label`}>
+          <p id={`${id}-label`} className="block text-xs font-medium text-slate-700 mb-1">{label}</p>
+          {children}
+        </div>
+      ) : (
+        <>
+          <label htmlFor={id} className="block text-xs font-medium text-slate-700 mb-1">{label}</label>
+          {children}
+        </>
+      )}
+      {hint && <p id={`${id}-hint`} className="mt-1 text-xs text-slate-500">{hint}</p>}
     </div>
   )
 }
 
-const inputClass = "w-full px-3 py-2.5 text-sm rounded-lg border border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition"
+const inputClass = "w-full px-3 py-2.5 text-sm rounded-lg border border-slate-200 bg-white text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition"
 const textareaClass = inputClass + " resize-none"
 
 export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoadExample, loading, error, submitLabel = 'Generera mejlförslag' }: LeadFormProps) {
@@ -50,25 +60,29 @@ export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoad
       <section>
         <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-3">Mottagare</h3>
         <div className="space-y-3">
-          <Field label="Företagets namn *" hint="Fylls i automatiskt när du väljer ett lead">
+          <Field id="lead-prospect-name" label="Företagets namn *" hint="Fylls i automatiskt när du väljer ett lead">
             <input
+              id="lead-prospect-name"
+              aria-describedby="lead-prospect-name-hint"
               className={inputClass}
               value={formData.prospectName}
               onChange={set('prospectName')}
               placeholder="t.ex. Johanssons Bygg AB"
             />
           </Field>
-          <Field label="E-postadress" hint="Valfritt. Zoltra skickar inget automatiskt.">
-            <input className={inputClass} type="email" value={formData.prospectEmail} onChange={set('prospectEmail')} placeholder="kontakt@foretag.se" />
+          <Field id="lead-prospect-email" label="E-postadress" hint="Valfritt. Zoltra skickar inget automatiskt.">
+            <input id="lead-prospect-email" aria-describedby="lead-prospect-email-hint" className={inputClass} type="email" value={formData.prospectEmail} onChange={set('prospectEmail')} placeholder="kontakt@foretag.se" />
           </Field>
-          <Field label="Hemsida">
-            <input className={inputClass} value={formData.prospectWebsite} onChange={set('prospectWebsite')} placeholder="https://..." />
+          <Field id="lead-prospect-website" label="Hemsida">
+            <input id="lead-prospect-website" className={inputClass} value={formData.prospectWebsite} onChange={set('prospectWebsite')} placeholder="https://..." />
           </Field>
-          <Field label="Bransch eller typ av verksamhet">
-            <input className={inputClass} value={formData.prospectIndustry} onChange={set('prospectIndustry')} placeholder="t.ex. byggföretag, webbyrå, restaurang…" />
+          <Field id="lead-prospect-industry" label="Bransch eller typ av verksamhet">
+            <input id="lead-prospect-industry" className={inputClass} value={formData.prospectIndustry} onChange={set('prospectIndustry')} placeholder="t.ex. byggföretag, webbyrå, restaurang…" />
           </Field>
-          <Field label="Varför kontaktar du dem? (valfritt)" hint="Ju mer specifikt, desto mer relevant mejl">
+          <Field id="lead-prospect-problem" label="Varför kontaktar du dem? (valfritt)" hint="Ju mer specifikt, desto mer relevant mejl">
             <textarea
+              id="lead-prospect-problem"
+              aria-describedby="lead-prospect-problem-hint"
               className={textareaClass}
               rows={3}
               value={formData.prospectProblem}
@@ -82,10 +96,10 @@ export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoad
       <section>
         <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-3">Mejlinställningar</h3>
         <div className="space-y-3">
-          <Field label="Ton">
+          <Field id="lead-tone" label="Ton" group>
             <div className="flex flex-wrap gap-2">
               {TONES.map(t => (
-                <button key={t} type="button" onClick={() => onChange({ ...formData, tone: t })}
+                <button key={t} type="button" aria-pressed={formData.tone === t} onClick={() => onChange({ ...formData, tone: t })}
                   className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${formData.tone === t ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}>
                   {t}
                 </button>
@@ -93,20 +107,20 @@ export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoad
             </div>
           </Field>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label="Längd">
+            <Field id="lead-length" label="Längd" group>
               <div className="flex gap-2">
                 {LENGTHS.map(l => (
-                  <button key={l} type="button" onClick={() => onChange({ ...formData, length: l })}
+                  <button key={l} type="button" aria-pressed={formData.length === l} onClick={() => onChange({ ...formData, length: l })}
                     className={`flex-1 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${formData.length === l ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}>
                     {l}
                   </button>
                 ))}
               </div>
             </Field>
-            <Field label="Språk">
+            <Field id="lead-language" label="Språk" group>
               <div className="flex gap-2">
                 {LANGUAGES.map(l => (
-                  <button key={l} type="button" onClick={() => onChange({ ...formData, language: l })}
+                  <button key={l} type="button" aria-pressed={formData.language === l} onClick={() => onChange({ ...formData, language: l })}
                     className={`flex-1 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${formData.language === l ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}>
                     {l}
                   </button>
@@ -114,8 +128,8 @@ export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoad
               </div>
             </Field>
           </div>
-          <Field label="Vad vill du att de ska göra?">
-            <select className={inputClass} value={formData.cta} onChange={set('cta')}>
+          <Field id="lead-cta" label="Vad vill du att de ska göra?">
+            <select id="lead-cta" className={inputClass} value={formData.cta} onChange={set('cta')}>
               {CTAS.map(c => <option key={c} value={c}>{c}</option>)}
             </select>
           </Field>
@@ -123,7 +137,7 @@ export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoad
       </section>
 
       {error && (
-        <div className="rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
+        <div role="alert" className="rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
           {error}
         </div>
       )}
@@ -136,7 +150,7 @@ export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoad
       >
         {loading ? (
           <>
-            <svg className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
+            <svg aria-hidden="true" className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
               <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
               <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
             </svg>
@@ -145,7 +159,7 @@ export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoad
         ) : submitLabel}
       </button>
 
-      <p className="text-center text-xs text-slate-400">
+      <p className="text-center text-xs text-slate-500">
         Läs alltid igenom och anpassa mejlet innan du skickar det.
       </p>
     </div>

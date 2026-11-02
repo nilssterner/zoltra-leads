@@ -14,7 +14,7 @@ export default function HistoryPanel({ history, onLoad, onClear }: HistoryPanelP
     <div className="bg-white rounded-xl border border-slate-200 p-4">
       <div className="flex items-center justify-between mb-3">
         <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Senaste genereringar</h3>
-        <button onClick={onClear} className="text-xs text-slate-400 hover:text-slate-600 transition-colors">Rensa</button>
+        <button onClick={onClear} className="text-xs text-slate-500 hover:text-slate-600 transition-colors">Rensa</button>
       </div>
       <ul className="space-y-2">
         {history.map(entry => (
@@ -24,7 +24,7 @@ export default function HistoryPanel({ history, onLoad, onClear }: HistoryPanelP
               className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-50 transition-colors"
             >
               <p className="text-sm font-medium text-slate-700 truncate">{entry.formData.prospectName}</p>
-              <p className="text-xs text-slate-400">{new Date(entry.timestamp).toLocaleString('sv-SE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</p>
+              <p className="text-xs text-slate-500">{new Date(entry.timestamp).toLocaleString('sv-SE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</p>
             </button>
           </li>
         ))}

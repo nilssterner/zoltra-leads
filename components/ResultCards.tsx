@@ -134,17 +134,17 @@ export default function ResultCards({ result, onExport, onRegenerate, regenerate
                 <>
                   <div>
                     <div className="flex items-center justify-between mb-1">
-                      <label className="text-xs font-medium text-slate-700">Ämnesrad</label>
+                      <label htmlFor={`draft-${i}-subject`} className="text-xs font-medium text-slate-700">Ämnesrad</label>
                       <CopyButton text={draft.subject} />
                     </div>
-                    <input className={inputClass} value={draft.subject} onChange={e => edit(i, 'subject', e.target.value)} />
+                    <input id={`draft-${i}-subject`} className={inputClass} value={draft.subject} onChange={e => edit(i, 'subject', e.target.value)} />
                   </div>
                   <div>
                     <div className="flex items-center justify-between mb-1">
-                      <label className="text-xs font-medium text-slate-700">Mejltext</label>
+                      <label htmlFor={`draft-${i}-body`} className="text-xs font-medium text-slate-700">Mejltext</label>
                       <CopyButton text={draft.body} />
                     </div>
-                    <textarea className={inputClass + ' resize-y'} rows={10} value={draft.body} onChange={e => edit(i, 'body', e.target.value)} />
+                    <textarea id={`draft-${i}-body`} className={inputClass + ' resize-y'} rows={10} value={draft.body} onChange={e => edit(i, 'body', e.target.value)} />
                   </div>
                   {onSave && (
                     <div className="flex items-center gap-3">
@@ -163,7 +163,7 @@ export default function ResultCards({ result, onExport, onRegenerate, regenerate
                 </>
               ) : (
                 <>
-                  <p className="text-sm text-slate-700"><span className="text-slate-400">Ämne:</span> <span className="font-medium">{draft.subject}</span></p>
+                  <p className="text-sm text-slate-700"><span className="text-slate-500">Ämne:</span> <span className="font-medium">{draft.subject}</span></p>
                   <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">{draft.body}</p>
                 </>
               )}

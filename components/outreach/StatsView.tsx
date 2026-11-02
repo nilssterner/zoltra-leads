@@ -14,9 +14,9 @@ interface Stats {
 function StatCard({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
     <div className="bg-white border border-slate-200 rounded-xl p-5">
-      <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">{label}</p>
+      <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">{label}</p>
       <p className="text-3xl font-bold text-slate-900">{value}</p>
-      {sub && <p className="text-xs text-slate-400 mt-1">{sub}</p>}
+      {sub && <p className="text-xs text-slate-500 mt-1">{sub}</p>}
     </div>
   )
 }
@@ -33,7 +33,7 @@ export default function StatsView() {
   }, [])
 
   if (error) return <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>
-  if (!stats) return <p className="text-sm text-slate-400 py-4">Laddar statistik…</p>
+  if (!stats) return <p className="text-sm text-slate-500 py-4">Laddar statistik…</p>
 
   return (
     <div className="space-y-3">
@@ -45,7 +45,7 @@ export default function StatsView() {
         <StatCard label="Leadsökningar" value={String(stats.leadSearches)} />
         <StatCard label="Mejlgenereringar" value={String(stats.generations)} />
       </div>
-      <p className="text-xs text-slate-400">
+      <p className="text-xs text-slate-500">
         Kontakter, svar och möten bygger på de statusar du själv sätter på dina sparade leads.
       </p>
     </div>

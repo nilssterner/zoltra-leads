@@ -1,6 +1,7 @@
 'use client'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { authClient } from '@/lib/authClient'
+import { useDialogFocus } from '@/components/useDialogFocus'
 
 function authErrorMessage(code: string | undefined, status: number): string {
   if (status === 429) return 'För många försök. Vänta en stund och försök igen.'
@@ -37,16 +38,18 @@ export default function AuthModal({ mode, onClose, onSwitchMode }: AuthModalProp
   const [loading, setLoading] = useState(false)
   const [done, setDone] = useState(false)
   const [error, setError] = useState('')
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const doneButtonRef = useRef<HTMLButtonElement>(null)
+
+  useDialogFocus(dialogRef, onClose)
+
+  // Formuläret ersätts av bekräftelsen: flytta fokus dit så att det inte hamnar utanför dialogen
+  useEffect(() => { if (done) doneButtonRef.current?.focus() }, [done])
 
   useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
-    document.addEventListener('keydown', handleKey)
     document.body.style.overflow = 'hidden'
-    return () => {
-      document.removeEventListener('keydown', handleKey)
-      document.body.style.overflow = ''
-    }
-  }, [onClose])
+    return () => { document.body.style.overflow = '' }
+  }, [])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -78,21 +81,21 @@ export default function AuthModal({ mode, onClose, onSwitchMode }: AuthModalProp
     setDone(true)
   }
 
-  const inputClass = "w-full px-4 py-3 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition"
+  const inputClass = "w-full px-4 py-3 text-sm rounded-xl border border-slate-200 bg-white text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition"
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40"
       onClick={e => { if (e.target === e.currentTarget) onClose() }}
     >
-      <div className="w-full max-w-sm bg-white rounded-2xl shadow-lg overflow-hidden">
+      <div ref={dialogRef} role="dialog" aria-modal="true" tabIndex={-1} aria-labelledby="auth-title" aria-describedby="auth-description" className="focus:outline-none w-full max-w-sm bg-white rounded-2xl shadow-lg overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between px-6 pt-6 pb-4 border-b border-slate-100">
           <div>
-            <h2 className="text-lg font-bold text-slate-900">
+            <h2 id="auth-title" className="text-lg font-bold text-slate-900">
               {mode === 'login' ? 'Logga in' : mode === 'forgot' ? 'Glömt lösenord' : 'Skapa konto'}
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p id="auth-description" className="text-xs text-slate-500 mt-0.5">
               {mode === 'login'
                 ? 'Välkommen tillbaka till Zoltra'
                 : mode === 'forgot'
@@ -101,10 +104,12 @@ export default function AuthModal({ mode, onClose, onSwitchMode }: AuthModalProp
             </p>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+            aria-label="Stäng"
+            className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-700 hover:bg-slate-100 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
           >
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <svg aria-hidden="true" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
@@ -114,7 +119,7 @@ export default function AuthModal({ mode, onClose, onSwitchMode }: AuthModalProp
           {done ? (
             <div className="text-center py-6">
               <div className="w-12 h-12 rounded-full bg-green-100 flex items-center justify-center mx-auto mb-4">
-                <svg className="w-6 h-6 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <svg aria-hidden="true" className="w-6 h-6 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                 </svg>
               </div>
@@ -134,6 +139,8 @@ export default function AuthModal({ mode, onClose, onSwitchMode }: AuthModalProp
                 </>
               )}
               <button
+                ref={doneButtonRef}
+                type="button"
                 onClick={onClose}
                 className="mt-5 w-full py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition-colors"
               >
@@ -143,8 +150,9 @@ export default function AuthModal({ mode, onClose, onSwitchMode }: AuthModalProp
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">E-postadress</label>
+                <label htmlFor="auth-email" className="block text-xs font-medium text-slate-700 mb-1.5">E-postadress</label>
                 <input
+                  id="auth-email"
                   type="email"
                   className={inputClass}
                   placeholder="din@gmail.com"
@@ -157,8 +165,9 @@ export default function AuthModal({ mode, onClose, onSwitchMode }: AuthModalProp
               </div>
               {mode !== 'forgot' && (
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">Lösenord</label>
+                <label htmlFor="auth-password" className="block text-xs font-medium text-slate-700 mb-1.5">Lösenord</label>
                 <input
+                  id="auth-password"
                   type="password"
                   className={inputClass}
                   placeholder={mode === 'register' ? 'Minst 8 tecken' : '••••••••'}
@@ -176,7 +185,7 @@ export default function AuthModal({ mode, onClose, onSwitchMode }: AuthModalProp
               )}
 
               {error && (
-                <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>
+                <p role="alert" className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>
               )}
 
               <button
@@ -186,7 +195,7 @@ export default function AuthModal({ mode, onClose, onSwitchMode }: AuthModalProp
               >
                 {loading ? (
                   <>
-                    <svg className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
+                    <svg aria-hidden="true" className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
                       <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                       <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
                     </svg>

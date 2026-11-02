@@ -28,7 +28,7 @@ export default function MailConnector() {
     setDisconnecting(false)
   }
 
-  if (loading) return <div className="text-sm text-slate-400 py-4">Kontrollerar mailkoppling…</div>
+  if (loading) return <div className="text-sm text-slate-500 py-4">Kontrollerar mailkoppling…</div>
 
   if (account) {
     return (
@@ -81,7 +81,7 @@ export default function MailConnector() {
           Koppla Outlook
         </a>
       </div>
-      <p className="text-xs text-slate-400 mt-3">
+      <p className="text-xs text-slate-500 mt-3">
         Vi läser enbart av svarstrådar för att detektera svar. Vi skickar aldrig mejl utan din godkänning.
       </p>
     </div>

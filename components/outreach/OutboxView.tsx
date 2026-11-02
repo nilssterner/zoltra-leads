@@ -20,11 +20,11 @@ export default function OutboxView() {
       .finally(() => setLoading(false))
   }, [])
 
-  if (loading) return <p className="text-sm text-slate-400 py-4">Laddar utskickslogg…</p>
+  if (loading) return <p className="text-sm text-slate-500 py-4">Laddar utskickslogg…</p>
 
   if (!entries.length) {
     return (
-      <div className="bg-white border border-slate-200 rounded-xl p-12 text-center text-slate-400">
+      <div className="bg-white border border-slate-200 rounded-xl p-12 text-center text-slate-500">
         <p className="text-sm">Inga utskick ännu. Skicka ditt första mejl under "Skicka".</p>
       </div>
     )
@@ -48,10 +48,10 @@ export default function OutboxView() {
               <tr key={e.id} className="hover:bg-slate-50">
                 <td className="px-4 py-3">
                   <p className="font-medium text-slate-900 truncate max-w-[160px]">{e.lead_name || e.lead_email}</p>
-                  <p className="text-xs text-slate-400 truncate max-w-[160px]">{e.lead_email}</p>
+                  <p className="text-xs text-slate-500 truncate max-w-[160px]">{e.lead_email}</p>
                 </td>
                 <td className="px-4 py-3 text-slate-700 truncate max-w-[200px]">{e.subject}</td>
-                <td className="px-4 py-3 text-slate-400 whitespace-nowrap text-xs">
+                <td className="px-4 py-3 text-slate-500 whitespace-nowrap text-xs">
                   {e.sent_at ? new Date(e.sent_at).toLocaleString('sv-SE', { dateStyle: 'short', timeStyle: 'short' }) : '—'}
                 </td>
                 <td className="px-4 py-3">

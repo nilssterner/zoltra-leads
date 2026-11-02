@@ -46,14 +46,15 @@ const EMPTY_FORM: FormData = {
   tone: 'Professionell', length: 'Kort', language: 'Svenska', cta: 'Boka möte',
 }
 
-const inputClass = "w-full px-3 py-2.5 text-sm rounded-lg border border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition"
+const inputClass = "w-full px-3 py-2.5 text-sm rounded-lg border border-slate-200 bg-white text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition"
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+// Etiketten kopplas till fältet med samma id; tipset kopplas via aria-describedby="<id>-hint"
+function Field({ id, label, hint, children }: { id: string; label: string; hint?: string; children: React.ReactNode }) {
   return (
     <div>
-      <label className="block text-xs font-medium text-slate-700 mb-1">{label}</label>
+      <label htmlFor={id} className="block text-xs font-medium text-slate-700 mb-1">{label}</label>
       {children}
-      {hint && <p className="mt-1 text-xs text-slate-400">{hint}</p>}
+      {hint && <p id={`${id}-hint`} className="mt-1 text-xs text-slate-500">{hint}</p>}
     </div>
   )
 }
@@ -620,11 +621,13 @@ export default function Home() {
                 <h3 className="text-base font-semibold text-slate-900 mb-1">Om ditt företag</h3>
                 <p className="text-sm text-slate-500 mb-5">Uppgifterna används för att hitta potentiella kunder och skriva personliga mejl.</p>
                 <div className="space-y-4">
-                  <Field label="Ditt företagsnamn">
-                    <input className={inputClass} value={formData.companyName} onChange={e => setFormData({ ...formData, companyName: e.target.value })} placeholder="t.ex. Johanssons Redovisning AB" />
+                  <Field id="company-name" label="Ditt företagsnamn">
+                    <input id="company-name" className={inputClass} value={formData.companyName} onChange={e => setFormData({ ...formData, companyName: e.target.value })} placeholder="t.ex. Johanssons Redovisning AB" />
                   </Field>
-                  <Field label="Vad säljer du?" hint="Beskriv kort vad ni gör och vilka ni hjälper">
+                  <Field id="company-description" label="Vad säljer du?" hint="Beskriv kort vad ni gör och vilka ni hjälper">
                     <textarea
+                      id="company-description"
+                      aria-describedby="company-description-hint"
                       className={inputClass + ' resize-none'}
                       rows={3}
                       value={formData.companyDescription}
@@ -632,11 +635,11 @@ export default function Home() {
                       placeholder="t.ex. Vi är en redovisningsbyrå som hjälper mindre företag med bokföring, löner och bokslut."
                     />
                   </Field>
-                  <Field label="Vilka kunder vill du nå?" hint="Separera med kommatecken. Vi föreslår sökbranscher utifrån svaret.">
-                    <input className={inputClass} value={formData.targetAudience} onChange={e => setFormData({ ...formData, targetAudience: e.target.value })} placeholder="t.ex. restauranger, fastighetsbolag, kontor…" />
+                  <Field id="company-target" label="Vilka kunder vill du nå?" hint="Separera med kommatecken. Vi föreslår sökbranscher utifrån svaret.">
+                    <input id="company-target" aria-describedby="company-target-hint" className={inputClass} value={formData.targetAudience} onChange={e => setFormData({ ...formData, targetAudience: e.target.value })} placeholder="t.ex. restauranger, fastighetsbolag, kontor…" />
                   </Field>
-                  <Field label="Var finns ditt företag? (valfritt)" hint="Föreslås som sökort i nästa steg">
-                    <input className={inputClass} value={formData.companyCity} onChange={e => setFormData({ ...formData, companyCity: e.target.value })} placeholder="t.ex. Göteborg" />
+                  <Field id="company-city" label="Var finns ditt företag? (valfritt)" hint="Föreslås som sökort i nästa steg">
+                    <input id="company-city" aria-describedby="company-city-hint" className={inputClass} value={formData.companyCity} onChange={e => setFormData({ ...formData, companyCity: e.target.value })} placeholder="t.ex. Göteborg" />
                   </Field>
                 </div>
                 <div className="mt-6 flex flex-wrap items-center gap-3">
@@ -657,7 +660,7 @@ export default function Home() {
                   </button>
                 </div>
                 {!isCompanyComplete && (
-                  <p className="mt-3 text-xs text-slate-400">Fyll i företagsnamn, vad du säljer och vilka kunder du vill nå för att gå vidare.</p>
+                  <p className="mt-3 text-xs text-slate-500">Fyll i företagsnamn, vad du säljer och vilka kunder du vill nå för att gå vidare.</p>
                 )}
               </div>
               <HistoryPanel
@@ -674,18 +677,21 @@ export default function Home() {
               <div className="space-y-4">
                 <div className="bg-white rounded-xl border border-slate-200 p-6">
                   <h3 className="text-base font-semibold text-slate-900 mb-1">Hitta potentiella kunder</h3>
-                  <p className="text-sm text-slate-500 mb-5">Ort och branscher föreslås utifrån din företagsprofil och kan ändras. Varje träff får en relevansbedömning utifrån din målgrupp.</p>
+                  <p className="text-sm text-slate-500 mb-5">Ort och branscher föreslås utifrån din företagsprofil och kan ändras. Sökningen hämtar företag ur SCB:s företagsregister.</p>
                   <div className="space-y-4">
                     <Field
+                      id="search-city"
                       label="I vilken stad vill du hitta kunder?"
                       hint={formData.companyCity.trim() && formData.searchCity.trim() === formData.companyCity.trim()
                         ? 'Förslaget är ditt företags ort. Du kan välja vilken ort som helst.'
                         : 'Du kan välja vilken ort som helst'}
                     >
-                      <input className={inputClass} value={formData.searchCity} onChange={e => setFormData({ ...formData, searchCity: e.target.value })} placeholder={formData.companyCity || 't.ex. Göteborg'} />
+                      <input id="search-city" aria-describedby="search-city-hint" className={inputClass} value={formData.searchCity} onChange={e => setFormData({ ...formData, searchCity: e.target.value })} placeholder={formData.companyCity || 't.ex. Göteborg'} />
                     </Field>
-                    <Field label="Branscher att söka efter" hint="Föreslås utifrån vilka kunder du vill nå. Separera med kommatecken, högst 5.">
+                    <Field id="search-industry" label="Branscher att söka efter" hint="Föreslås utifrån vilka kunder du vill nå. Separera med kommatecken, högst 5.">
                       <input
+                        id="search-industry"
+                        aria-describedby="search-industry-hint"
                         className={inputClass}
                         value={formData.leadIndustry}
                         onChange={e => { setIndustryEdited(true); setFormData({ ...formData, leadIndustry: e.target.value }) }}
@@ -705,7 +711,7 @@ export default function Home() {
                                         checked={!excludedSni.has(b.kod)}
                                         onChange={e => setExcludedSni(prev => { const next = new Set(prev); if (e.target.checked) next.delete(b.kod); else next.add(b.kod); return next })}
                                       />
-                                      <span>{b.namn} <span className="text-slate-400">(SNI {b.kod})</span></span>
+                                      <span>{b.namn} <span className="text-slate-500">(SNI {b.kod})</span></span>
                                     </label>
                                   </li>
                                 ))}
@@ -717,8 +723,10 @@ export default function Home() {
                         </div>
                       )}
                     </Field>
-                    <Field label="Vill du precisera sökningen? (valfritt)" hint="Till exempel storlek eller inriktning. Du behöver inte upprepa din målgrupp.">
+                    <Field id="search-criteria" label="Vill du precisera sökningen? (valfritt)" hint="Till exempel storlek eller inriktning. Du behöver inte upprepa din målgrupp.">
                       <textarea
+                        id="search-criteria"
+                        aria-describedby="search-criteria-hint"
                         className={inputClass + ' resize-none'}
                         rows={4}
                         value={formData.leadCriteria}
@@ -726,13 +734,14 @@ export default function Home() {
                         placeholder="t.ex. med take away, nyöppnade eller minst 10 anställda…"
                       />
                     </Field>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1.5">Avstånd från staden</label>
+                    <div role="group" aria-labelledby="search-radius-label">
+                      <p id="search-radius-label" className="block text-xs font-medium text-slate-700 mb-1.5">Avstånd från staden</p>
                       <div className="flex flex-wrap gap-1.5">
                         {RADIUS_OPTIONS.map(({ km, label }) => (
                           <button
                             key={km}
                             type="button"
+                            aria-pressed={formData.searchRadiusKm === km}
                             onClick={() => setFormData({ ...formData, searchRadiusKm: km })}
                             className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${formData.searchRadiusKm === km ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}
                           >
@@ -772,14 +781,14 @@ export default function Home() {
                 {loading && (
                   <div className="bg-white rounded-xl border border-slate-200 p-12 flex flex-col items-center gap-4 text-slate-500">
                     <Spinner />
-                    <p className="text-sm text-center">Söker företag och gör en relevansbedömning…</p>
+                    <p className="text-sm text-center">Söker företag i SCB:s företagsregister…</p>
                   </div>
                 )}
                 {!loading && leadResults.length > 0 && (
                   <>
                     <div className="flex items-center justify-between mb-1">
                       <h3 className="text-sm font-semibold text-slate-900">Hittade leads</h3>
-                      <p className="text-xs text-slate-400">{leadResults[0].sourceId === 'scb' ? 'Störst först (storleksklass)' : 'Sorterade efter relevans'}</p>
+                      <p className="text-xs text-slate-500">{leadResults[0].sourceId === 'scb' ? 'Störst först (storleksklass)' : 'Sorterade efter relevans'}</p>
                     </div>
                     {leadResults.map((lead, i) => (
                       <LeadCard key={lead.id || i} lead={lead} onSelect={handleSelectLead} onSave={handleSaveLead} saved={savedLeadIds.has(lead.id)} />
@@ -795,7 +804,7 @@ export default function Home() {
                   <p className="text-xs text-slate-500 text-center py-2">{leadSummary}</p>
                 )}
                 {!loading && !leadResults.length && !error && !leadSummary && (
-                  <div className="bg-white rounded-xl border border-slate-200 p-12 flex flex-col items-center gap-3 text-slate-400">
+                  <div className="bg-white rounded-xl border border-slate-200 p-12 flex flex-col items-center gap-3 text-slate-500">
                     <svg className="w-10 h-10" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35m0 0A7.5 7.5 0 103 10.5a7.5 7.5 0 0013.15 6.15z" />
                     </svg>
@@ -849,7 +858,7 @@ export default function Home() {
                   />
                 )}
                 {!loading && !result && !error && (
-                  <div className="bg-white rounded-xl border border-slate-200 p-12 flex flex-col items-center gap-3 text-slate-400">
+                  <div className="bg-white rounded-xl border border-slate-200 p-12 flex flex-col items-center gap-3 text-slate-500">
                     <svg className="w-10 h-10" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 01-2.25 2.25h-15a2.25 2.25 0 01-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25m19.5 0v.243a2.25 2.25 0 01-1.07 1.916l-7.5 4.615a2.25 2.25 0 01-2.36 0L3.32 8.91a2.25 2.25 0 01-1.07-1.916V6.75" />
                     </svg>
