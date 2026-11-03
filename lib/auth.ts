@@ -1,9 +1,9 @@
 import { betterAuth } from 'better-auth'
-import { APIError } from 'better-auth/api'
+import { APIError, createAuthMiddleware, isAPIError } from 'better-auth/api'
 import { isDisposableEmail } from '@/lib/disposableEmail'
 import { Pool } from 'pg'
 import { pool, query } from '@/lib/db'
-import { sendAuthEmail, verificationEmail, resetPasswordEmail } from '@/lib/mail/authEmail'
+import { sendAuthEmail, verificationEmail, resetPasswordEmail, authEmailAvailable } from '@/lib/mail/authEmail'
 import { LEGAL_VERSIONS } from '@/lib/legal'
 
 /** Personlig licens: högst så här många samtidiga inloggningar per konto. Den äldsta loggas ut. */
@@ -12,6 +12,16 @@ export const MAX_SESSIONS_PER_USER = 2
 // Kontohantering med Better Auth: e-post + lösenord, verifierad e-post krävs för inloggning.
 // Kräver BETTER_AUTH_SECRET (minst 32 tecken) och BETTER_AUTH_URL (appens publika adress).
 // Tabeller: lib/db/auth-schema.sql och lib/db/billing-schema.sql.
+
+// Better Auth fångar fel från mejlutskicket och svarar ändå att mejlet skickats. Saknas mejltjänsten stoppas därför
+// anropen innan något skapas eller utlovas: inga konton, abonnemang eller villkorsrader, och inga falska besked.
+const REGISTRATION_UNAVAILABLE = 'Registreringen är tillfälligt stängd eftersom vi inte kan skicka bekräftelsemejl just nu. Försök igen senare.'
+const EMAIL_UNAVAILABLE = 'Vi kan inte skicka mejl just nu. Försök igen senare eller kontakta kontakt@zoltra.se.'
+const EMAIL_PATHS: Record<string, { code: string; message: string }> = {
+  '/sign-up/email': { code: 'REGISTRATION_UNAVAILABLE', message: REGISTRATION_UNAVAILABLE },
+  '/request-password-reset': { code: 'EMAIL_UNAVAILABLE', message: EMAIL_UNAVAILABLE },
+  '/send-verification-email': { code: 'EMAIL_UNAVAILABLE', message: EMAIL_UNAVAILABLE },
+}
 
 export const auth = betterAuth({
   appName: 'Zoltra Leads',
@@ -68,6 +78,19 @@ export const auth = betterAuth({
     useSecureCookies: process.env.NODE_ENV === 'production',
   },
   telemetry: { enabled: false },
+  hooks: {
+    before: createAuthMiddleware(async (ctx) => {
+      const blocked = EMAIL_PATHS[ctx.path]
+      if (blocked && !authEmailAvailable()) throw new APIError('SERVICE_UNAVAILABLE', blocked)
+    }),
+    // Overifierad inloggning utlovar annars en ny verifieringslänk som aldrig skickas (nekas fortfarande med 403)
+    after: createAuthMiddleware(async (ctx) => {
+      const returned = ctx.context.returned
+      if (ctx.path === '/sign-in/email' && !authEmailAvailable() && isAPIError(returned) && returned.body?.code === 'EMAIL_NOT_VERIFIED') {
+        throw new APIError('FORBIDDEN', { code: 'EMAIL_UNAVAILABLE', message: 'Din e-postadress är inte bekräftad, och vi kan inte skicka en ny bekräftelselänk just nu. Försök igen senare.' })
+      }
+    }),
+  },
   databaseHooks: {
     session: {
       create: {

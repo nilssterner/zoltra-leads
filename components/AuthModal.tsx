@@ -3,9 +3,13 @@ import { useState, useEffect, useRef } from 'react'
 import { authClient } from '@/lib/authClient'
 import { useDialogFocus } from '@/components/useDialogFocus'
 
-function authErrorMessage(code: string | undefined, status: number): string {
+function authErrorMessage(code: string | undefined, status: number, message?: string): string {
   if (status === 429) return 'För många försök. Vänta en stund och försök igen.'
   switch (code) {
+    // Mejltjänsten saknas: serverns förklaring visas, och inget besked om skickat mejl ges
+    case 'REGISTRATION_UNAVAILABLE':
+    case 'EMAIL_UNAVAILABLE':
+      return message || 'Vi kan inte skicka mejl just nu. Försök igen senare.'
     case 'USER_ALREADY_EXISTS':
     case 'USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL':
       return 'Det finns redan ett konto med den här e-postadressen. Logga in i stället.'
@@ -62,7 +66,7 @@ export default function AuthModal({ mode, onClose, onSwitchMode }: AuthModalProp
       setLoading(true)
       const { error: resetError } = await authClient.requestPasswordReset({ email, redirectTo: '/aterstall-losenord' })
       setLoading(false)
-      if (resetError) { setError(authErrorMessage(resetError.code, resetError.status)); return }
+      if (resetError) { setError(authErrorMessage(resetError.code, resetError.status, resetError.message)); return }
       setDone(true)
       return
     }
@@ -76,7 +80,7 @@ export default function AuthModal({ mode, onClose, onSwitchMode }: AuthModalProp
       : await authClient.signIn.email({ email, password, callbackURL })
     setLoading(false)
 
-    if (authError) { setError(authErrorMessage(authError.code, authError.status)); return }
+    if (authError) { setError(authErrorMessage(authError.code, authError.status, authError.message)); return }
     if (mode === 'login') { onClose(); return }
     setDone(true)
   }

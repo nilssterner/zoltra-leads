@@ -1,6 +1,7 @@
 // Systemmejl för konton (t.ex. verifiering av e-postadress) via Resends HTTP-API.
 // Kräver RESEND_API_KEY och AUTH_EMAIL_FROM. Utan dem loggas mejlet i utvecklingsläge
-// i stället för att skickas; i produktion stoppas registreringen (fail closed).
+// i stället för att skickas; i produktion stoppas registrering och mejlutskick redan innan
+// något skapas (fail closed, se hooks i lib/auth.ts).
 
 import { isLocalDevelopment } from '@/lib/mockMode'
 
@@ -15,6 +16,14 @@ const devOutbox = ((globalThis as { __zoltraDevOutbox?: (AuthEmail & { sentAt: s
 
 export function getDevOutbox(): (AuthEmail & { sentAt: string })[] {
   return isLocalDevelopment() ? [...devOutbox].reverse() : []
+}
+
+/**
+ * Kan systemmejl skickas? I produktion (även förhandsversioner på Vercel) krävs RESEND_API_KEY och AUTH_EMAIL_FROM.
+ * Utanför produktion visas mejlen i terminalen och i den lokala testinkorgen.
+ */
+export function authEmailAvailable(): boolean {
+  return process.env.NODE_ENV !== 'production' || Boolean(process.env.RESEND_API_KEY && process.env.AUTH_EMAIL_FROM)
 }
 
 export async function sendAuthEmail({ to, subject, text }: AuthEmail): Promise<void> {
