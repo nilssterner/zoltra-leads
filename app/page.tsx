@@ -74,7 +74,7 @@ export default function Home() {
   const [leadResults, setLeadResults] = useState<LeadResult[]>([])
   const [leadSummary, setLeadSummary] = useState<string | null>(null)
   // SCB: branscher (SNI) som sökningen kommer att använda, och de användaren valt bort
-  const [branchPreview, setBranchPreview] = useState<{ kod: string; namn: string }[] | null>(null)
+  const [branchPreview, setBranchPreview] = useState<{ kod: string; namn: string; optional?: boolean }[] | null>(null)
   const [excludedSni, setExcludedSni] = useState<Set<string>>(new Set())
   const [sourceUpdatedAt, setSourceUpdatedAt] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
@@ -279,8 +279,10 @@ export default function Home() {
     const timer = setTimeout(async () => {
       const res = await fetch(`/api/find-leads/branches?q=${encodeURIComponent(q)}&audience=${encodeURIComponent(audience)}`).catch(() => null)
       const data = res?.ok ? await res.json().catch(() => null) : null
-      setBranchPreview(data?.source === 'scb' ? data.branches : null)
-      setExcludedSni(new Set())
+      const branches: { kod: string; namn: string; optional?: boolean }[] | null = data?.source === 'scb' ? data.branches : null
+      setBranchPreview(branches)
+      // Fritextförslag är inte förvalda när kända sökord gav kontrollerade branscher
+      setExcludedSni(new Set(branches?.filter(b => b.optional).map(b => b.kod)))
     }, 600)
     return () => clearTimeout(timer)
   }, [formData.leadIndustry, formData.targetAudience, user?.id])
@@ -711,7 +713,7 @@ export default function Home() {
                                         checked={!excludedSni.has(b.kod)}
                                         onChange={e => setExcludedSni(prev => { const next = new Set(prev); if (e.target.checked) next.delete(b.kod); else next.add(b.kod); return next })}
                                       />
-                                      <span>{b.namn} <span className="text-slate-500">(SNI {b.kod})</span></span>
+                                      <span>{b.namn} <span className="text-slate-500">(SNI {b.kod}{b.optional ? ', möjlig bransch' : ''})</span></span>
                                     </label>
                                   </li>
                                 ))}

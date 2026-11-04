@@ -73,7 +73,10 @@ async function search(userId: string, body: Body): Promise<NextResponse> {
     if (!kommun) return fail(`Kunde inte hitta kommunen "${city}". Kontrollera stavningen.`, 400)
     // Användarens valda branscher (kontrollerade mot SCB:s kodtabell) går före matchningen av sökorden
     const chosen = await resolveNaringsgrenar(body.sniCodes)
-    sni = Array.isArray(body.sniCodes) && body.sniCodes.length ? chosen : await findNaringsgrenar(terms)
+    // Utan eget val används bara de förvalda koderna, inte fritextförslagen
+    sni = Array.isArray(body.sniCodes) && body.sniCodes.length
+      ? chosen
+      : (await findNaringsgrenar(terms)).filter(b => !b.optional).map(({ kod, namn }) => ({ kod, namn }))
     if (!sni.length) return fail('Hittade ingen bransch i SCB:s register som matchar. Prova ett annat ord, t.ex. "restaurang".', 400)
   } catch (err) {
     return scbUnavailable(err)

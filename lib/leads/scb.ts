@@ -168,6 +168,12 @@ export async function findKommun(city: string): Promise<{ kod: string; namn: str
 const SNI_SYNONYMS: Record<string, string[]> = {
   restaurang: ['56110', '56120'],
   cafe: ['56110'], // kaféer ingår i restaurangverksamhet
+  cafes: ['56110'],
+  cafeteria: ['56110'],
+  cafeteri: ['56110'], // "kafeterior"
+  caffebar: ['56110'], // "kaffebar(er)"
+  fika: ['56110'],
+  fik: ['56110'], // "fik", "fikor"
   bar: ['56300'],
   bageri: ['10710', '47241'],
   konditori: ['10710', '47241'],
@@ -208,28 +214,42 @@ const SNI_SYNONYMS: Record<string, string[]> = {
   åkeri: ['49410'],
 }
 
-/** Näringsgrenskoder (SNI) för sökorden: kända synonymer samt koder vars klartext innehåller ordet. */
-export async function findNaringsgrenar(terms: string[]): Promise<{ kod: string; namn: string }[]> {
+// För allmänna ord som aldrig matchas fritt mot SCB:s klartexter ("service" gav t.ex. boenden med särskild service)
+const GENERIC_TERMS = new Set(['service', 'företag', 'handel', 'personal', 'mat', 'kök', 'butik', 'verksamhet', 'tjänst', 'firma', 'bolag'])
+const MIN_FREE_TEXT_LENGTH = 4
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * Näringsgrenskoder (SNI) för sökorden. Kontrollerade synonymer samlas först för alla sökord och har alltid
+ * företräde. Ord utan synonym matchas sedan mot klartexten, bara som hela ord eller ordbörjan. Finns det
+ * synonymträffar är fritextträffarna bara förslag (optional) som användaren själv får välja till.
+ */
+export async function findNaringsgrenar(terms: string[]): Promise<{ kod: string; namn: string; optional?: true }[]> {
   const rows = await codeTable('naringsgrenkoder')
   const byCode = new Map(rows.map(r => [String(r.kod), r.klartext]))
-  const found = new Map<string, string>()
-  for (const term of terms) {
-    const n = normalize(term)
-    const t = stem(n)
-    const synonyms = SNI_SYNONYMS[n] ?? SNI_SYNONYMS[t]
-    for (const kod of synonyms ?? []) {
-      if (byCode.has(kod) && found.size < MAX_SNI_CODES) found.set(kod, byCode.get(kod)!)
-    }
+  const words = terms.map(term => { const n = normalize(term); return { n, t: stem(n) } })
+  const controlled = new Map<string, string>()
+  const freeText = new Map<string, string>()
+  const unmatched: string[] = []
+  for (const { n, t } of words) {
+    const known = (SNI_SYNONYMS[n] ?? SNI_SYNONYMS[t] ?? []).filter(kod => byCode.has(kod))
     // Kända sökord använder bara sina kontrollerade koder (t.ex. "restaurang" ger inte hotell med restaurangrörelse)
-    if (synonyms?.some(kod => byCode.has(kod))) continue
-    if (t.length < 3) continue
-    for (const r of rows) {
-      if (normalize(r.klartext).includes(t)) found.set(String(r.kod), r.klartext)
-      if (found.size >= MAX_SNI_CODES) break
-    }
-    if (found.size >= MAX_SNI_CODES) break
+    if (known.length) for (const kod of known) { if (controlled.size < MAX_SNI_CODES) controlled.set(kod, byCode.get(kod)!) }
+    else if (t.length >= MIN_FREE_TEXT_LENGTH && !GENERIC_TERMS.has(n) && !GENERIC_TERMS.has(t)) unmatched.push(t)
   }
-  return Array.from(found, ([kod, namn]) => ({ kod, namn }))
+  for (const t of unmatched) {
+    const wordStart = new RegExp(`(^|[^a-zåäö0-9])${escapeRegExp(t)}`)
+    for (const r of rows) {
+      if (controlled.size + freeText.size >= MAX_SNI_CODES) break
+      const kod = String(r.kod)
+      if (!controlled.has(kod) && wordStart.test(normalize(r.klartext))) freeText.set(kod, r.klartext)
+    }
+  }
+  const optional = controlled.size > 0
+  return [
+    ...Array.from(controlled, ([kod, namn]) => ({ kod, namn })),
+    ...Array.from(freeText, ([kod, namn]) => (optional ? { kod, namn, optional: true as const } : { kod, namn })),
+  ]
 }
 
 /**

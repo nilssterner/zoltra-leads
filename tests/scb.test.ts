@@ -41,7 +41,8 @@ const WEBSITES: Record<string, string> = {
 }
 
 // "caféverksamhet" saknar synonymlista och matchas mot testdatans klartext (kod 56301)
-const SEARCH = { leadIndustry: 'restauranger, caféverksamhet', searchCity: 'Göteborg', searchRadiusKm: 25 }
+// Två fritextord (testdatans koder 56110 och 56301): båda förvalda eftersom ingen kontrollerad synonym finns med
+const SEARCH = { leadIndustry: 'restaurangverksamhet, caféverksamhet', searchCity: 'Göteborg', searchRadiusKm: 25 }
 const params = (id: string) => ({ params: Promise.resolve({ id }) })
 
 before(async () => {
@@ -363,6 +364,69 @@ test('branscher före sökningen: förhandsvisning, användarens val styr sökni
   const bad = await findLeads(request('/api/find-leads', { body: { ...SEARCH, sniCodes: ['99999', 'x'] }, cookie }))
   assert.equal(bad.status, 400)
   assert.equal(await creditsUsed('scb-bransch@example.se'), 10)
+})
+
+// Verkliga klartexter ur SCB:s kodtabell (hämtad 4 november 2026), bland dem vårdkoder som tidigare matchades fel
+const REAL_SNI = [
+  { kod: '10710', klartext: 'Tillverkning av mjukt matbröd och färska bakverk' },
+  { kod: '10721', klartext: 'Knäckebrödstillverkning' },
+  { kod: '10830', klartext: 'Framställning av te och kaffe' },
+  { kod: '46370', klartext: 'Partihandel med kaffe, te, kakao och kryddor' },
+  { kod: '47241', klartext: 'Detaljhandel med bröd och konditorivaror' },
+  { kod: '49110', klartext: 'Tung järnvägstransport, passagerartrafik' },
+  { kod: '55101', klartext: 'Hotellverksamhet med restaurangrörelse' },
+  { kod: '56110', klartext: 'Restaurangverksamhet' },
+  { kod: '56120', klartext: 'Mobil restaurangverksamhet' },
+  { kod: '87201', klartext: 'Boende med särskild service för personer med psykisk funktionsnedsättning' },
+  { kod: '87202', klartext: 'Boende med särskild service för barn och ungdomar med missbruksproblem' },
+  { kod: '87203', klartext: 'Boende med särskild service för vuxna med missbruksproblem' },
+  { kod: '95311', klartext: 'Allmän service och reparation av motorfordon utom motorcyklar' },
+]
+
+test('SNI-matchning: kontrollerade synonymer först, inga vårdkoder för bagerier och kaféer, inga delordsträffar', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(REAL_SNI)) : undefined)
+  const codes = async (terms: string[]) => (await scb.findNaringsgrenar(terms)).map(b => b.kod + (b.optional ? '?' : ''))
+
+  assert.deepEqual(await codes(['Bagerier', 'konditorier', 'kaféer']), ['10710', '47241', '56110'])
+  // Ett allmänt ord före kaféerna tränger inte undan dem och ger inga boenden med "särskild service"
+  assert.deepEqual(await codes(['bagerier', 'service', 'kaféer']), ['10710', '47241', '56110'])
+  for (const generic of ['service', 'företag', 'handel', 'personal', 'mat', 'kök', 'butiker']) {
+    assert.deepEqual(await codes([generic]), [], generic)
+  }
+  // Fritextträffar bredvid kontrollerade koder är bara förslag (inte förvalda)
+  assert.deepEqual(await codes(['bagerier', 'kaféer', 'boende']), ['10710', '47241', '56110', '87201?', '87202?'])
+  // Kaféord
+  for (const cafe of ['fika', 'fik', 'fikor', 'kafeteria', 'kafeterior', 'cafés', 'Café', 'kaffebar', 'kaffebarer']) {
+    assert.deepEqual(await codes([cafe]), ['56110'], cafe)
+  }
+  // Fritext bara som hela ord eller ordbörjan, minst 4 tecken: "rafik" ger inte passagerartrafik, "bak" ger inget
+  assert.deepEqual(await codes(['rafik']), [])
+  assert.deepEqual(await codes(['ervice']), [])
+  assert.deepEqual(await codes(['bak']), [])
+  // Utan kontrollerade synonymer är fritextträffarna förvalda som tidigare
+  assert.deepEqual(await codes(['kaffe']), ['10830', '46370'])
+  assert.deepEqual(await codes(['knäckebröd']), ['10721'])
+  assert.equal(fetchCalls.filter(u => u.endsWith('/kodtabeller/naringsgrenkoder')).length, 1, 'kodtabellen hämtas en gång (cachas)')
+})
+
+test('SNI-förhandsvisning: förslagen markeras, och en sökning utan eget val använder bara de förvalda koderna', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'scb-sni-forslag@example.se')
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(REAL_SNI)) : undefined)
+  const branches = load<typeof BranchesRoute>('@/app/api/find-leads/branches/route').GET
+  const p = await (await branches(request(`/api/find-leads/branches?q=${encodeURIComponent('bagerier, konditorier och kaféer, boende')}`, { cookie }))).json()
+  assert.deepEqual(p.branches.map((b: { kod: string; optional?: boolean }) => [b.kod, b.optional ?? false]),
+    [['10710', false], ['47241', false], ['56110', false], ['87201', true], ['87202', true]])
+
+  const searched: string[] = []
+  override = path => {
+    if (path === '/kodtabeller/naringsgrenkoder') return new Response(JSON.stringify(REAL_SNI))
+    const sni = path.match(/naringsgren\/(\d+)/)?.[1]
+    if (sni) searched.push(sni)
+    return undefined
+  }
+  await findLeads(request('/api/find-leads', { body: { ...SEARCH, leadIndustry: 'bagerier, kaféer, boende' }, cookie }))
+  assert.ok(searched.length > 0, 'SCB-sökningen gjordes')
+  assert.ok(searched.every(k => !k.startsWith('872')), `inga vårdkoder i sökningen: ${searched.join(',')}`)
 })
 
 test('kodtabeller: ett nytt försök vid nätverksfel, inte vid HTTP-fel', async () => {
