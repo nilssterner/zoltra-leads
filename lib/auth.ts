@@ -23,9 +23,14 @@ const EMAIL_PATHS: Record<string, { code: string; message: string }> = {
   '/send-verification-email': { code: 'EMAIL_UNAVAILABLE', message: EMAIL_UNAVAILABLE },
 }
 
+/** Produktionsdomänerna som får anropa kontoroutes (utöver originet i baseURL, som Better Auth alltid litar på). */
+export const TRUSTED_ORIGINS = ['https://zoltraleads.se', 'https://www.zoltraleads.se']
+
 export const auth = betterAuth({
   appName: 'Zoltra Leads',
   baseURL: process.env.BETTER_AUTH_URL ?? process.env.NEXT_PUBLIC_BASE_URL ?? 'http://localhost:3000',
+  // Kanonisk adress är BETTER_AUTH_URL (https://zoltraleads.se); www-domänen godkänns också. Exakta origins, inga jokertecken.
+  trustedOrigins: TRUSTED_ORIGINS,
   secret: process.env.BETTER_AUTH_SECRET,
   // Utan DATABASE_URL misslyckas kontoanropen i stället för att falla tillbaka på en minnesdatabas
   database: pool ?? new Pool({ max: 1 }),
