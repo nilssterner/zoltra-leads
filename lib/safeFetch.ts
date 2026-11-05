@@ -25,6 +25,23 @@ export function isPrivateAddress(ip: string): boolean {
   return v6 === '::' || v6 === '::1' || v6.startsWith('fc') || v6.startsWith('fd') || v6.startsWith('fe80') || v6.startsWith('ff')
 }
 
+/**
+ * Finns värdnamnet i DNS med publika adresser? Avbryts efter timeoutMs. Används för att hoppa över gissade
+ * domäner som inte finns, innan robots.txt och sidor hämtas.
+ */
+export async function hostResolves(hostname: string, timeoutMs = 2000): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const timeout = new Promise<string[]>((_, reject) => { timer = setTimeout(() => reject(new Error('DNS-tidsgräns')), timeoutMs) })
+    const addresses = await Promise.race([resolve(hostname), timeout])
+    return addresses.length > 0 && !addresses.some(isPrivateAddress)
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 async function assertPublicUrl(raw: string): Promise<URL> {
   const url = new URL(raw)
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('Otillåtet protokoll')

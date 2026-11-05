@@ -19,7 +19,9 @@ import LeadCard from '@/components/LeadCard'
 import { findSelectedLead, buildLeadContext, enrichedAfterSave } from '@/lib/leads/selection'
 import type * as ScbSearch from '@/lib/leads/scbSearch'
 import type { LeadResult } from '@/lib/types'
-import { websiteFromEmail, pageMatchesCompany, extractPhone, verifiedWebsite, websitesFromName, robotsAllows, clearRobotsCache } from '@/lib/leads/websiteContact'
+import { websiteFromEmail, pageMatchesCompany, extractPhone, verifiedWebsite, websitesFromName, robotsAllows, clearRobotsCache, scbAttributeMatch } from '@/lib/leads/websiteContact'
+import { setResolverForTests } from '@/lib/safeFetch'
+import { contactRetryDelayMs } from '@/lib/leads/contactRetry'
 
 // SCB:s företagsregister som alternativ leadkälla: mockade SCB-svar i API v1-format, inga riktiga anrop.
 
@@ -540,7 +542,7 @@ test('robots.txt följs: förbjudna sidor hämtas aldrig', async () => {
 
 test('webbplats från företagsnamn: organisationsnummer bekräftar, namn + ort är obekräftat, enbart namn avvisas', async () => {
   assert.deepEqual(websitesFromName('Mössebergsbagaren Aktiebolag'), ['https://mossebergsbagaren.se/'])
-  assert.deepEqual(websitesFromName('Systrarnas Café AB'), ['https://systrarnascafe.se/', 'https://systrarnas-cafe.se/'])
+  assert.deepEqual(websitesFromName('Systrarnas Café AB'), ['https://systrarnascafe.se/', 'https://systrarnas-cafe.se/', 'https://systrarnas.se/'])
   // Inga kandidater för namn utan särskiljande ord: allmänna ord, ort eller bolagsform
   for (const name of ['Café Två AB', 'AB', 'FALKÖPING', 'Falköpings Krog', 'Bageri & Konditori AB']) assert.deepEqual(websitesFromName(name, 'Falköping'), [], name)
 
@@ -583,6 +585,140 @@ test('kontaktrutten: namnbaserad webbplats kräver organisationsnummer; telefon 
   const ok = await get('scb:1007')
   assert.deepEqual(ok.website, { value: 'https://namnlosarestaurangen.se/', status: 'verified', source: 'website' })
   assert.deepEqual(ok.phone, { value: '031-11 22 33', status: 'verified', source: 'website', scope: 'company' })
+})
+
+// DNS i testerna: bara de angivna värdnamnen finns (som i setup.ts annars: allt utom "intern" är publikt)
+const defaultResolver = async (host: string) => [/intern/.test(host) ? '10.0.0.5' : '93.184.216.34']
+const onlyHosts = (hosts: string[]) => setResolverForTests(async host => (hosts.includes(host) ? ['93.184.216.34'] : []))
+
+test('domänkandidater från namnet: utan bolagsform, ort och småord, högst fyra', () => {
+  assert.deepEqual(websitesFromName('Konditori Napoleon i Jönköping AB', 'Jönköping'),
+    ['https://konditorinapoleonijonkoping.se/', 'https://konditorinapoleon.se/', 'https://konditori-napoleon.se/', 'https://napoleon.se/'])
+  assert.deepEqual(websitesFromName('Centralbageriet i Huskvarna AB', 'Huskvarna'), ['https://centralbagerietihuskvarna.se/', 'https://centralbageriet.se/'])
+  assert.deepEqual(websitesFromName('Gilberts Konditori AB', 'Jönköping'), ['https://gilbertskonditori.se/', 'https://gilberts-konditori.se/', 'https://gilberts.se/'])
+  assert.deepEqual(websitesFromName('Konditori Rosetten AB', 'Jönköping'), ['https://konditorirosetten.se/', 'https://konditori-rosetten.se/', 'https://rosetten.se/'])
+  for (const name of ['Bageri i Jönköping AB', 'Konditori & Café AB', 'Jönköpings Bageri AB']) assert.deepEqual(websitesFromName(name, 'Jönköping'), [], name)
+  assert.ok(websitesFromName('Stora Gamla Konditori Napoleon Rosetten i Gränna AB', 'Gränna').length <= 4)
+})
+
+test('gissad webbplats: organisationsnummer, eller namn + SCB-uppgift; liknande namn och domäner avvisas', async () => {
+  const attrs = { street: 'Östra Storgatan 7', postNr: '553 20', postOrt: 'Jönköping', phone: '036-12 34 56' }
+  try {
+    onlyHosts(['gilberts-konditori.se', 'gilberts.se'])
+    // Rätt företag: namnet och postnummer + ort som hos SCB
+    WEBSITES['https://gilberts-konditori.se/'] = '<h1>Gilberts Konditori</h1><p>Besök oss: 553 20 Jönköping</p><a href="mailto:hej@gilberts-konditori.se">Mejla</a>'
+    const ok = await verifiedWebsite(null, 'Gilberts Konditori AB', '165560001234', 'Jönköping', attrs)
+    assert.equal(ok.url, 'https://gilberts-konditori.se/')
+    assert.equal('evidence' in ok && ok.evidence, 'name+postal')
+    assert.ok(!fetchCalls.some(u => u.startsWith('https://gilbertskonditori.se')), 'domän som inte finns i DNS hämtas aldrig')
+
+    // Namnet ensamt räcker inte för en gissad domän
+    WEBSITES['https://gilberts-konditori.se/'] = '<h1>Gilberts Konditori</h1><p>Välkommen!</p>'
+    WEBSITES['https://gilberts.se/'] = '<h1>Gilberts</h1><p>Storgatan 1, 111 22 Stockholm</p>'
+    assert.deepEqual(await verifiedWebsite(null, 'Gilberts Konditori AB', '165560001234', 'Jönköping', attrs), { url: null, reason: 'not_confirmed' })
+
+    // Liknande domän med annat företag på SCB:s adress: namnet stämmer inte – avvisas
+    WEBSITES['https://gilberts-konditori.se/'] = '<h1>Gilberts Bygg</h1><p>Östra Storgatan 7, 553 20 Jönköping</p>'
+    assert.deepEqual(await verifiedWebsite(null, 'Gilberts Konditori AB', '165560001234', 'Jönköping', attrs), { url: null, reason: 'not_confirmed' })
+
+    // Samma namn i en annan stad (annan adress och telefon): avvisas
+    onlyHosts(['napoleon.se'])
+    WEBSITES['https://napoleon.se/'] = '<h1>Konditori Napoleon</h1><p>Drottninggatan 2, 411 14 Göteborg</p><p>Tel: 031-77 88 99</p>'
+    assert.deepEqual(await verifiedWebsite(null, 'Konditori Napoleon i Jönköping AB', '165560005678', 'Jönköping', attrs), { url: null, reason: 'not_confirmed' })
+    // Samma sida med SCB:s telefonnummer (annan formatering) styrker företaget
+    WEBSITES['https://napoleon.se/'] = '<h1>Konditori Napoleon</h1><p>Ring +46 36 12 34 56</p>'
+    const phone = await verifiedWebsite(null, 'Konditori Napoleon i Jönköping AB', '165560005678', 'Jönköping', attrs)
+    assert.equal('evidence' in phone && phone.evidence, 'name+phone')
+    // Gatuadress med nummer styrker också
+    WEBSITES['https://napoleon.se/'] = '<h1>Konditori Napoleon</h1><p>Östra Storgatan 7</p>'
+    const street = await verifiedWebsite(null, 'Konditori Napoleon i Jönköping AB', '165560005678', 'Jönköping', attrs)
+    assert.equal('evidence' in street && street.evidence, 'name+address')
+    // Organisationsnumret räcker ensamt
+    WEBSITES['https://napoleon.se/'] = '<footer>Org.nr 556000-5678</footer>'
+    const org = await verifiedWebsite(null, 'Konditori Napoleon i Jönköping AB', '165560005678', 'Jönköping', attrs)
+    assert.equal('evidence' in org && org.evidence, 'orgnr')
+
+    // Inga gissade domäner finns: egen orsak, och inga sidor hämtas
+    onlyHosts([])
+    resetFetchCalls()
+    assert.deepEqual(await verifiedWebsite(null, 'Konditori Rosetten AB', null, 'Jönköping', attrs), { url: null, reason: 'no_domain' })
+    assert.equal(fetchCalls.length, 0)
+  } finally {
+    setResolverForTests(defaultResolver)
+    for (const url of ['https://gilberts-konditori.se/', 'https://gilberts.se/', 'https://napoleon.se/']) delete WEBSITES[url]
+  }
+})
+
+test('SCB-uppgift på sidan: adress med nummer, postnummer + ort eller telefon – inte delar av dem', () => {
+  const attrs = { street: 'Storgatan 1', postNr: '55320', postOrt: 'Jönköping', phone: '036-12 34 56' }
+  assert.equal(scbAttributeMatch('<p>Storgatan 1, Jönköping</p>', attrs), 'address')
+  assert.equal(scbAttributeMatch('<p>Storgatan 12</p>', attrs), null, 'annat husnummer')
+  assert.equal(scbAttributeMatch('<p>553 20 JÖNKÖPING</p>', attrs), 'postal')
+  assert.equal(scbAttributeMatch('<p>553 20 Huskvarna</p>', attrs), null, 'postnummer med annan ort')
+  assert.equal(scbAttributeMatch('<p>Tel 036-123456</p>', attrs), 'phone')
+  assert.equal(scbAttributeMatch('<p>Tel 036-123457</p>', attrs), null)
+  assert.equal(scbAttributeMatch('<p>Jönköping</p>', attrs), null, 'bara orten räcker aldrig')
+  assert.equal(scbAttributeMatch('<p>Box 12</p>', { street: 'Box 12' }), null, 'boxadress är ingen gatuadress')
+  assert.equal(scbAttributeMatch('<p>Storgatan</p>', { street: 'Storgatan' }), null, 'gata utan nummer räcker inte')
+})
+
+test('kontaktrutten: orsakskoder, namn + adress bekräftar, tillfälliga SCB-fel ger 503 med Retry-After utan nytt SCB-anrop', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'scb-orsak@example.se')
+  const contact = load<typeof ContactRoute>('@/app/api/find-leads/contact/route').POST
+  const get = async (id: string) => {
+    const res = await contact(request('/api/find-leads/contact', { body: { id }, cookie }))
+    return { status: res.status, retryAfter: res.headers.get('retry-after'), body: await res.json() }
+  }
+  // Namnlösa Restaurangen (testdata: Testgatan 7, 411 01 Göteborg): namn + SCB:s gatuadress bekräftar den gissade domänen
+  WEBSITES['https://namnlosarestaurangen.se/'] = '<h1>Namnlösa Restaurangen</h1><p>Testgatan 7, Göteborg</p><p>Telefon: 031-11 22 33</p>'
+  try {
+    const ok = (await get('scb:1007')).body
+    assert.deepEqual(ok.website, { value: 'https://namnlosarestaurangen.se/', status: 'verified', source: 'website' })
+    assert.deepEqual(ok.phone, { value: '031-11 22 33', status: 'verified', source: 'website', scope: 'company' })
+  } finally {
+    delete WEBSITES['https://namnlosarestaurangen.se/']
+  }
+
+  // SCB svarar 429 med kort väntetid: 503 med Retry-After, och servern försöker inte själv igen
+  resetFetchCalls()
+  override = path => (path === '/arbetsstallen/1001/full' ? new Response('{}', { status: 429, headers: { 'Retry-After': '5' } }) : undefined)
+  const limited = await get('scb:1001')
+  assert.equal(limited.status, 503)
+  assert.equal(limited.retryAfter, '5')
+  assert.equal(limited.body.reason, 'temporary')
+  assert.equal(fetchCalls.filter(u => u.endsWith('/arbetsstallen/1001/full')).length, 1, 'inget nytt SCB-anrop på servern')
+  // Serverfel utan Retry-After: tillfälligt, ingen väntetid anges
+  override = path => (path === '/arbetsstallen/1001/full' ? new Response('{}', { status: 502 }) : undefined)
+  const down = await get('scb:1001')
+  assert.equal(down.status, 503)
+  assert.equal(down.retryAfter, null)
+  // Bestående fel (nyckeln avvisas): 502 och ingen uppmaning att försöka igen
+  override = path => (path === '/arbetsstallen/1001/full' ? new Response('{}', { status: 401 }) : undefined)
+  const denied = await get('scb:1001')
+  assert.equal(denied.status, 502)
+  assert.equal(denied.body.reason, 'source_error')
+  assert.equal(denied.retryAfter, null)
+})
+
+test('nytt försök i gränssnittet: högst ett, bara vid 429/503 och kort Retry-After', () => {
+  assert.equal(contactRetryDelayMs(503, null, 0), 3000)
+  assert.equal(contactRetryDelayMs(429, '5', 0), 5000)
+  assert.equal(contactRetryDelayMs(429, '0', 0), 1000)
+  assert.equal(contactRetryDelayMs(429, '418', 0), null, 'lång spärr hos SCB: inget nytt försök')
+  assert.equal(contactRetryDelayMs(503, '5', 1), null, 'aldrig mer än ett nytt försök')
+  for (const status of [400, 401, 404, 500, 502]) assert.equal(contactRetryDelayMs(status, '1', 0), null, String(status))
+})
+
+test('leadkortet: orsak när webbplats saknas, tillfälligt fel skiljs från uppgifter som inte lämnas ut', () => {
+  const base = { id: 'scb:1', name: 'Bageri AB', address: '', phone: '', website: '', email: null, rating: null, reviewCount: null, googleMapsUrl: '',
+    source: 'SCB:s företagsregister', distanceKm: null, isBestMatch: false, matchReason: null, sourceId: 'scb' as const }
+  const text = (lead: object) => renderToStaticMarkup(createElement(LeadCard, { lead: lead as never })).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+  assert.match(text({ ...base, contactStatus: 'failed' }), /kunde inte hämtas just nu – försök igen senare/)
+  assert.match(text({ ...base, contactStatus: 'unavailable' }), /lämnas inte ut/)
+  assert.match(text({ ...base, contactStatus: 'loaded', phoneStatus: 'missing', emailStatus: 'missing', websiteReason: 'not_confirmed' }),
+    /Telefon saknas i registret.*E-post saknas i registret.*Webbplats hittad men inte bekräftad som företagets/)
+  assert.match(text({ ...base, contactStatus: 'loaded', websiteReason: 'no_domain' }), /Ingen webbplats hittad/)
+  assert.match(text({ ...base, contactStatus: 'loaded', websiteReason: 'not_reachable' }), /Webbplatsen svarade inte/)
 })
 
 test('samma företag: exakta dubbletter bort, arbetsställen på olika adresser kvar med antal; webbplatsens nummer märks som företagsnivå', async () => {

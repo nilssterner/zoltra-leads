@@ -20,19 +20,27 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({})) as { id?: unknown }
   const cfarNr = typeof body.id === 'string' && /^scb:\d{1,12}$/.test(body.id) ? Number(body.id.slice(4)) : null
   if (!cfarNr) return NextResponse.json({ error: 'Ogiltigt id.' }, { status: 400 })
+  const started = Date.now()
   try {
     const contact = await getWorkplaceContact(cfarNr)
-    if (!contact) return NextResponse.json({ contactStatus: 'unavailable' })
-    const { name, orgNr, place, phone, email } = contact
+    if (!contact) {
+      logLookup({ result: 'unavailable', ms: Date.now() - started })
+      return NextResponse.json({ contactStatus: 'unavailable' })
+    }
+    const { name, orgNr, place, street, postNr, phone, email } = contact
+    const scbPhone = phone.status === 'verified' ? phone.value : null
 
     // Komplettering från företagets egen webbplats (gratis, robots.txt följs). Webbplatsen tas från e-posten som är
     // registrerad hos SCB, annars från företagsnamnet – och godtas bara om sidan styrker företaget (se verifiedWebsite).
     // Spärrade uppgifter fylls aldrig i, och en spärrad e-post ger ingen webbplatssökning alls.
     let website: { value: string | null; status: 'verified' | 'unconfirmed' | 'missing'; source?: 'website'; reason?: string } = { value: null, status: 'missing' }
-    if (email.status !== 'blocked') {
-      const result = await verifiedWebsite(email.status === 'verified' ? email.value : null, name, orgNr, place)
+    let evidence: string | undefined
+    if (email.status === 'blocked') website.reason = 'email_blocked'
+    else {
+      const result = await verifiedWebsite(email.status === 'verified' ? email.value : null, name, orgNr, place, { street, postNr, postOrt: place, phone: scbPhone })
       if (result.url === null) website.reason = result.reason
       else {
+        evidence = `${result.via}:${result.evidence}`
         website = { value: result.url, status: result.confidence, source: 'website' }
         // Bara från en webbplats med verifierad företagskoppling
         const sitePhone = phone.status === 'missing' && result.confidence === 'verified' ? extractPhone(result.html) : null
@@ -42,10 +50,27 @@ export async function POST(req: NextRequest) {
         if (siteEmail) Object.assign(email, { value: siteEmail, status: result.confidence, source: 'website', scope: 'company' })
       }
     }
+    logLookup({
+      result: 'loaded', ms: Date.now() - started,
+      phone: `${phone.status}${phone.source ? `:${phone.source}` : ''}`, email: `${email.status}${email.source ? `:${email.source}` : ''}`,
+      website: evidence ?? website.reason ?? 'missing',
+    })
     return NextResponse.json({ contactStatus: 'loaded', phone, email, website })
   } catch (err) {
     if (err instanceof ScbError) console.error('[zoltra] SCB-fel (kontakt):', { status: err.status, message: err.message, path: err.path })
     else console.error('[zoltra] Kontaktuppgifter kunde inte hämtas:', safeError(err))
-    return NextResponse.json({ error: 'Kontaktuppgifterna kunde inte hämtas just nu.' }, { status: 503 })
+    // Tillfälliga fel (för många anrop, serverfel, inget svar) kan prövas igen; övriga fel prövas inte om
+    const temporary = !(err instanceof ScbError) || err.temporary
+    logLookup({ result: temporary ? 'temporary_error' : 'source_error', ms: Date.now() - started, status: err instanceof ScbError ? err.status : undefined })
+    const headers = temporary && err instanceof ScbError && err.retryAfterSec ? { 'Retry-After': String(err.retryAfterSec) } : undefined
+    return NextResponse.json(
+      { error: 'Kontaktuppgifterna kunde inte hämtas just nu.', reason: temporary ? 'temporary' : 'source_error' },
+      { status: temporary ? 503 : 502, headers },
+    )
   }
+}
+
+/** En rad per uppslag med orsakskoder och tid – inga namn, nummer, adresser eller organisationsnummer. */
+function logLookup(entry: Record<string, string | number | undefined>) {
+  console.info('[zoltra] Kontaktuppslag:', entry)
 }

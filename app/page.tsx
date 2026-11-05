@@ -25,6 +25,7 @@ import { FormData, GenerateResponse, HistoryEntry, LeadResult, normalizeEmailSet
 import { EXAMPLE_DATA } from '@/lib/exampleData'
 import { UserQuota, DEFAULT_QUOTA, creditsLeft, leadSearchesLeft } from '@/lib/quota'
 import { CREDIT_COSTS } from '@/lib/plans'
+import { contactRetryDelayMs } from '@/lib/leads/contactRetry'
 import { suggestIndustries } from '@/lib/searchSuggestions'
 import { authClient } from '@/lib/authClient'
 
@@ -290,16 +291,30 @@ export default function Home() {
   // SCB: hämta telefon och e-post efter att resultatet visats, två företag åt gången
   const loadContacts = async (leads: LeadResult[]) => {
     const queue = leads.filter(l => l.sourceId === 'scb' && l.contactStatus === 'pending')
+    // Efter ett tillfälligt fel som inte ska prövas igen (lång Retry-After) görs inga fler uppslag i denna omgång
+    let stopped = false
+    const lookup = async (id: string) => {
+      for (let attempt = 0; ; attempt++) {
+        const res = await fetch('/api/find-leads/contact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }).catch(() => null)
+        if (res?.ok) return { data: await res.json().catch(() => null), failed: false }
+        const delay = res ? contactRetryDelayMs(res.status, res.headers.get('retry-after'), attempt) : null
+        if (delay === null) {
+          if (res && (res.status === 429 || res.status === 503)) stopped = true
+          return { data: null, failed: !res || res.status >= 429 }
+        }
+        await new Promise(resolve => setTimeout(resolve, delay + Math.random() * 500))
+      }
+    }
     const worker = async () => {
       for (let lead = queue.shift(); lead; lead = queue.shift()) {
         const id = lead.id
-        const res = await fetch('/api/find-leads/contact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }).catch(() => null)
-        const data = res?.ok ? await res.json().catch(() => null) : null
+        const { data, failed } = stopped ? { data: null, failed: true } : await lookup(id)
         setLeadResults(prev => prev.map(l => l.id !== id ? l : data?.contactStatus === 'loaded'
           ? { ...l, contactStatus: 'loaded', phone: data.phone.value ?? '', phoneStatus: data.phone.status, phoneSource: data.phone.source, phoneScope: data.phone.scope,
               email: data.email.value, emailStatus: data.email.status, emailSource: data.email.source, emailScope: data.email.scope,
-              website: data.website?.value ?? '', websiteSource: data.website?.source, websiteStatus: data.website?.value ? data.website.status : undefined }
-          : { ...l, contactStatus: 'unavailable' }))
+              website: data.website?.value ?? '', websiteSource: data.website?.source, websiteStatus: data.website?.value ? data.website.status : undefined,
+              websiteReason: data.website?.value ? undefined : data.website?.reason }
+          : { ...l, contactStatus: failed ? 'failed' : 'unavailable' }))
       }
     }
     await Promise.all([worker(), worker()])

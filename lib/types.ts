@@ -90,7 +90,10 @@ export interface LeadResult {
   /** Storleksklass (antal anställda) enligt SCB */
   sizeClass?: string | null
   /** SCB: kontaktuppgifter hämtas efter att resultatet visats */
-  contactStatus?: 'pending' | 'loaded' | 'unavailable'
+  /** 'unavailable' = lämnas inte ut eller finns inte i registret, 'failed' = tillfälligt fel vid hämtningen */
+  contactStatus?: 'pending' | 'loaded' | 'unavailable' | 'failed'
+  /** Varför ingen webbplats visas (orsakskod från kontaktuppslaget) */
+  websiteReason?: string
   phoneStatus?: 'verified' | 'unconfirmed' | 'missing' | 'blocked'
   emailStatus?: 'verified' | 'unconfirmed' | 'missing' | 'blocked'
   websiteStatus?: 'verified' | 'unconfirmed'

@@ -32,9 +32,11 @@ const GLOBAL_CALLS_PER_SECOND = 4
 
 export class ScbError extends Error {
   /** status 0 = inget HTTP-svar (tidsgräns eller nätverksfel). path innehåller aldrig nyckeln. */
-  constructor(public status: number, message: string, public path = '', public detail = '') {
+  constructor(public status: number, message: string, public path = '', public detail = '', public retryAfterSec: number | null = null) {
     super(message)
   }
+  /** Tillfälligt fel (för många anrop, serverfel, inget svar) – kan prövas igen senare. */
+  get temporary(): boolean { return this.status === 0 || this.status === 429 || this.status >= 500 }
 }
 
 // ─── Svarsformat enligt OpenAPI-specifikationen ────────────────────────────
@@ -126,7 +128,9 @@ export async function scbGet<T>(path: string): Promise<T> {
   if (!res.ok) {
     // SCB:s felbesked (ProblemDetails: title/detail) – innehåller inga nycklar
     const problem = await res.json().catch(() => null) as { title?: string; detail?: string } | null
-    throw new ScbError(res.status, `SCB svarade ${res.status}`, path, [problem?.title, problem?.detail].filter(Boolean).join(': ').slice(0, 200))
+    const retryAfter = Number(res.headers.get('retry-after'))
+    throw new ScbError(res.status, `SCB svarade ${res.status}`, path, [problem?.title, problem?.detail].filter(Boolean).join(': ').slice(0, 200),
+      Number.isFinite(retryAfter) && retryAfter > 0 ? Math.ceil(retryAfter) : null)
   }
   return res.json() as Promise<T>
 }
@@ -286,7 +290,7 @@ export async function registerUpdatedAt(): Promise<string | null> {
 export type ContactField = { value: string | null; status: 'verified' | 'unconfirmed' | 'missing' | 'blocked'; source?: 'scb' | 'website'; scope?: 'workplace' | 'company' }
 
 /** Telefon och e-post för ett arbetsställe, med spärrar respekterade. 'missing' = finns inte i registret. */
-export async function getWorkplaceContact(cfarNr: number): Promise<{ phone: ContactField; email: ContactField; name: string; orgNr: string | null; place: string | null } | null> {
+export async function getWorkplaceContact(cfarNr: number): Promise<{ phone: ContactField; email: ContactField; name: string; orgNr: string | null; place: string | null; street: string | null; postNr: string | null } | null> {
   let full: AeFullData
   try {
     full = await scbGet<AeFullData>(`/arbetsstallen/${cfarNr}/full`)
@@ -313,6 +317,8 @@ export async function getWorkplaceContact(cfarNr: number): Promise<{ phone: Cont
       : ''),
     orgNr: full.peOrgNr ?? null,
     place: full.belagenhetsadress?.bPostOrt ?? null,
+    street: full.belagenhetsadress?.bGatuAdress ?? null,
+    postNr: full.belagenhetsadress?.bPostNr ?? null,
   }
 }
 

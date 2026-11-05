@@ -1,10 +1,11 @@
-import { fetchPublicPage } from '@/lib/safeFetch'
+import { fetchPublicPage, hostResolves } from '@/lib/safeFetch'
 
 // Kontaktuppgifter från företagets EGEN webbplats (gratis, inga betaltjänster). Inget gissas:
 // - e-post bara från mailto-länkar eller adresser på webbplatsens egen domän,
 // - telefon bara från tel:-länkar på sidan,
-// - webbplats för SCB-företag bara från domänen i den e-post som är registrerad hos SCB, och bara om sidan
-//   nämner företagets namn eller organisationsnummer (så att företag med liknande namn inte blandas ihop).
+// - webbplats för SCB-företag från domänen i den e-post som är registrerad hos SCB, eller från företagsnamnet.
+//   Sidan måste styrka företaget (organisationsnummer, eller namn + en uppgift ur SCB:s register) så att
+//   företag med liknande namn inte blandas ihop.
 
 const EMAIL_REGEX = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g
 const BLOCKED_EMAIL_DOMAINS = ['sentry.io', 'wixpress.com', 'example.com', 'godaddy.com', 'schema.org', 'w3.org', 'cloudflare.com', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp']
@@ -155,34 +156,103 @@ async function fetchAllowed(url: string) {
 
 const CONTACT_PATHS = ['kontakt', 'kontakta-oss']
 
-/**
- * Högst två möjliga .se-domäner från företagsnamnet (t.ex. "Möss Bageri AB" → mossbageri.se, moss-bageri.se).
- * Inga kandidater för namn utan särskiljande ord (t.ex. bara en ort eller "Bageri AB").
- */
-export function websitesFromName(name: string, place?: string | null): string[] {
-  if (!distinctiveTokens(name, place).length) return []
+const SMALL_WORDS = new Set(['i', 'pa', 'av', 'och', 'the', 'and'])
+
+/** Namnets kärna: utan bolagsform, ortsangivelse ("… i Jönköping"), orten och småord. */
+function coreNameWords(name: string, place?: string | null): string[] {
   const words = normalizeName(name).split(' ').filter(Boolean)
-  const joined = words.join('')
-  if (joined.length < 4 || joined.length > 40) return []
-  return Array.from(new Set([`https://${joined}.se/`, `https://${words.join('-')}.se/`]))
+  const placeWords = normalizeName(place ?? '').split(' ').filter(w => w.length >= 4)
+  const lastI = words.lastIndexOf('i')
+  return (lastI > 0 && lastI >= words.length - 2 ? words.slice(0, lastI) : words)
+    .filter(w => !SMALL_WORDS.has(w) && !placeWords.some(p => w === p || w.startsWith(p)))
 }
 
-export type SiteResult =
-  | { url: string; html: string; confidence: 'verified'; via: 'email' | 'name' }
-  | { url: null; reason: 'no_company_email' | 'not_reachable' | 'not_confirmed' }
+/**
+ * Står det särskiljande namnet på sidan? Hela namnet eller dess kärna ("Konditori Napoleon" för
+ * "Konditori Napoleon i Jönköping AB"), och kärnan måste innehålla ett särskiljande ord. Enstaka ord räcker inte.
+ */
+export function pageHasCompanyName(html: string, name: string, place?: string | null): boolean {
+  if (!distinctiveTokens(name, place).length) return false
+  const page = ` ${normalizeName(pageText(html))} `
+  return [normalizeName(name), coreNameWords(name, place).join(' ')].some(n => n.length >= 4 && page.includes(` ${n} `))
+}
+const MAX_NAME_CANDIDATES = 4
 
 /**
- * Webbplats för ett företag. Kandidat: domänen i e-posten som är registrerad hos SCB, annars högst två domäner
- * från företagsnamnet (även med www.). Bara sidor som robots.txt tillåter hämtas: startsidan och vid behov en kontaktsida.
- * - Via SCB-e-postdomän: bekräftad om sidan visar organisationsnummer, hela namnet eller ett särskiljande ord ur namnet.
- * - Via namn: bekräftad BARA om sidan visar organisationsnumret. Ort eller allmänna ord räcker aldrig.
+ * Högst fyra möjliga .se-domäner från företagsnamnet, mest specifik först: hela namnet, namnet utan ortsangivelse
+ * ("… i Jönköping"), orten och småord (även med bindestreck), och bara de särskiljande orden.
+ * Exempel: "Konditori Napoleon i Jönköping AB" → konditorinapoleonijonkoping.se, konditorinapoleon.se,
+ * konditori-napoleon.se, napoleon.se. Inga kandidater för namn utan särskiljande ord (t.ex. bara en ort eller "Bageri AB").
+ * En kandidat är bara en gissning – sidan måste alltid styrka företaget (se verifiedWebsite).
  */
-export async function verifiedWebsite(email: string | null, name: string, orgNr: string | null | undefined, place?: string | null): Promise<SiteResult> {
+export function websitesFromName(name: string, place?: string | null): string[] {
+  const tokens = distinctiveTokens(name, place)
+  if (!tokens.length) return []
+  const words = normalizeName(name).split(' ').filter(Boolean)
+  const core = coreNameWords(name, place)
+  const labels = [words.join(''), core.join(''), core.join('-'), tokens.join('')]
+  const valid = labels.filter((label, i) => label.length >= (i === 3 ? 5 : 4) && label.length <= 40)
+  return Array.from(new Set(valid.map(label => `https://${label}.se/`))).slice(0, MAX_NAME_CANDIDATES)
+}
+
+/** Uppgifter ur SCB:s register som en namnbaserad webbplats kan styrkas med (utöver organisationsnumret). */
+export interface ScbAttributes { street?: string | null; postNr?: string | null; postOrt?: string | null; phone?: string | null }
+
+const digitsOnly = (s: string) => s.replace(/(\d)[\s\-().]+(?=\d)/g, '$1')
+const swedishDigits = (s: string) => s.replace(/\D/g, '').replace(/^(0046|46)(?=[1-9]\d{6,})/, '0')
+
+/**
+ * Vilken oberoende SCB-uppgift sidan visar: gatuadress med nummer, postnummer + ort, eller telefonnummer.
+ * Null om ingen stämmer. Används bara tillsammans med en namnmatchning.
+ */
+export function scbAttributeMatch(html: string, attrs: ScbAttributes | undefined): 'address' | 'postal' | 'phone' | null {
+  if (!attrs) return null
+  const raw = pageText(html)
+  const text = ` ${normalizeName(raw)} `
+  const street = normalizeName(attrs.street ?? '')
+  if (/[a-z]{4,}/.test(street) && /\d/.test(street) && text.includes(` ${street} `)) return 'address'
+  const postNr = (attrs.postNr ?? '').replace(/\D/g, '')
+  const ort = normalizeName(attrs.postOrt ?? '')
+  if (postNr.length === 5 && ort.length >= 3 && new RegExp(` ${postNr.slice(0, 3)} ?${postNr.slice(3)} ${ort} `).test(text)) return 'postal'
+  const phone = swedishDigits(attrs.phone ?? '')
+  if (phone.length >= 8) {
+    const pageNumbers = digitsOnly(raw.replace(/\+46\s*\(?0?\)?\s*/g, '0')).match(/\d{8,}/g) ?? []
+    if (pageNumbers.some(n => swedishDigits(n) === phone)) return 'phone'
+  }
+  return null
+}
+
+/**
+ * Orsakskoder när ingen webbplats godtas: no_company_email = ingen kandidat (ingen företagsdomän hos SCB och för
+ * allmänt namn), no_domain = de gissade domänerna finns inte, not_reachable = domänen svarar inte eller robots.txt
+ * förbjuder, not_confirmed = sidan kunde inte knytas till företaget.
+ */
+export type SiteResult =
+  | { url: string; html: string; confidence: 'verified'; via: 'email' | 'name'; evidence: 'orgnr' | 'name' | 'name+address' | 'name+postal' | 'name+phone' }
+  | { url: null; reason: 'no_company_email' | 'no_domain' | 'not_reachable' | 'not_confirmed' }
+
+// Nya kandidater prövas inte efter så här lång tid (varje hämtning har dessutom egen tidsgräns)
+const WEBSITE_DEADLINE_MS = 20_000
+
+/**
+ * Webbplats för ett företag. Kandidat: domänen i e-posten som är registrerad hos SCB, annars högst fyra domäner
+ * från företagsnamnet (även med www.). Domäner som inte finns i DNS hoppas över. Bara sidor som robots.txt tillåter
+ * hämtas: startsidan och vid behov en kontaktsida.
+ * - Via SCB-e-postdomän: bekräftad om sidan visar organisationsnummer, hela namnet eller ett särskiljande ord ur namnet.
+ * - Via namn: bekräftad om sidan visar organisationsnumret, ELLER det särskiljande namnet tillsammans med en oberoende
+ *   uppgift ur SCB:s register (gatuadress, postnummer + ort eller telefon). Ort eller allmänna ord räcker aldrig.
+ */
+export async function verifiedWebsite(email: string | null, name: string, orgNr: string | null | undefined, place?: string | null, attrs?: ScbAttributes): Promise<SiteResult> {
   const fromEmail = websiteFromEmail(email)
   const candidates = fromEmail ? [{ url: fromEmail, via: 'email' as const }] : websitesFromName(name, place).map(url => ({ url, via: 'name' as const }))
   if (!candidates.length) return { url: null, reason: 'no_company_email' }
-  let reason: 'not_reachable' | 'not_confirmed' = 'not_reachable'
+  const deadline = Date.now() + WEBSITE_DEADLINE_MS
+  let reason: 'no_domain' | 'not_reachable' | 'not_confirmed' = 'no_domain'
   for (const candidate of candidates) {
+    if (Date.now() > deadline) break
+    const host = new URL(candidate.url).hostname
+    if (!(await hostResolves(host)) && !(await hostResolves(`www.${host}`))) continue
+    if (reason === 'no_domain') reason = 'not_reachable'
     const home = await fetchAllowed(candidate.url) ?? await fetchAllowed(candidate.url.replace('https://', 'https://www.'))
     if (!home) continue
     const pages = [home.text]
@@ -199,8 +269,12 @@ export async function verifiedWebsite(email: string | null, name: string, orgNr:
         break
       }
     }
-    const verified = match === 'orgnr' || (candidate.via === 'email' && match !== null)
-    if (verified) return { url: home.url, html: pages.join('\n'), confidence: 'verified', via: candidate.via }
+    const html = pages.join('\n')
+    if (match === 'orgnr') return { url: home.url, html, confidence: 'verified', via: candidate.via, evidence: 'orgnr' }
+    if (candidate.via === 'email' && match !== null) return { url: home.url, html, confidence: 'verified', via: 'email', evidence: 'name' }
+    // Gissad domän: det särskiljande namnet räcker inte ensamt, en oberoende SCB-uppgift måste också finnas på sidan
+    const attribute = pageHasCompanyName(html, name, place) ? scbAttributeMatch(html, attrs) : null
+    if (attribute) return { url: home.url, html, confidence: 'verified', via: candidate.via, evidence: `name+${attribute}` }
     reason = 'not_confirmed'
   }
   return { url: null, reason }

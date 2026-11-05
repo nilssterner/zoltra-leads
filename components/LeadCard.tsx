@@ -13,6 +13,14 @@ interface LeadCardProps {
 const PHONE_TEXT = { missing: 'Telefon saknas i registret', blocked: 'Telefon spärrad för marknadsföring' }
 const EMAIL_TEXT = { missing: 'E-post saknas i registret', blocked: 'E-post spärrad för marknadsföring' }
 const SOURCE_TEXT = { scb: 'SCB', website: 'företagets webbplats' }
+// Orsakskoder från kontaktuppslaget när ingen webbplats visas
+const WEBSITE_TEXT: Record<string, string> = {
+  no_company_email: 'Ingen webbplats att pröva (namnet är för allmänt)',
+  no_domain: 'Ingen webbplats hittad',
+  not_reachable: 'Webbplatsen svarade inte',
+  not_confirmed: 'Webbplats hittad men inte bekräftad som företagets',
+  email_blocked: 'Ingen webbplats (e-post spärrad)',
+}
 function SourceTag({ source, status, scope }: { source?: 'scb' | 'website'; status?: string; scope?: 'workplace' | 'company' }) {
   if (!source) return null
   return (
@@ -59,7 +67,8 @@ export default function LeadCard({ lead, onSelect, onSave, saved = false }: Lead
       <div className={`flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500 ${onSave && onSelect ? 'mb-3' : ''}`}>
         {lead.distanceKm != null && <span title="Beräknat fågelvägen från staden">≈ {lead.distanceKm.toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km bort (beräknat)</span>}
         {scb && lead.contactStatus === 'pending' && <span className="italic">Hämtar kontaktuppgifter…</span>}
-        {scb && lead.contactStatus === 'unavailable' && <span className="italic">Kontaktuppgifterna kunde inte hämtas</span>}
+        {scb && lead.contactStatus === 'unavailable' && <span className="italic">Kontaktuppgifter lämnas inte ut för detta arbetsställe</span>}
+        {scb && lead.contactStatus === 'failed' && <span className="italic">Kontaktuppgifterna kunde inte hämtas just nu – försök igen senare</span>}
         {lead.phone && <span>{lead.phone} {scb && <SourceTag source={lead.phoneSource} status={lead.phoneStatus} scope={lead.phoneScope} />}</span>}
         {scb && lead.contactStatus === 'loaded' && !lead.phone && (lead.phoneStatus === 'missing' || lead.phoneStatus === 'blocked') && <span className="italic">{PHONE_TEXT[lead.phoneStatus]}</span>}
         {lead.email && (
@@ -69,7 +78,7 @@ export default function LeadCard({ lead, onSelect, onSave, saved = false }: Lead
           </span>
         )}
         {scb && lead.contactStatus === 'loaded' && !lead.email && (lead.emailStatus === 'missing' || lead.emailStatus === 'blocked') && <span className="italic">{EMAIL_TEXT[lead.emailStatus]}</span>}
-        {scb && lead.contactStatus === 'loaded' && !lead.website && <span className="italic">Ingen bekräftad webbplats</span>}
+        {scb && lead.contactStatus === 'loaded' && !lead.website && <span className="italic">{(lead.websiteReason && WEBSITE_TEXT[lead.websiteReason]) || 'Ingen bekräftad webbplats'}</span>}
         {lead.website && (
           <span className="inline-flex items-center gap-1">
             <a href={lead.website} target="_blank" rel="noreferrer" className="text-blue-600 hover:underline">Öppna hemsida ↗</a>
