@@ -6,8 +6,8 @@ import type { LeadResult } from '@/lib/types'
 // utan krediter eller nya anrop. Sparas i 30 dagar, högst 20 per konto, och bara för källor vars policy
 // tillåter lagring (lib/leads/sources.ts). Alla frågor är begränsade till den inloggade användaren.
 //
-// Skydd: en källa vars villkor inte är granskade (licenseStatus 'overifierad') får INTE lagras i sökhistoriken
-// enbart för att store är true. Det kräver ett uttryckligt beslut: ZOLTRA_SEARCH_HISTORY_UNVERIFIED=1.
+// Skydd: en källa utan skriftligt bekräftad licens ('overifierad' eller 'muntligt_godkand') får INTE lagras i
+// sökhistoriken enbart för att store är true. Det kräver ett uttryckligt driftbeslut: ZOLTRA_SEARCH_HISTORY_UNVERIFIED=1.
 // Sparade leads (som användaren väljer själv) påverkas inte.
 
 export const SEARCH_RETENTION_DAYS = 30

@@ -166,10 +166,10 @@ test('30 dagar och högst 20 per konto; gallras även av det dagliga cron-jobbet
   assert.equal((await db.query('SELECT 1 FROM lead_searches WHERE id = $1', [old])).rows.length, 0, 'raderad av gallringen')
 })
 
-test('ogranskad licens: ingen sökhistorik utan uttryckligt beslut, och inget visas som inte får öppnas', async () => {
+test('licens utan skriftlig bekräftelse: ingen sökhistorik utan uttryckligt beslut, och inget visas som inte får öppnas', async () => {
   const cookie = await createVerifiedUser(authRoute, 'hist-licens@example.se')
   const uid = await userId('hist-licens@example.se')
-  assert.equal(sources.SOURCE_POLICIES.scb.licenseStatus, 'overifierad')
+  assert.notEqual(sources.SOURCE_POLICIES.scb.licenseStatus, 'bekräftad', 'muntligt godkännande räknas inte som bekräftat')
   const { searchId } = await search(cookie)
   try {
     delete process.env.ZOLTRA_SEARCH_HISTORY_UNVERIFIED

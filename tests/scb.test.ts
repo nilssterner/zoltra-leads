@@ -96,7 +96,7 @@ test('standard är Google Places; SCB väljs bara med ZOLTRA_LEAD_SOURCE=scb', (
   assert.equal(sources.activeLeadSource(), 'scb')
   // Äldre sparade leads utan källa räknas som Google Places
   assert.equal(sources.sourcePolicy(null).id, 'google_places')
-  assert.equal(sources.SOURCE_POLICIES.scb.licenseStatus, 'overifierad')
+  assert.equal(sources.SOURCE_POLICIES.scb.licenseStatus, 'muntligt_godkand', 'muntligt godkännande enligt ägaren – inte bekräftat')
 })
 
 test('SCB-sökning: bransch och kommun, paginering, dubbletter, spärrar och saknade fält – 10 krediter', async () => {

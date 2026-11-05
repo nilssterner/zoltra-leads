@@ -3,10 +3,12 @@
 //
 // OBS: Inga juridiska antaganden. Flaggorna speglar NUVARANDE beteende och är ett beslut,
 // inte en bekräftad rättighet. Licensstatus 'overifierad' betyder att villkoren inte är granskade.
+// 'muntligt_godkand' betyder att ägaren uppger ett muntligt godkännande från källan – inte ett skriftligt,
+// oberoende verifierat tillstånd. Det räknas aldrig som 'bekräftad'.
 // Se docs/places-arkitektur.md och docs/scb-integration.md innan någon flagga ändras.
 
 export type LeadSourceId = 'google_places' | 'scb'
-export type LicenseStatus = 'overifierad' | 'bekräftad' | 'begränsad'
+export type LicenseStatus = 'overifierad' | 'muntligt_godkand' | 'bekräftad' | 'begränsad'
 
 export interface SourcePolicy {
   id: LeadSourceId
@@ -14,6 +16,8 @@ export interface SourcePolicy {
   /** Text som visas med sökresultaten */
   attribution: string
   licenseStatus: LicenseStatus
+  /** Vad licensstatusen bygger på (intern dokumentation, visas inte för användare) */
+  licenseNote?: string
   /** Får uppgifterna sparas i användarens leads? */
   store: boolean
   /** Får sparade uppgifter ingå i dataexporten? */
@@ -38,8 +42,11 @@ export const SOURCE_POLICIES: Record<LeadSourceId, SourcePolicy> = {
     id: 'scb',
     label: 'SCB:s allmänna företagsregister',
     attribution: 'Företagsuppgifter från SCB:s allmänna företagsregister',
-    licenseStatus: 'overifierad',
-    store: true, // användarvillkoren är inte granskade – se docs/scb-integration.md
+    licenseStatus: 'muntligt_godkand',
+    licenseNote: 'Ägaren uppger (2026-11-05) muntligt godkännande från SCB för kommersiell SaaS-användning, visning för betalande kunder, '
+      + 'lagring i 30 dagar, sparade leads, export och B2B-prospektering. Inte skriftligt bekräftat och inte oberoende verifierat. '
+      + 'Användarvillkoren i SCB:s registreringsportal är inte citerade – se docs/scb-integration.md.',
+    store: true,
     export: true,
     ai: true,
     termsUrl: 'https://www.scb.se/vara-tjanster/bestall-data-och-statistik/foretagsregistret/avgiftsfria-uppgifter-i-foretagsregistret/',

@@ -53,6 +53,16 @@ Källor: [SCB – API:et för SCB:s allmänna företagsregister](https://www.scb
 - Enskilda näringsidkare (personnummer) utesluts.
 - Webbplats lämnas tom. AI-rankning används inte för SCB-resultat.
 
+## Licensstatus
+
+`licenseStatus: 'muntligt_godkand'` i `lib/leads/sources.ts`. Ägaren uppger (2026-11-05) ett muntligt godkännande från SCB för:
+kommersiell SaaS-användning, visning för betalande kunder, lagring i 30 dagar (sökhistorik), sparade leads, export och
+B2B-prospektering. Godkännandet är **inte skriftligt och inte oberoende verifierat**, och användarvillkoren nedan är fortfarande
+inte citerade. Begär gärna en skriftlig bekräftelse (scbforetag@scb.se) och spara den med datum.
+
+Muntligt godkännande räknas inte som `bekräftad`. Sökhistoriken slås därför på separat med `ZOLTRA_SEARCH_HISTORY_UNVERIFIED=1`.
+Reklamspärr, spärrade kontaktuppgifter och uteslutning av enskilda näringsidkare gäller oavsett licensstatus.
+
 ## Måste verifieras manuellt
 
 1. **Användarvillkoren** godkänns i [Registreringsportalen](https://registreraafr.scb.se/) och har inte lästs. Kontrollera:
