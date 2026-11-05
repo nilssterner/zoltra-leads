@@ -25,7 +25,7 @@ export default function IntegritetPage() {
           <li><strong>Skydd mot missbruk:</strong> IP-adress och konto-id kopplat till hur många förfrågningar som görs inom en kort tid (till exempel inloggningsförsök, registreringar, sökningar och mejlförslag), en tillfällig markering medan en sökning eller ett mejlförslag pågår, samt antal sökningar och AI-anrop per konto och dag.</li>
           <li><strong>Företagsprofil:</strong> företagsnamn, vad du säljer, vilka kunder du vill nå och ort.</li>
           <li><strong>Användning:</strong> dina inställningar för mejlförslag, din plan, förbrukade krediter och antal sökningar.</li>
-          <li><strong>Innehåll du skapar:</strong> sökningar, mejlförslag och dina redigeringar i historiken samt sparade leads med status och anteckningar.</li>
+          <li><strong>Innehåll du skapar:</strong> sökningar och deras resultat (sökhistorik), mejlförslag och dina redigeringar i historiken samt sparade leads med status och anteckningar.</li>
           <li><strong>Skydd mot flera gratiskonton:</strong> ett hashvärde av din normaliserade e-postadress, beräknat med en hemlig nyckel (HMAC) så att det inte kan jämföras mot listor med kända e-postadresser.</li>
           <li><strong>Betalning och abonnemang:</strong> plan, abonnemangsstatus, betalda perioder, uppsägning och misslyckade betalningar, id-nummer hos Stripe för dig som kund och för abonnemanget, att du har bekräftat att du köper för ett företag, vilken version av abonnemangsvillkoren du godkände och när, samt belopp vid återbetalningar och tvister som hanteras manuellt.</li>
           <li><strong>Uppgifter du lämnar i betalningen:</strong> kortuppgifter, namn, faktureringsadress och momsregistreringsnummer anger du direkt hos Stripe. Zoltra tar inte emot och lagrar inte kortuppgifter.</li>
@@ -60,8 +60,9 @@ export default function IntegritetPage() {
           uppgifter från Google Places, till exempel adress, telefonnummer, webbplats och betyg.
         </p>
         <p>
-          Uppgifterna används för att visa sökresultat och skriva mejlförslag åt dig. De sparas bara om du själv sparar ett lead
-          eller använder uppgifterna i ett mejlförslag som hamnar i din historik.
+          Uppgifterna används för att visa sökresultat och skriva mejlförslag åt dig. Resultaten av dina sökningar, och de
+          kontaktuppgifter som hämtas till dem, sparas i din sökhistorik i 30 dagar så att du kan öppna dem igen. De sparas
+          också om du själv sparar ett lead eller använder uppgifterna i ett mejlförslag som hamnar i din historik.
         </p>
         <p>
           När du använder uppgifterna för att kontakta någon ansvarar du för att kontakten följer dataskyddsförordningen och
@@ -95,6 +96,7 @@ export default function IntegritetPage() {
         <ul>
           <li>Kontouppgifter, företagsprofil, inställningar, historik och sparade leads sparas så länge du har ett konto.</li>
           <li>Historiken innehåller högst dina 50 senaste mejlgenereringar. Äldre poster raderas automatiskt.</li>
+          <li>Sökhistoriken innehåller högst dina 20 senaste sökningar och raderas automatiskt efter 30 dagar. Du kan radera en sökning själv när som helst.</li>
           <li>En inloggningssession gäller i högst 30 dagar. Länkar för att bekräfta e-postadress gäller i 24 timmar och länkar för lösenordsåterställning i en timme.</li>
           <li>Uppgifter i skyddet mot för många förfrågningar (IP-adress och konto-id) rensas bort när de är äldre än ett dygn. Räknare för sökningar och AI-anrop per dag rensas bort när de är äldre än sju dagar.</li>
           <li>Hur länge felloggar sparas beror på driftleverantörens inställningar.</li>
@@ -125,7 +127,7 @@ export default function IntegritetPage() {
           <li>få ut uppgifter som du själv lämnat i ett maskinläsbart format (dataportabilitet).</li>
         </ul>
         <p>
-          I Zoltra kan du själv ändra din företagsprofil, ta bort sparade leads och rensa din historik. Under ditt konto kan du
+          I Zoltra kan du själv ändra din företagsprofil, ta bort sparade leads, radera sökningar och rensa din historik. Under ditt konto kan du
           ladda ner en kopia av dina uppgifter i JSON-format och radera kontot. Båda kräver att du anger ditt lösenord.
           Övriga begäranden skickar du till kontakt@zoltra.se.
         </p>

@@ -5,6 +5,7 @@ import { activeLeadSource } from '@/lib/leads/sources'
 import { getWorkplaceContact, ScbError } from '@/lib/leads/scb'
 import { safeError } from '@/lib/log'
 import { verifiedWebsite, extractEmail, extractPhone } from '@/lib/leads/websiteContact'
+import { saveSearchContact } from '@/lib/leadSearches'
 
 // Telefon och e-post för ETT arbetsställe ur SCB:s register, hämtas efter att sökresultatet visats.
 // Ingår i den redan betalda sökningen (inga krediter). Spärrar respekteras. Begränsat per konto.
@@ -17,7 +18,7 @@ export async function POST(req: NextRequest) {
   const limited = await enforceRateLimit([`scb-contact:${userId}`], 60, 10 * 60 * 1000)
   if (limited) return limited
 
-  const body = await req.json().catch(() => ({})) as { id?: unknown }
+  const body = await req.json().catch(() => ({})) as { id?: unknown; searchId?: unknown }
   const cfarNr = typeof body.id === 'string' && /^scb:\d{1,12}$/.test(body.id) ? Number(body.id.slice(4)) : null
   if (!cfarNr) return NextResponse.json({ error: 'Ogiltigt id.' }, { status: 400 })
   const started = Date.now()
@@ -25,6 +26,7 @@ export async function POST(req: NextRequest) {
     const contact = await getWorkplaceContact(cfarNr)
     if (!contact) {
       logLookup({ result: 'unavailable', ms: Date.now() - started })
+      await saveSearchContact(userId, body.searchId, 'scb', `scb:${cfarNr}`, { contactStatus: 'unavailable' })
       return NextResponse.json({ contactStatus: 'unavailable' })
     }
     const { name, orgNr, place, street, postNr, phone, email } = contact
@@ -55,6 +57,8 @@ export async function POST(req: NextRequest) {
       phone: `${phone.status}${phone.source ? `:${phone.source}` : ''}`, email: `${email.status}${email.source ? `:${email.source}` : ''}`,
       website: evidence ?? website.reason ?? 'missing',
     })
+    // Sparas i sökhistoriken om sökningen tillhör användaren (spärrade uppgifter är redan tomma)
+    await saveSearchContact(userId, body.searchId, 'scb', `scb:${cfarNr}`, { contactStatus: 'loaded', phone, email, website })
     return NextResponse.json({ contactStatus: 'loaded', phone, email, website })
   } catch (err) {
     if (err instanceof ScbError) console.error('[zoltra] SCB-fel (kontakt):', { status: err.status, message: err.message, path: err.path })

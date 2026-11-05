@@ -4,7 +4,9 @@ import LeadForm from '@/components/LeadForm'
 import ResultCards from '@/components/ResultCards'
 import LeadCard from '@/components/LeadCard'
 import { sourcePolicy } from '@/lib/leads/sources'
-import { findSelectedLead, buildLeadContext, savedLeadPayload, enrichedAfterSave } from '@/lib/leads/selection'
+import { findSelectedLead, buildLeadContext, savedLeadPayload, enrichedAfterSave, applyContact, restoreSearchLeads } from '@/lib/leads/selection'
+import SearchHistory from '@/components/SearchHistory'
+import type { LeadSearchSummary } from '@/lib/leadSearches'
 import HistoryPanel from '@/components/HistoryPanel'
 import Hero from '@/components/Hero'
 import Benefits from '@/components/Benefits'
@@ -95,6 +97,10 @@ export default function Home() {
   const [currentHistoryId, setCurrentHistoryId] = useState<string | null>(null)
   const [currentSelection, setCurrentSelection] = useState<HistoryEntry['selected']>(null)
   const [savedLeadIds, setSavedLeadIds] = useState<Set<string>>(new Set())
+  // Sökhistorik (30 dagar) och den sökning som visas just nu (kontaktuppgifter sparas till den)
+  const [searchHistory, setSearchHistory] = useState<LeadSearchSummary[]>([])
+  const [currentSearchId, setCurrentSearchId] = useState<string | null>(null)
+  const [historyBusyId, setHistoryBusyId] = useState<string | null>(null)
   // Valt lead (unikt id – flera arbetsställen kan ha samma namn)
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null)
   // Leads som sparades medan kontaktuppgifterna hämtades; uppdateras i pipelinen när uppgifterna kommit
@@ -288,14 +294,48 @@ export default function Home() {
     return () => clearTimeout(timer)
   }, [formData.leadIndustry, formData.targetAudience, user?.id])
 
+  const loadSearchHistory = async () => {
+    const res = await fetch('/api/searches').catch(() => null)
+    const data = res?.ok ? await res.json().catch(() => null) : null
+    setSearchHistory(Array.isArray(data?.searches) ? data.searches : [])
+  }
+  useEffect(() => {
+    if (user) void loadSearchHistory()
+    else { setSearchHistory([]); setCurrentSearchId(null) }
+  }, [user?.id])
+
+  /** Öppnar en tidigare sökning: inga krediter och inga nya uppslag (kontaktuppgifter visas om de hämtades då). */
+  const handleOpenSearch = async (id: string) => {
+    setHistoryBusyId(id)
+    setError(null)
+    const res = await fetch(`/api/searches/${encodeURIComponent(id)}`).catch(() => null)
+    const data = res?.ok ? await res.json().catch(() => null) : null
+    setHistoryBusyId(null)
+    if (!data) { setError('Sökningen kunde inte öppnas. Den kan ha raderats eller vara äldre än 30 dagar.'); void loadSearchHistory(); return }
+    setResult(null)
+    setLeadResults(restoreSearchLeads(data.results, data.contacts ?? {}))
+    setLeadSummary(`${data.message} (sökning från ${new Date(data.createdAt).toLocaleDateString('sv-SE')})`)
+    setSourceUpdatedAt(null)
+    setCurrentSearchId(data.id)
+  }
+
+  const handleDeleteSearch = async (id: string) => {
+    setHistoryBusyId(id)
+    const res = await fetch(`/api/searches/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => null)
+    setHistoryBusyId(null)
+    if (!res?.ok && res?.status !== 404) { setError('Sökningen kunde inte raderas just nu. Försök igen.'); return }
+    setSearchHistory(prev => prev.filter(s => s.id !== id))
+    if (currentSearchId === id) setCurrentSearchId(null)
+  }
+
   // SCB: hämta telefon och e-post efter att resultatet visats, två företag åt gången
-  const loadContacts = async (leads: LeadResult[]) => {
+  const loadContacts = async (leads: LeadResult[], searchId: string | null = null) => {
     const queue = leads.filter(l => l.sourceId === 'scb' && l.contactStatus === 'pending')
     // Efter ett tillfälligt fel som inte ska prövas igen (lång Retry-After) görs inga fler uppslag i denna omgång
     let stopped = false
     const lookup = async (id: string) => {
       for (let attempt = 0; ; attempt++) {
-        const res = await fetch('/api/find-leads/contact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }).catch(() => null)
+        const res = await fetch('/api/find-leads/contact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, searchId }) }).catch(() => null)
         if (res?.ok) return { data: await res.json().catch(() => null), failed: false }
         const delay = res ? contactRetryDelayMs(res.status, res.headers.get('retry-after'), attempt) : null
         if (delay === null) {
@@ -309,12 +349,7 @@ export default function Home() {
       for (let lead = queue.shift(); lead; lead = queue.shift()) {
         const id = lead.id
         const { data, failed } = stopped ? { data: null, failed: true } : await lookup(id)
-        setLeadResults(prev => prev.map(l => l.id !== id ? l : data?.contactStatus === 'loaded'
-          ? { ...l, contactStatus: 'loaded', phone: data.phone.value ?? '', phoneStatus: data.phone.status, phoneSource: data.phone.source, phoneScope: data.phone.scope,
-              email: data.email.value, emailStatus: data.email.status, emailSource: data.email.source, emailScope: data.email.scope,
-              website: data.website?.value ?? '', websiteSource: data.website?.source, websiteStatus: data.website?.value ? data.website.status : undefined,
-              websiteReason: data.website?.value ? undefined : data.website?.reason }
-          : { ...l, contactStatus: failed ? 'failed' : 'unavailable' }))
+        setLeadResults(prev => prev.map(l => l.id !== id ? l : applyContact(l, data, failed)))
       }
     }
     await Promise.all([worker(), worker()])
@@ -323,6 +358,7 @@ export default function Home() {
   const handleFindLeads = async () => {
     setError(null)
     setLeadResults([])
+    setCurrentSearchId(null)
     setLeadSummary(null)
     setResult(null)
 
@@ -357,7 +393,9 @@ export default function Home() {
       setLeadResults(hasLeads ? data.leads : [])
       setLeadSummary(data.message || null)
       setSourceUpdatedAt(data.sourceUpdatedAt ?? null)
-      if (hasLeads) void loadContacts(data.leads)
+      setCurrentSearchId(data.searchId ?? null)
+      if (data.searchId) void loadSearchHistory()
+      if (hasLeads) void loadContacts(data.leads, data.searchId ?? null)
       if (!hasLeads) { setError('Inga leads hittades i det här området. Prova ett större avstånd eller en annan bransch.'); return }
     } catch {
       setError('Kunde inte ansluta till servern. Kontrollera din internetanslutning och försök igen.')
@@ -800,6 +838,10 @@ export default function Home() {
                     <Spinner />
                     <p className="text-sm text-center">Söker företag i SCB:s företagsregister…</p>
                   </div>
+                )}
+                {!loading && (
+                  <SearchHistory searches={searchHistory} onOpen={handleOpenSearch} onDelete={handleDeleteSearch}
+                    currentId={currentSearchId} busyId={historyBusyId} />
                 )}
                 {!loading && leadResults.length > 0 && (
                   <>

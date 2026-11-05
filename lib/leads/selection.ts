@@ -34,3 +34,31 @@ export function savedLeadPayload(lead: LeadResult) {
 export function enrichedAfterSave(leads: LeadResult[], savedWhilePending: ReadonlySet<string>): LeadResult[] {
   return leads.filter(l => savedWhilePending.has(l.id) && l.contactStatus === 'loaded')
 }
+
+type Field<S> = { value: string | null; status: S; source?: 'scb' | 'website'; scope?: 'workplace' | 'company' }
+/** Svaret från kontaktuppslaget (/api/find-leads/contact), som det också sparas i sökhistoriken. */
+export interface ContactResponse {
+  contactStatus: 'loaded' | 'unavailable'
+  phone: Field<NonNullable<LeadResult['phoneStatus']>>
+  email: Field<NonNullable<LeadResult['emailStatus']>>
+  website?: { value: string | null; status: 'verified' | 'unconfirmed' | 'missing'; source?: 'website'; reason?: string }
+}
+
+/** Kontaktuppslagets svar (eller null vid fel) tillämpat på ett lead. */
+export function applyContact(lead: LeadResult, data: ContactResponse | null, failed = false): LeadResult {
+  if (data?.contactStatus !== 'loaded') return { ...lead, contactStatus: data?.contactStatus === 'unavailable' ? 'unavailable' : failed ? 'failed' : 'unavailable' }
+  return {
+    ...lead, contactStatus: 'loaded', phone: data.phone.value ?? '', phoneStatus: data.phone.status, phoneSource: data.phone.source, phoneScope: data.phone.scope,
+    email: data.email.value, emailStatus: data.email.status, emailSource: data.email.source, emailScope: data.email.scope,
+    website: data.website?.value ?? '', websiteSource: data.website?.source, websiteStatus: data.website?.value && data.website.status !== 'missing' ? data.website.status : undefined,
+    websiteReason: data.website?.value ? undefined : data.website?.reason,
+  }
+}
+
+/** Leads från en sparad sökning med de kontaktuppgifter som hämtades då. Övriga hämtas inte på nytt. */
+export function restoreSearchLeads(results: LeadResult[], contacts: Record<string, unknown>): LeadResult[] {
+  return results.map(lead => {
+    const stored = contacts[lead.id] as ContactResponse | undefined
+    return stored ? applyContact(lead, stored) : { ...lead, contactStatus: lead.sourceId === 'scb' ? 'not_loaded' : lead.contactStatus }
+  })
+}

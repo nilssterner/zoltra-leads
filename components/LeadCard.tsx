@@ -68,6 +68,7 @@ export default function LeadCard({ lead, onSelect, onSave, saved = false }: Lead
         {lead.distanceKm != null && <span title="Beräknat fågelvägen från staden">≈ {lead.distanceKm.toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km bort (beräknat)</span>}
         {scb && lead.contactStatus === 'pending' && <span className="italic">Hämtar kontaktuppgifter…</span>}
         {scb && lead.contactStatus === 'unavailable' && <span className="italic">Kontaktuppgifter lämnas inte ut för detta arbetsställe</span>}
+        {scb && lead.contactStatus === 'not_loaded' && <span className="italic">Kontaktuppgifterna hämtades inte vid sökningen</span>}
         {scb && lead.contactStatus === 'failed' && <span className="italic">Kontaktuppgifterna kunde inte hämtas just nu – försök igen senare</span>}
         {lead.phone && <span>{lead.phone} {scb && <SourceTag source={lead.phoneSource} status={lead.phoneStatus} scope={lead.phoneScope} />}</span>}
         {scb && lead.contactStatus === 'loaded' && !lead.phone && (lead.phoneStatus === 'missing' || lead.phoneStatus === 'blocked') && <span className="italic">{PHONE_TEXT[lead.phoneStatus]}</span>}

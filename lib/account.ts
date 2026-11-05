@@ -2,6 +2,7 @@ import { sourcePolicy } from '@/lib/leads/sources'
 import { NextRequest } from 'next/server'
 import { auth } from '@/lib/auth'
 import { pool, query } from '@/lib/db'
+import { exportLeadSearches } from '@/lib/leadSearches'
 
 // Kontohantering: återautentisering, export av egna uppgifter och radering av konto.
 
@@ -37,6 +38,8 @@ export async function exportUserData(userId: string) {
     // Källans policy styr om sparade uppgifter ingår i exporten (lib/leads/sources.ts)
     savedLeads: (await all(`SELECT id, name, email, company, status, notes, place_id, website, phone, address, source, created_at, updated_at FROM lead_contacts WHERE user_id = $1 ORDER BY created_at`))
       .filter(row => !row.place_id || sourcePolicy(row.source).export),
+    // Sökhistorik (30 dagar), bara källor vars policy tillåter export
+    leadSearches: await exportLeadSearches(userId),
     sessions: await all(`SELECT "createdAt" AS created_at, "expiresAt" AS expires_at, "ipAddress" AS ip_address, "userAgent" AS user_agent FROM sessions WHERE "userId" = $1 ORDER BY "createdAt" DESC`),
     acceptedTerms: await all(`SELECT document, version, accepted_at FROM terms_acceptances WHERE user_id = $1 ORDER BY accepted_at`),
     connectedMailAccounts: await all(`SELECT provider, email, created_at FROM connected_accounts WHERE user_id = $1`),

@@ -1,0 +1,128 @@
+import { query, queryOne } from '@/lib/db'
+import { sourcePolicy, type LeadSourceId } from '@/lib/leads/sources'
+import type { LeadResult } from '@/lib/types'
+
+// Sökhistorik (tabellen lead_searches): genomförda leadsökningar och resultat, så att de kan öppnas igen
+// utan krediter eller nya anrop. Sparas i 30 dagar, högst 20 per konto, och bara för källor vars policy
+// tillåter lagring (lib/leads/sources.ts). Alla frågor är begränsade till den inloggade användaren.
+//
+// Skydd: en källa vars villkor inte är granskade (licenseStatus 'overifierad') får INTE lagras i sökhistoriken
+// enbart för att store är true. Det kräver ett uttryckligt beslut: ZOLTRA_SEARCH_HISTORY_UNVERIFIED=1.
+// Sparade leads (som användaren väljer själv) påverkas inte.
+
+export const SEARCH_RETENTION_DAYS = 30
+const MAX_SEARCHES_PER_USER = 20
+const RETAINED = `created_at >= NOW() - INTERVAL '${SEARCH_RETENTION_DAYS} days'`
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export interface LeadSearchParams {
+  leadIndustry: string
+  searchCity: string
+  searchRadiusKm: number | null
+  branches: { kod: string; namn: string }[]
+}
+
+export interface LeadSearchSummary { id: string; createdAt: string; params: LeadSearchParams; message: string; count: number }
+export interface LeadSearch extends LeadSearchSummary {
+  source: LeadSourceId
+  results: LeadResult[]
+  /** Hämtade kontaktuppgifter per lead-id, i samma form som kontaktuppslaget svarar */
+  contacts: Record<string, unknown>
+}
+
+interface Row { id: string; source: LeadSourceId; params: LeadSearchParams; message: string; results: LeadResult[]; contacts: Record<string, unknown>; count: number; created_at: Date }
+
+/** Får källans resultat lagras i sökhistoriken? store krävs, och för ogranskad licens även ett uttryckligt beslut. */
+export function searchHistoryAllowed(source: LeadSourceId): boolean {
+  const policy = sourcePolicy(source)
+  if (!policy.store) return false
+  return policy.licenseStatus === 'bekräftad' || process.env.ZOLTRA_SEARCH_HISTORY_UNVERIFIED === '1'
+}
+
+const toSummary = (row: Row): LeadSearchSummary => ({
+  id: row.id, createdAt: new Date(row.created_at).toISOString(), params: row.params, message: row.message, count: Number(row.count),
+})
+
+/** Tar bort sökningar äldre än 30 dagar (alla konton) och, med userId, allt utöver de 20 senaste för kontot. */
+export async function pruneLeadSearches(userId?: string): Promise<void> {
+  await query(`DELETE FROM lead_searches WHERE NOT (${RETAINED})`)
+  if (userId) {
+    await query(
+      `DELETE FROM lead_searches WHERE user_id = $1 AND id NOT IN (
+         SELECT id FROM lead_searches WHERE user_id = $1 ORDER BY created_at DESC LIMIT ${MAX_SEARCHES_PER_USER})`,
+      [userId]
+    )
+  }
+}
+
+/** Sparar en genomförd sökning. Returnerar id, eller null om källan inte får lagras eller sparandet misslyckades (sökningen gäller ändå). */
+export async function saveLeadSearch(userId: string, source: LeadSourceId, params: LeadSearchParams, message: string, results: LeadResult[]): Promise<string | null> {
+  if (!searchHistoryAllowed(source)) return null
+  try {
+    const row = await queryOne<{ id: string }>(
+      'INSERT INTO lead_searches (user_id, source, params, message, results) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+      [userId, source, JSON.stringify({
+        leadIndustry: params.leadIndustry.slice(0, 300), searchCity: params.searchCity.slice(0, 100),
+        searchRadiusKm: params.searchRadiusKm, branches: params.branches.slice(0, 5),
+      }), message.slice(0, 500), JSON.stringify(results)]
+    )
+    await pruneLeadSearches(userId)
+    return row?.id ?? null
+  } catch (err) {
+    console.error('[zoltra] Kunde inte spara sökhistorik:', (err as Error)?.message)
+    return null
+  }
+}
+
+export async function listLeadSearches(userId: string): Promise<LeadSearchSummary[]> {
+  const rows = await query<Row>(
+    `SELECT id, source, params, message, jsonb_array_length(results) AS count, created_at FROM lead_searches
+     WHERE user_id = $1 AND ${RETAINED} ORDER BY created_at DESC LIMIT ${MAX_SEARCHES_PER_USER}`,
+    [userId]
+  )
+  return rows.filter(row => searchHistoryAllowed(row.source)).map(toSummary)
+}
+
+/** En egen sökning med resultat. Null om den inte finns, tillhör någon annan, är för gammal eller källan inte får lagras. */
+export async function getLeadSearch(userId: string, id: string): Promise<LeadSearch | null> {
+  if (!UUID.test(id)) return null
+  const row = await queryOne<Row>(
+    `SELECT id, source, params, message, results, contacts, jsonb_array_length(results) AS count, created_at FROM lead_searches
+     WHERE id = $1 AND user_id = $2 AND ${RETAINED}`,
+    [id, userId]
+  )
+  if (!row || !searchHistoryAllowed(row.source)) return null
+  return { ...toSummary(row), source: row.source, results: row.results, contacts: row.contacts }
+}
+
+export async function deleteLeadSearch(userId: string, id: string): Promise<boolean> {
+  if (!UUID.test(id)) return false
+  return Boolean(await queryOne('DELETE FROM lead_searches WHERE id = $1 AND user_id = $2 RETURNING id', [id, userId]))
+}
+
+/**
+ * Sparar hämtade kontaktuppgifter för ett lead i en egen sökning. Uppdateras bara om sökningen tillhör användaren,
+ * finns kvar och innehåller leadet. Fel påverkar aldrig kontaktuppslaget.
+ */
+export async function saveSearchContact(userId: string, searchId: unknown, source: LeadSourceId, leadId: string, contact: unknown): Promise<void> {
+  if (typeof searchId !== 'string' || !UUID.test(searchId) || !searchHistoryAllowed(source)) return
+  try {
+    await query(
+      `UPDATE lead_searches SET contacts = contacts || jsonb_build_object($3::text, $4::jsonb)
+       WHERE id = $1 AND user_id = $2 AND source = $5 AND ${RETAINED} AND results @> jsonb_build_array(jsonb_build_object('id', $3::text))`,
+      [searchId, userId, leadId, JSON.stringify(contact), source]
+    )
+  } catch (err) {
+    console.error('[zoltra] Kunde inte spara kontaktuppgifter i sökhistoriken:', (err as Error)?.message)
+  }
+}
+
+/** Sökhistorik i dataexporten, bara för källor vars policy tillåter export. */
+export async function exportLeadSearches(userId: string) {
+  const rows = await query<Row>(
+    `SELECT id, source, params, message, results, contacts, created_at FROM lead_searches WHERE user_id = $1 ORDER BY created_at DESC`,
+    [userId]
+  )
+  return rows.filter(row => sourcePolicy(row.source).export)
+    .map(row => ({ id: row.id, source: row.source, params: row.params, message: row.message, results: row.results, contacts: row.contacts, created_at: row.created_at }))
+}

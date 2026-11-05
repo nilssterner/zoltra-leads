@@ -4,6 +4,7 @@ import { suggestIndustries } from '@/lib/searchSuggestions'
 import { randomUUID } from 'crypto'
 import { findKommun, findNaringsgrenar, resolveNaringsgrenar, registerUpdatedAt, searchScbWorkplaces, ScbError, scbUsesMock } from '@/lib/leads/scb'
 import { callCounter, logApiCosts, costMode } from '@/lib/apiCosts'
+import { saveLeadSearch } from '@/lib/leadSearches'
 
 // Leadsökning mot SCB:s företagsregister med samma kreditregler som Google Places-sökningen:
 // 10 krediter dras bara när en sökning faktiskt genomförs och återförs vid tekniska fel.
@@ -105,7 +106,11 @@ async function search(userId: string, body: Body): Promise<NextResponse> {
     const message = leads.length
       ? `Hittade ${leads.length} arbetsställen i ${area}${truncated ? ' (urvalet är begränsat – förfina branschen för fler träffar)' : ''}`
       : `Inga arbetsställen hittades i ${area} för vald bransch.`
-    return NextResponse.json({ leads, message, isMock: false, quota: reserved.quota, source: 'scb', sourceUpdatedAt: updatedAt, branches: sni })
+    // Sökhistorik (om källans policy tillåter lagring) – ett fel här påverkar inte sökningen
+    const searchId = await saveLeadSearch(userId, 'scb', {
+      leadIndustry: terms.join(', '), searchCity: city, searchRadiusKm: radius, branches: sni.map(({ kod, namn }) => ({ kod, namn })),
+    }, message, leads)
+    return NextResponse.json({ leads, message, isMock: false, quota: reserved.quota, source: 'scb', sourceUpdatedAt: updatedAt, branches: sni, searchId })
   } catch (err) {
     if (err instanceof SearchTimeoutError) {
       console.error('[zoltra] SCB-sökningen avbröts efter tidsgränsen', { radius: body.searchRadiusKm, branscher: sni.length })

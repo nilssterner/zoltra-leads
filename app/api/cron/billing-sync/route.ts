@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getStripe, logStripeError } from '@/lib/billing/config'
 import { syncStripeEvents } from '@/lib/billing/sync'
+import { pruneLeadSearches } from '@/lib/leadSearches'
 
 // Daglig avstämning (Vercel Cron, vercel.json): hämtar Stripe-händelser som webhooken missade – t.ex. en förnyelse
 // för en användare som inte loggar in – och tillämpar dem med webhookens logik. Idempotent (stripe_events).
@@ -15,6 +16,8 @@ export async function GET(req: NextRequest) {
   if (!secret || req.headers.get('authorization') !== `Bearer ${secret}`) {
     return NextResponse.json({ error: 'Ej auktoriserat' }, { status: 401 })
   }
+  // Sökhistorik äldre än 30 dagar raderas även för konton som inte söker igen
+  await pruneLeadSearches().catch(err => console.error('[zoltra] Gallring av sökhistorik misslyckades:', (err as Error)?.message))
   const stripe = getStripe()
   if (!stripe) return NextResponse.json({ synced: false })
   try {
