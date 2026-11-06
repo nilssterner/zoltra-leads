@@ -1,7 +1,7 @@
 import { isMockMode } from '@/lib/mockMode'
 import { mockScbResponse } from '@/lib/mock/scb'
 import { callCounter } from '@/lib/apiCosts'
-import { rateLimit } from '@/lib/rateLimit'
+import { queryOne } from '@/lib/db'
 // Kommunernas ungefärliga mittpunkt [lat, lon] per kommunkod. Källa: Wikidata (CC0), P525 och P625, hämtad 2026-10-31.
 import KOMMUN_COORDS from '@/lib/leads/kommun-coords.json'
 import type { LeadResult } from '@/lib/types'
@@ -27,8 +27,11 @@ const DEFAULT_TIMEOUT_MS = 15_000
 const SCAN_DEADLINE_MS = 60_000
 // Detaljuppslag (telefon/e-post) görs inte efter så här lång total tid – hela sökningen ryms då i maxDuration (120 s)
 const DETAILS_DEADLINE_MS = 80_000
-// Gemensamt tak för alla serverinstanser (SCB tillåter 5 anrop/s per nyckel)
-const GLOBAL_CALLS_PER_SECOND = 4
+// Gemensam takt för alla serverinstanser (SCB tillåter 5 anrop/s per nyckel): minst 300 ms mellan anropen,
+// alltså högst 4 anrop inom varje sekund (även över fönstergränser) och i snitt ≈ 3,3 per sekund
+const GLOBAL_SPACING_MS = 300
+// Längre väntan i kön än så här ger ett tillfälligt fel i stället för ett sent anrop
+const GLOBAL_MAX_WAIT_MS = 10_000
 
 export class ScbError extends Error {
   /** status 0 = inget HTTP-svar (tidsgräns eller nätverksfel). path innehåller aldrig nyckeln. */
@@ -37,6 +40,23 @@ export class ScbError extends Error {
   }
   /** Tillfälligt fel (för många anrop, serverfel, inget svar) – kan prövas igen senare. */
   get temporary(): boolean { return this.status === 0 || this.status === 429 || this.status >= 500 }
+}
+
+/** Zoltras egen kö (inte SCB) var full – path för att skilja den från SCB:s 429 i loggarna */
+const THROTTLE_PATH = 'zoltra:throttle'
+
+/**
+ * Orsakskod för loggar: throttled = Zoltras egen takt, rate_limited = SCB:s 429, auth = nyckeln nekad/spärrad (401/403),
+ * timeout, network, server_error (5xx), http_error (övriga 4xx), config (nyckel saknas), internal (inte ett SCB-fel).
+ */
+export function scbErrorKind(err: unknown): string {
+  if (!(err instanceof ScbError)) return 'internal'
+  if (err.status === 429) return err.path === THROTTLE_PATH ? 'throttled' : 'rate_limited'
+  if (err.status === 401 || err.status === 403) return 'auth'
+  if (err.status >= 500) return 'server_error'
+  if (err.status > 0) return 'http_error'
+  if (err.message.includes('SCB_API_KEY')) return 'config'
+  return err.message.includes('tidsgräns') ? 'timeout' : 'network'
 }
 
 // ─── Svarsformat enligt OpenAPI-specifikationen ────────────────────────────
@@ -91,19 +111,29 @@ export function scbUsesMock(): boolean {
   return isMockMode() && (!process.env.SCB_API_KEY || process.env.ZOLTRA_SCB_MOCK === '1')
 }
 
-/** Väntar på en ledig plats i det gemensamma taket (databasen). Ger upp efter ca 5 s. */
+/**
+ * Reserverar nästa lediga tid i den gemensamma takten (databasen) och väntar till dess. Varje reservation ligger
+ * minst GLOBAL_SPACING_MS efter den förra, oavsett serverinstans – till skillnad från ett fast fönster kan
+ * anrop inte klumpas ihop vid fönstergränsen. Ingen avfrågning: en databasfråga per anrop.
+ */
 async function globalSlot(): Promise<void> {
-  for (let attempt = 0; attempt < 20; attempt++) {
-    try {
-      if ((await rateLimit(['scb:global'], GLOBAL_CALLS_PER_SECOND, 1000)).ok) return
-    } catch (err) {
-      // Databasen nås inte: den lokala takten gäller fortfarande
-      console.error('[zoltra] SCB-takt kunde inte kontrolleras:', (err as Error)?.message)
-      return
-    }
-    await new Promise(resolve => setTimeout(resolve, 250))
+  let waitMs: number
+  try {
+    const row = await queryOne<{ wait_ms: number }>(
+      `INSERT INTO api_rate_limits (key, window_start, count) VALUES ('scb:slot', clock_timestamp(), 1)
+       ON CONFLICT (key) DO UPDATE SET count = 1,
+         window_start = GREATEST(api_rate_limits.window_start + $1::interval, clock_timestamp())
+       RETURNING GREATEST(0, CEIL(EXTRACT(EPOCH FROM (window_start - clock_timestamp())) * 1000))::int AS wait_ms`,
+      [`${GLOBAL_SPACING_MS} milliseconds`]
+    )
+    waitMs = Number(row?.wait_ms ?? 0)
+  } catch (err) {
+    // Databasen nås inte: den lokala takten gäller fortfarande
+    console.error('[zoltra] SCB-takt kunde inte kontrolleras:', (err as Error)?.message)
+    return
   }
-  throw new ScbError(429, 'SCB-anropen begränsas av Zoltra (för många samtidiga sökningar)')
+  if (waitMs > GLOBAL_MAX_WAIT_MS) throw new ScbError(429, 'SCB-anropen begränsas av Zoltra (för många samtidiga sökningar)', THROTTLE_PATH, '', Math.ceil(waitMs / 1000))
+  if (waitMs > 0) await new Promise(resolve => setTimeout(resolve, waitMs))
 }
 
 export async function scbGet<T>(path: string): Promise<T> {

@@ -114,6 +114,8 @@ export default function Home() {
   const savedWhilePending = useRef<Set<string>>(new Set())
   // Pågående omgång av kontaktuppslag; räknas upp när de visade resultaten byts eller töms, så att äldre uppslag avbryts
   const contactRun = useRef(0)
+  // Behörigheten från den senaste sökningen (24 h); öppnade sökningar använder sökhistoriken i stället
+  const contactGrantRef = useRef<string | null>(null)
   // Har användaren själv ändrat de föreslagna branscherna i steg 2?
   const [industryEdited, setIndustryEdited] = useState(false)
   const { data: session } = authClient.useSession()
@@ -323,6 +325,7 @@ export default function Home() {
     if (!data) { setError('Sökningen kunde inte öppnas. Den kan ha raderats eller vara äldre än 30 dagar.'); void loadSearchHistory(); return }
     setResult(null)
     contactRun.current++
+    contactGrantRef.current = null
     setLeadResults(restoreSearchLeads(data.results, data.contacts ?? {}))
     setLeadSummary(`${data.message} (sökning från ${new Date(data.createdAt).toLocaleDateString('sv-SE')})`)
     setSourceUpdatedAt(null)
@@ -361,8 +364,8 @@ export default function Home() {
   }
 
   // SCB: hämta telefon och e-post efter att resultatet visats, två företag åt gången
-  const loadContacts = async (leads: LeadResult[], searchId: string | null = null, grant: string | null = null) => {
-    const run = ++contactRun.current
+  // run: en ny omgång (standard) avbryter pågående uppslag; ett nytt försök för ett lead använder den pågående
+  const loadContacts = async (leads: LeadResult[], searchId: string | null = null, grant: string | null = null, run = ++contactRun.current) => {
     const queue = leads.filter(l => l.sourceId === 'scb' && l.contactStatus === 'pending')
     // Efter ett tillfälligt fel som inte ska prövas igen (lång Retry-After) görs inga fler uppslag i denna omgång
     let stopped = false
@@ -395,9 +398,19 @@ export default function Home() {
     await Promise.all([worker(), worker()])
   }
 
+  // Nytt kontaktuppslag för ETT lead (knappen i kortet), utan ny sökning och utan krediter: behörigheten från
+  // sökningen eller den egna sparade sökningen. Kortet visar "Hämtar…" under tiden, så varje klick ger ett anrop.
+  const retryContact = (lead: LeadResult) => {
+    if (lead.sourceId !== 'scb' || (lead.contactStatus !== 'failed' && lead.contactStatus !== 'not_loaded')) return
+    const pending: LeadResult = { ...lead, contactStatus: 'pending' }
+    setLeadResults(prev => prev.map(l => l.id === lead.id ? pending : l))
+    void loadContacts([pending], currentSearchIdRef.current, contactGrantRef.current, contactRun.current)
+  }
+
   const handleFindLeads = async () => {
     setError(null)
     contactRun.current++
+    contactGrantRef.current = null
     setLeadResults([])
     setCurrentSearchId(null)
     setLeadSummary(null)
@@ -436,6 +449,7 @@ export default function Home() {
       setSourceUpdatedAt(data.sourceUpdatedAt ?? null)
       setCurrentSearchId(data.searchId ?? null)
       if (data.searchId) void loadSearchHistory()
+      contactGrantRef.current = data.contactGrant ?? null
       if (hasLeads) void loadContacts(data.leads, data.searchId ?? null, data.contactGrant ?? null)
       if (!hasLeads) { setError('Inga leads hittades i det här området. Prova ett större avstånd eller en annan bransch.'); return }
     } catch {
@@ -896,7 +910,7 @@ export default function Home() {
                       <p className="text-xs text-slate-500">{leadResults[0].sourceId === 'scb' ? 'Störst först (storleksklass)' : 'Sorterade efter relevans'}</p>
                     </div>
                     {leadResults.map((lead, i) => (
-                      <LeadCard key={lead.id || i} lead={lead} onSelect={handleSelectLead} onSave={handleSaveLead} saved={savedLeadIds.has(lead.id)} />
+                      <LeadCard key={lead.id || i} lead={lead} onSelect={handleSelectLead} onSave={handleSaveLead} saved={savedLeadIds.has(lead.id)} onRetryContact={retryContact} />
                     ))}
                     {/* Källans attribuering (krävs för Google Places när data visas utan Google-karta) */}
                     <p className="text-xs text-slate-500 text-right">

@@ -6,6 +6,8 @@ interface LeadCardProps {
   onSelect?: (lead: LeadResult) => void
   onSave?: (lead: LeadResult) => void
   saved?: boolean
+  /** SCB: nytt kontaktuppslag för ett lead vars uppgifter misslyckades eller inte hämtades (ett anrop per klick) */
+  onRetryContact?: (lead: LeadResult) => void
 }
 
 // Märkning: registeruppgifter = "Källa: SCB", AI:ns relevansmotivering = "AI-bedömning", beräknade värden märks,
@@ -32,7 +34,7 @@ function SourceTag({ source, status, scope }: { source?: 'scb' | 'website'; stat
   )
 }
 
-export default function LeadCard({ lead, onSelect, onSave, saved = false }: LeadCardProps) {
+export default function LeadCard({ lead, onSelect, onSave, saved = false, onRetryContact }: LeadCardProps) {
   const scb = lead.sourceId === 'scb'
   return (
     <div className={`rounded-xl border p-4 transition ${lead.isBestMatch ? 'border-blue-200 bg-blue-50' : 'border-slate-200 bg-white'}`}>
@@ -71,6 +73,12 @@ export default function LeadCard({ lead, onSelect, onSave, saved = false }: Lead
         {scb && lead.contactStatus === 'not_loaded' && <span className="italic">Kontaktuppgifterna hämtades inte vid sökningen</span>}
         {scb && lead.contactStatus === 'forbidden' && <span className="italic">Kontaktuppgifterna kan inte längre hämtas för den här sökningen – behörigheten gäller i 24 timmar. Gör en ny sökning för att hämta dem.</span>}
         {scb && lead.contactStatus === 'failed' && <span className="italic">Kontaktuppgifterna kunde inte hämtas just nu – försök igen senare</span>}
+        {scb && onRetryContact && (lead.contactStatus === 'failed' || lead.contactStatus === 'not_loaded') && (
+          <button type="button" onClick={() => onRetryContact(lead)} aria-label={`Hämta kontaktuppgifter för ${lead.name}`}
+            className="font-medium text-blue-600 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded">
+            {lead.contactStatus === 'failed' ? 'Försök igen' : 'Hämta kontaktuppgifter'}
+          </button>
+        )}
         {lead.phone && <span>{lead.phone} {scb && <SourceTag source={lead.phoneSource} status={lead.phoneStatus} scope={lead.phoneScope} />}</span>}
         {scb && lead.contactStatus === 'loaded' && !lead.phone && (lead.phoneStatus === 'missing' || lead.phoneStatus === 'blocked') && <span className="italic">{PHONE_TEXT[lead.phoneStatus]}</span>}
         {lead.email && (

@@ -232,7 +232,9 @@ export type SiteResult =
   | { url: null; reason: 'no_company_email' | 'no_domain' | 'not_reachable' | 'not_confirmed' }
 
 // Nya kandidater prövas inte efter så här lång tid (varje hämtning har dessutom egen tidsgräns)
-const WEBSITE_DEADLINE_MS = 20_000
+const WEBSITE_DEADLINE_MS = 15_000
+// Hård gräns för hela webbplatssteget i kontaktuppslaget (en kandidat kan ta längre tid än WEBSITE_DEADLINE_MS)
+const WEBSITE_BUDGET_MS = 20_000
 
 /**
  * Webbplats för ett företag. Kandidat: domänen i e-posten som är registrerad hos SCB, annars högst fyra domäner
@@ -278,4 +280,23 @@ export async function verifiedWebsite(email: string | null, name: string, orgNr:
     reason = 'not_confirmed'
   }
   return { url: null, reason }
+}
+
+/**
+ * Webbplatssteget inom tidsgränsen. Fel och tidsgräns ger ingen webbplats (inget gissas), aldrig ett misslyckat
+ * uppslag – SCB:s uppgifter skickas ändå. failure anger varför (för loggen).
+ */
+export async function websiteWithinBudget(lookup: () => Promise<SiteResult>, budgetMs = WEBSITE_BUDGET_MS): Promise<SiteResult | { url: null; reason: 'not_reachable'; failure: 'timeout' | 'error' }> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<{ url: null; reason: 'not_reachable'; failure: 'timeout' }>(resolve => {
+    timer = setTimeout(() => resolve({ url: null, reason: 'not_reachable', failure: 'timeout' }), budgetMs)
+  })
+  try {
+    return await Promise.race([lookup(), timeout])
+  } catch (err) {
+    console.error('[zoltra] Webbplatssteget misslyckades:', (err as Error)?.name ?? 'okänt fel')
+    return { url: null, reason: 'not_reachable', failure: 'error' }
+  } finally {
+    clearTimeout(timer)
+  }
 }

@@ -1,7 +1,9 @@
 import { fetchCalls, mockFetch, resetFetchCalls } from './setup'
 import { test, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { request, startTestDatabase, startMockClaude, load, createVerifiedUser, type TestDb } from './helpers'
+import { request, startTestDatabase, startMockClaude, load, createVerifiedUser, PROJECT_ROOT, type TestDb } from './helpers'
+import { readFileSync } from 'fs'
+import path from 'path'
 import { mockScbResponse } from '@/lib/mock/scb'
 import type * as AuthRoute from '@/app/api/auth/[...all]/route'
 import type * as FindLeadsRoute from '@/app/api/find-leads/route'
@@ -19,7 +21,7 @@ import LeadCard from '@/components/LeadCard'
 import { findSelectedLead, buildLeadContext, enrichedAfterSave } from '@/lib/leads/selection'
 import type * as ScbSearch from '@/lib/leads/scbSearch'
 import type { LeadResult } from '@/lib/types'
-import { websiteFromEmail, pageMatchesCompany, extractPhone, verifiedWebsite, websitesFromName, robotsAllows, clearRobotsCache, scbAttributeMatch } from '@/lib/leads/websiteContact'
+import { websiteFromEmail, pageMatchesCompany, extractPhone, verifiedWebsite, websitesFromName, robotsAllows, clearRobotsCache, scbAttributeMatch, websiteWithinBudget } from '@/lib/leads/websiteContact'
 import { setResolverForTests } from '@/lib/safeFetch'
 import { contactRetryDelayMs } from '@/lib/leads/contactRetry'
 import { issueContactGrant } from '@/lib/leads/contactGrant'
@@ -301,11 +303,11 @@ test('SCB:s felbesked loggas utan nyckel och anropen hålls under 5 per sekund',
   try {
     const started = Date.now()
     await Promise.all(Array.from({ length: 6 }, () => scb.scbGet('/arbetsstallen/kommun/1480/count')))
-    // 6 anrop med minst 220 ms mellanrum (≈ 4,5 per sekund) tar minst 5 × 220 ms
-    assert.ok(Date.now() - started >= 5 * 220 - 20, `för snabbt: ${Date.now() - started} ms`)
-    // Det gemensamma taket (alla serverinstanser) ligger i databasen
-    const { rows } = await db.query<{ count: number }>(`SELECT count FROM api_rate_limits WHERE key = 'scb:global'`)
-    assert.ok(rows.length === 1 && rows[0].count >= 1)
+    // 6 anrop med minst 300 ms mellanrum i den gemensamma takten tar minst 5 × 300 ms
+    assert.ok(Date.now() - started >= 5 * 300 - 20, `för snabbt: ${Date.now() - started} ms`)
+    // Den gemensamma takten (alla serverinstanser) ligger i databasen
+    const { rows } = await db.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM api_rate_limits WHERE key = 'scb:slot'`)
+    assert.equal(rows[0].n, 1)
   } finally {
     process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = '0'
   }
@@ -821,4 +823,95 @@ test('tidsgräns för hela sökningen: avbryts före maxDuration med 504, kredit
   const next = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
   assert.equal(next.status, 200)
   assert.equal(await creditsUsed('scb-deadline@example.se'), 10)
+})
+
+test('SCB-takt över alla serverinstanser: högst 4 anrop inom varje sekund, även vid fönstergränser', async () => {
+  process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = '220'
+  const times: number[] = []
+  override = path => { if (path.endsWith('/count')) times.push(Date.now()); return undefined }
+  try {
+    // Två "instanser": den lokala takten nollställs mellan omgångarna, bara databasen är gemensam
+    const burst = () => Promise.all(Array.from({ length: 4 }, () => scb.scbGet('/arbetsstallen/kommun/1480/count')))
+    const first = burst()
+    scb.clearScbCache()
+    await Promise.all([first, burst()])
+    assert.equal(times.length, 8)
+    times.sort((a, b) => a - b)
+    // Fem anrop i följd spänner alltid över mer än en sekund (SCB tillåter 5/s; marginal för nätverkets variation)
+    for (let i = 0; i + 4 < times.length; i++) assert.ok(times[i + 4] - times[i] > 1000, `5 anrop på ${times[i + 4] - times[i]} ms`)
+  } finally {
+    process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = '0'
+  }
+})
+
+test('SCB-fel klassas i loggen: egen takt, SCB:s 429, nyckel nekad, tidsgräns, nätverk och serverfel', async () => {
+  const { ScbError, scbErrorKind } = scb
+  assert.equal(scbErrorKind(new ScbError(429, 'SCB svarade 429', '/arbetsstallen/1/full')), 'rate_limited')
+  assert.equal(scbErrorKind(new ScbError(401, 'SCB svarade 401')), 'auth')
+  assert.equal(scbErrorKind(new ScbError(403, 'SCB svarade 403')), 'auth')
+  assert.equal(scbErrorKind(new ScbError(0, 'SCB svarade inte: tidsgräns 15 s')), 'timeout')
+  assert.equal(scbErrorKind(new ScbError(0, 'SCB svarade inte: nätverksfel (TypeError)')), 'network')
+  assert.equal(scbErrorKind(new ScbError(0, 'SCB_API_KEY saknas')), 'config')
+  assert.equal(scbErrorKind(new ScbError(503, 'SCB svarade 503')), 'server_error')
+  assert.equal(scbErrorKind(new ScbError(400, 'SCB svarade 400')), 'http_error')
+  assert.equal(scbErrorKind(new Error('annat')), 'internal')
+
+  // Kontaktrutten loggar orsaken (utan namn, nummer eller nyckel)
+  const cookie = await createVerifiedUser(authRoute, 'scb-felorsak@example.se')
+  const grant = await grantFor('scb-felorsak@example.se')
+  const contact = load<typeof ContactRoute>('@/app/api/find-leads/contact/route').POST
+  const logged: unknown[] = []
+  const info = console.info, error = console.error
+  console.info = (...args: unknown[]) => { logged.push(args) }
+  console.error = () => {}
+  try {
+    for (const [status, kind] of [[429, 'rate_limited'], [403, 'auth'], [500, 'server_error']] as const) {
+      override = p => (p === '/arbetsstallen/1001/full' ? new Response('{}', { status }) : undefined)
+      await contact(request('/api/find-leads/contact', { body: { id: 'scb:1001', grant }, cookie }))
+      assert.match(JSON.stringify(logged.at(-1)), new RegExp(`"kind":"${kind}"`), String(status))
+    }
+  } finally {
+    console.info = info
+    console.error = error
+  }
+  assert.ok(!JSON.stringify(logged).includes('test-scb-nyckel'))
+})
+
+test('webbplatssteget: hård tidsgräns och fel ger ingen webbplats – SCB:s uppgifter går aldrig förlorade', async () => {
+  const site = { url: 'https://foretag.example/', html: '', confidence: 'verified' as const, via: 'email' as const, evidence: 'orgnr' as const }
+  assert.deepEqual(await websiteWithinBudget(async () => site, 1000), site)
+  const error = console.error
+  console.error = () => {}
+  try {
+    assert.deepEqual(await websiteWithinBudget(async () => { throw new Error('ovantat') }, 1000), { url: null, reason: 'not_reachable', failure: 'error' })
+  } finally {
+    console.error = error
+  }
+  const started = Date.now()
+  assert.deepEqual(await websiteWithinBudget(() => new Promise(() => {}), 50), { url: null, reason: 'not_reachable', failure: 'timeout' })
+  assert.ok(Date.now() - started < 1000)
+
+  // Rutten: egen tidsgräns (maxDuration) och webbplatssteget inom budget
+  const route = readFileSync(path.join(PROJECT_ROOT, 'app/api/find-leads/contact/route.ts'), 'utf8')
+  assert.match(route, /export const maxDuration = 60/)
+  assert.match(route, /websiteWithinBudget\(\(\) => verifiedWebsite\(/)
+})
+
+test('nytt kontaktuppslag från leadkortet: knapp vid fel eller ej hämtat, ett anrop per klick, ingen ny sökning', () => {
+  const base = { id: 'scb:1', name: 'Bageri AB', address: '', phone: '', website: '', email: null, rating: null, reviewCount: null, googleMapsUrl: '',
+    source: 'SCB:s företagsregister', distanceKm: null, isBestMatch: false, matchReason: null, sourceId: 'scb' as const }
+  const html = (lead: object, retry = true) => renderToStaticMarkup(createElement(LeadCard, { lead: lead as never, onRetryContact: retry ? () => {} : undefined }))
+  assert.match(html({ ...base, contactStatus: 'failed' }), /<button[^>]*aria-label="Hämta kontaktuppgifter för Bageri AB"[^>]*>Försök igen<\/button>/)
+  assert.match(html({ ...base, contactStatus: 'not_loaded' }), />Hämta kontaktuppgifter<\/button>/)
+  for (const contactStatus of ['pending', 'loaded', 'unavailable', 'forbidden']) {
+    assert.doesNotMatch(html({ ...base, contactStatus }), /Försök igen<|Hämta kontaktuppgifter</, contactStatus)
+  }
+  assert.doesNotMatch(html({ ...base, contactStatus: 'failed' }, false), /<button/, 'förhandsvisningen har ingen knapp')
+
+  // Sidan: samma omgång (avbryter inte andra uppslag), egen sökning eller behörighet, aldrig en ny sökning
+  const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
+  const retry = page.slice(page.indexOf('const retryContact'), page.indexOf('const handleFindLeads'))
+  assert.match(retry, /contactStatus: 'pending'/)
+  assert.match(retry, /loadContacts\(\[pending\], currentSearchIdRef\.current, contactGrantRef\.current, contactRun\.current\)/)
+  assert.doesNotMatch(retry, /find-leads'|setCredits|setSearchHistory/)
 })

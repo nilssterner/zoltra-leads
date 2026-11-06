@@ -2,9 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getUserId } from '@/lib/db/session'
 import { enforceRateLimit } from '@/lib/rateLimit'
 import { activeLeadSource } from '@/lib/leads/sources'
-import { getWorkplaceContact, ScbError } from '@/lib/leads/scb'
+import { getWorkplaceContact, ScbError, scbErrorKind } from '@/lib/leads/scb'
 import { safeError } from '@/lib/log'
-import { verifiedWebsite, extractEmail, extractPhone } from '@/lib/leads/websiteContact'
+import { verifiedWebsite, websiteWithinBudget, extractEmail, extractPhone } from '@/lib/leads/websiteContact'
 import { saveSearchContact, searchContainsLead } from '@/lib/leadSearches'
 import { contactGrantAllows } from '@/lib/leads/contactGrant'
 
@@ -13,6 +13,9 @@ import { contactGrantAllows } from '@/lib/leads/contactGrant'
 // Bara arbetsställen ur en egen, lyckad sökning: en signerad behörighet från sökningen (lib/leads/contactGrant.ts)
 // eller en egen sparad sökning i sökhistoriken som innehåller leadet. Annars 403 och inget SCB-anrop.
 export const dynamic = 'force-dynamic'
+// SCB-uppslaget (≤ 15 s plus kö) och webbplatssteget (≤ 20 s, websiteWithinBudget) ryms här. Utan värde gäller
+// plattformens standardgräns, och en avbruten funktion gav klienten ett tillfälligt fel trots att SCB svarat.
+export const maxDuration = 60
 
 export async function POST(req: NextRequest) {
   const userId = await getUserId(req)
@@ -48,8 +51,11 @@ export async function POST(req: NextRequest) {
     let evidence: string | undefined
     if (email.status === 'blocked') website.reason = 'email_blocked'
     else {
-      const result = await verifiedWebsite(email.status === 'verified' ? email.value : null, name, orgNr, place, { street, postNr, postOrt: place, phone: scbPhone })
-      if (result.url === null) website.reason = result.reason
+      const result = await websiteWithinBudget(() => verifiedWebsite(email.status === 'verified' ? email.value : null, name, orgNr, place, { street, postNr, postOrt: place, phone: scbPhone }))
+      if (result.url === null) {
+        website.reason = result.reason
+        if ('failure' in result) evidence = `website_${result.failure}`
+      }
       else {
         evidence = `${result.via}:${result.evidence}`
         website = { value: result.url, status: result.confidence, source: 'website' }
@@ -70,11 +76,12 @@ export async function POST(req: NextRequest) {
     await saveSearchContact(userId, body.searchId, 'scb', `scb:${cfarNr}`, { contactStatus: 'loaded', phone, email, website })
     return NextResponse.json({ contactStatus: 'loaded', phone, email, website })
   } catch (err) {
-    if (err instanceof ScbError) console.error('[zoltra] SCB-fel (kontakt):', { status: err.status, message: err.message, path: err.path })
+    const kind = scbErrorKind(err)
+    if (err instanceof ScbError) console.error('[zoltra] SCB-fel (kontakt):', { kind, status: err.status, message: err.message, path: err.path })
     else console.error('[zoltra] Kontaktuppgifter kunde inte hämtas:', safeError(err))
     // Tillfälliga fel (för många anrop, serverfel, inget svar) kan prövas igen; övriga fel prövas inte om
     const temporary = !(err instanceof ScbError) || err.temporary
-    logLookup({ result: temporary ? 'temporary_error' : 'source_error', ms: Date.now() - started, status: err instanceof ScbError ? err.status : undefined })
+    logLookup({ result: temporary ? 'temporary_error' : 'source_error', kind, ms: Date.now() - started, status: err instanceof ScbError ? err.status : undefined })
     const headers = temporary && err instanceof ScbError && err.retryAfterSec ? { 'Retry-After': String(err.retryAfterSec) } : undefined
     return NextResponse.json(
       { error: 'Kontaktuppgifterna kunde inte hämtas just nu.', reason: temporary ? 'temporary' : 'source_error' },
