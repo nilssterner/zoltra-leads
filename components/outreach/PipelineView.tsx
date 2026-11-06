@@ -2,6 +2,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { LeadContact, LeadStatus, LEAD_STATUSES } from '@/lib/db/types'
 import { createStatusSaver, SaveState } from '@/lib/pipelineStatus'
+import { deleteSavedLead } from '@/lib/leads/leadDeletion'
+import ConfirmDeleteDialog from '@/components/ConfirmDeleteDialog'
 
 const SAVED_VISIBLE_MS = 2000
 
@@ -22,6 +24,10 @@ export default function PipelineView() {
   // Sparstatus per lead: Sparar… / Ändring sparad (döljs efter 2 s) / Kunde inte spara ändringen
   const [saveState, setSaveState] = useState<Record<string, SaveState>>({})
   const hideTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  // Lead som väntar på bekräftelse i borttagningsdialogen, pågående borttagning och fel från senaste försöket
+  const [pendingRemove, setPendingRemove] = useState<LeadContact | null>(null)
+  const [removing, setRemoving] = useState(false)
+  const [removeError, setRemoveError] = useState<string | null>(null)
   const saver = useRef(createStatusSaver<LeadStatus, LeadContact>(putStatus, {
     onState: (id, state) => {
       clearTimeout(hideTimers.current.get(id))
@@ -58,9 +64,18 @@ export default function PipelineView() {
     void saver.change(id, status)
   }
 
-  const remove = async (id: string) => {
-    const res = await fetch(`/api/leads/${id}`, { method: 'DELETE' }).catch(() => null)
-    if (res?.ok) setLeads(prev => prev.filter(l => l.id !== id))
+  // Ta bort-knappen öppnar bara bekräftelsedialogen; DELETE skickas först efter bekräftelse.
+  // Statistiken bygger på sparade leads på servern och hämtas på nytt när fliken Statistik öppnas.
+  const confirmRemove = async () => {
+    if (!pendingRemove || removing) return
+    const id = pendingRemove.id
+    setRemoving(true)
+    setRemoveError(null)
+    const failure = await deleteSavedLead(id)
+    setRemoving(false)
+    if (failure) { setRemoveError(failure); return }
+    setLeads(prev => prev.filter(l => l.id !== id))
+    setPendingRemove(null)
   }
 
   if (loading) return <p className="text-sm text-slate-500 py-4">Laddar pipeline…</p>
@@ -83,6 +98,7 @@ export default function PipelineView() {
   }
 
   return (
+    <>
     <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
       <table className="min-w-full text-sm">
         <thead className="bg-slate-50 border-b border-slate-100">
@@ -91,6 +107,7 @@ export default function PipelineView() {
             <th className="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">Kontaktuppgifter</th>
             <th className="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">Status</th>
             <th className="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">Uppdaterad</th>
+            <th className="px-4 py-3"><span className="sr-only">Åtgärder</span></th>
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100">
@@ -131,7 +148,10 @@ export default function PipelineView() {
               </td>
               <td className="px-4 py-3 text-xs text-slate-500">
                 {new Date(lead.updated_at).toLocaleDateString('sv-SE')}
-                <button type="button" onClick={() => remove(lead.id)} className="block mt-1 text-slate-500 hover:text-red-600 transition-colors">
+              </td>
+              <td className="px-4 py-3 text-right">
+                <button type="button" onClick={() => { setRemoveError(null); setPendingRemove(lead) }} aria-label={`Ta bort ${lead.name}`}
+                  className="rounded-lg border border-red-200 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 whitespace-nowrap">
                   Ta bort
                 </button>
               </td>
@@ -140,5 +160,12 @@ export default function PipelineView() {
         </tbody>
       </table>
     </div>
+    {pendingRemove && (
+      <ConfirmDeleteDialog idPrefix="delete-lead" title="Ta bort leadet?" confirmLabel="Ta bort" busyLabel="Tar bort…"
+        message={<><span className="font-medium">{pendingRemove.name}</span> tas bort från din pipeline och statistik. Det går inte att ångra.</>}
+        busy={removing} error={removeError} onConfirm={() => void confirmRemove()}
+        onCancel={() => { setPendingRemove(null); setRemoveError(null) }} />
+    )}
+    </>
   )
 }

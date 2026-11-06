@@ -1,7 +1,7 @@
 import { sentEmails } from './setup'
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { request, cookiesFrom, waitForEmail, startTestDatabase, startMockClaude, load, createVerifiedUser, type TestDb } from './helpers'
+import { request, cookiesFrom, waitForEmail, startTestDatabase, startMockClaude, load, createVerifiedUser, PROJECT_ROOT, type TestDb } from './helpers'
 import type * as AuthRoute from '@/app/api/auth/[...all]/route'
 import type * as GenerateEmailRoute from '@/app/api/generate-email/route'
 import type * as HistoryRoute from '@/app/api/history/route'
@@ -10,6 +10,12 @@ import type * as LeadsRoute from '@/app/api/leads/route'
 import type * as LeadItemRoute from '@/app/api/leads/[id]/route'
 import type * as LeadStatusRoute from '@/app/api/leads/[id]/status/route'
 import type * as StatsRoute from '@/app/api/stats/route'
+import { readFileSync } from 'fs'
+import path from 'path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import ConfirmDeleteDialog from '@/components/ConfirmDeleteDialog'
+import { deleteSavedLead } from '@/lib/leads/leadDeletion'
 
 // Historik, sparade leads, pipeline/statistik, glömt lösenord och personlig licens (max 2 inloggningar).
 
@@ -168,6 +174,65 @@ test('statistik bygger på sparade leads, egna statusar och verklig förbrukning
 test('sparade leads: kontoinnehavaren kan ta bort ett lead', async () => {
   assert.equal((await leadItem.DELETE(request(`/api/leads/${leadId}`, { method: 'DELETE', cookie: anna }), params(leadId))).status, 200)
   assert.equal((await (await stats.GET(request('/api/stats', { cookie: anna }))).json()).savedLeads, 2)
+})
+
+test('pipeline: borttagning efter bekräftelse tar bort leadet och uppdaterar statistiken; fel lämnar det kvar', async () => {
+  const id = (await (await leads.POST(request('/api/leads', { body: { name: 'Kafé Bekräfta' }, cookie: anna }))).json()).lead.id
+  const savedBefore = (await (await stats.GET(request('/api/stats', { cookie: anna }))).json()).savedLeads
+  const creditsBefore = await creditsOf('anna@example.se')
+  const calls: string[] = []
+  // Samma anrop som gränssnittet gör, mot den riktiga rutten med Annas session
+  const routeFetcher = (cookie: string) => async (url: string, init: RequestInit) => {
+    calls.push(`${init.method} ${url}`)
+    const leadId = url.split('/').pop()!
+    return leadItem.DELETE(request(url, { method: 'DELETE', cookie }), params(leadId))
+  }
+
+  // Fel: serverfel, nätverksfel och utloggad – leadet finns kvar
+  for (const [fetcher, pattern] of [
+    [async () => ({ ok: false, status: 503 }), /kunde inte tas bort just nu/],
+    [async () => { throw new Error('nätverksfel') }, /internetanslutningen/],
+    [routeFetcher(''), /logga in igen/],
+  ] as const) {
+    assert.match(await deleteSavedLead(id, fetcher) ?? '', pattern)
+  }
+  // Ett annat konto kan inte ta bort det (404 räknas i gränssnittet som redan borttaget, men inget raderas)
+  await deleteSavedLead(id, routeFetcher(bertil))
+  assert.ok((await (await leads.GET(request('/api/leads', { cookie: anna }))).json()).leads.some((l: { id: string }) => l.id === id), 'leadet finns kvar')
+
+  calls.length = 0
+  assert.equal(await deleteSavedLead(id, routeFetcher(anna)), null)
+  assert.deepEqual(calls, [`DELETE /api/leads/${id}`], 'exakt ett DELETE-anrop')
+  assert.ok(!(await (await leads.GET(request('/api/leads', { cookie: anna }))).json()).leads.some((l: { id: string }) => l.id === id))
+  assert.equal((await (await stats.GET(request('/api/stats', { cookie: anna }))).json()).savedLeads, savedBefore - 1)
+  assert.equal(await creditsOf('anna@example.se'), creditsBefore, 'borttagning påverkar inte krediterna')
+})
+
+test('pipeline: tydlig Ta bort-knapp och tillgänglig bekräftelsedialog med företagets namn', () => {
+  const props = { idPrefix: 'delete-lead', title: 'Ta bort leadet?', confirmLabel: 'Ta bort', busyLabel: 'Tar bort…',
+    message: 'Bageri Exempel AB tas bort från din pipeline och statistik.', busy: false, error: null, onConfirm: () => {}, onCancel: () => {} }
+  const html = renderToStaticMarkup(createElement(ConfirmDeleteDialog, props))
+  assert.match(html, /role="alertdialog"/)
+  assert.match(html, /aria-modal="true"/)
+  assert.match(html, /aria-labelledby="delete-lead-title"/)
+  assert.match(html, /aria-describedby="delete-lead-desc"/)
+  assert.match(html, /id="delete-lead-desc"[^>]*>Bageri Exempel AB tas bort/)
+  assert.match(html, />Avbryt<\/button>/)
+  assert.match(html, />Ta bort<\/button>/)
+  const failed = renderToStaticMarkup(createElement(ConfirmDeleteDialog, { ...props, error: 'Leadet kunde inte tas bort just nu.' }))
+  assert.match(failed, /role="alert"[^>]*>Leadet kunde inte tas bort just nu\.</)
+  const busy = renderToStaticMarkup(createElement(ConfirmDeleteDialog, { ...props, busy: true }))
+  assert.equal((busy.match(/<button[^>]*disabled/g) ?? []).length, 2)
+  assert.match(busy, /Tar bort…/)
+
+  // Pipelinen: knappen öppnar bara dialogen; DELETE går via bekräftelsen, och dialogen visar företagets namn
+  const view = readFileSync(path.join(PROJECT_ROOT, 'components/outreach/PipelineView.tsx'), 'utf8')
+  assert.doesNotMatch(view, /method: 'DELETE'/, 'ingen direkt borttagning')
+  assert.match(view, /onClick=\{\(\) => \{ setRemoveError\(null\); setPendingRemove\(lead\) \}\}/)
+  assert.match(view, /aria-label=\{`Ta bort \$\{lead\.name\}`\}/)
+  assert.match(view, /border border-red-200[^"]*text-red-700/)
+  assert.match(view, /\{pendingRemove\.name\}<\/span> tas bort/)
+  assert.match(view, /onConfirm=\{\(\) => void confirmRemove\(\)\}/)
 })
 
 test('när ett konto raderas försvinner även dess sparade leads och historik', async () => {
