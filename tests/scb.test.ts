@@ -887,6 +887,10 @@ test('webbplatssteget: hård tidsgräns och fel ger ingen webbplats – SCB:s up
   } finally {
     console.error = error
   }
+  // Ingen tid kvar i anropet: webbplatssteget startas inte alls
+  let called = false
+  assert.deepEqual(await websiteWithinBudget(async () => { called = true; return site }, 0), { url: null, reason: 'not_reachable', failure: 'timeout' })
+  assert.equal(called, false)
   const started = Date.now()
   assert.deepEqual(await websiteWithinBudget(() => new Promise(() => {}), 50), { url: null, reason: 'not_reachable', failure: 'timeout' })
   assert.ok(Date.now() - started < 1000)
@@ -914,4 +918,21 @@ test('nytt kontaktuppslag från leadkortet: knapp vid fel eller ej hämtat, ett 
   assert.match(retry, /contactStatus: 'pending'/)
   assert.match(retry, /loadContacts\(\[pending\], currentSearchIdRef\.current, contactGrantRef\.current, contactRun\.current\)/)
   assert.doesNotMatch(retry, /find-leads'|setCredits|setSearchHistory/)
+})
+
+test('SCB-takt utan databas: inget anrop till SCB (fail closed), tillfälligt fel som loggas som throttled', async () => {
+  process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = '220'
+  const error = console.error
+  console.error = () => {}
+  await db.query('ALTER TABLE api_rate_limits RENAME TO api_rate_limits_ur_drift')
+  try {
+    resetFetchCalls()
+    await assert.rejects(scb.scbGet('/arbetsstallen/1001/full'), (err: InstanceType<typeof scb.ScbError>) =>
+      err.status === 503 && err.temporary && scb.scbErrorKind(err) === 'throttled')
+    assert.ok(!fetchCalls.some(u => u.startsWith(SCB)), 'inget SCB-anrop när den gemensamma takten inte kan kontrolleras')
+  } finally {
+    await db.query('ALTER TABLE api_rate_limits_ur_drift RENAME TO api_rate_limits')
+    console.error = error
+    process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = '0'
+  }
 })

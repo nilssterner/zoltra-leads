@@ -287,6 +287,8 @@ export async function verifiedWebsite(email: string | null, name: string, orgNr:
  * uppslag – SCB:s uppgifter skickas ändå. failure anger varför (för loggen).
  */
 export async function websiteWithinBudget(lookup: () => Promise<SiteResult>, budgetMs = WEBSITE_BUDGET_MS): Promise<SiteResult | { url: null; reason: 'not_reachable'; failure: 'timeout' | 'error' }> {
+  // Ingen tid kvar (t.ex. efter ett långsamt SCB-svar): webbplatssteget hoppas över
+  if (budgetMs <= 0) return { url: null, reason: 'not_reachable', failure: 'timeout' }
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<{ url: null; reason: 'not_reachable'; failure: 'timeout' }>(resolve => {
     timer = setTimeout(() => resolve({ url: null, reason: 'not_reachable', failure: 'timeout' }), budgetMs)

@@ -51,7 +51,8 @@ const THROTTLE_PATH = 'zoltra:throttle'
  */
 export function scbErrorKind(err: unknown): string {
   if (!(err instanceof ScbError)) return 'internal'
-  if (err.status === 429) return err.path === THROTTLE_PATH ? 'throttled' : 'rate_limited'
+  if (err.path === THROTTLE_PATH) return 'throttled'
+  if (err.status === 429) return 'rate_limited'
   if (err.status === 401 || err.status === 403) return 'auth'
   if (err.status >= 500) return 'server_error'
   if (err.status > 0) return 'http_error'
@@ -128,9 +129,10 @@ async function globalSlot(): Promise<void> {
     )
     waitMs = Number(row?.wait_ms ?? 0)
   } catch (err) {
-    // Databasen nås inte: den lokala takten gäller fortfarande
-    console.error('[zoltra] SCB-takt kunde inte kontrolleras:', (err as Error)?.message)
-    return
+    // Databasen nås inte: den lokala takten gäller bara i denna instans och kan inte hålla SCB:s gräns över
+    // flera instanser – därför inget anrop (fail closed), utan ett tillfälligt fel som kan prövas igen
+    console.error('[zoltra] SCB-takt kunde inte kontrolleras:', (err as { code?: string })?.code ?? (err as Error)?.name ?? 'okänt fel')
+    throw new ScbError(503, 'SCB-takten kunde inte kontrolleras (databasen svarar inte)', THROTTLE_PATH)
   }
   if (waitMs > GLOBAL_MAX_WAIT_MS) throw new ScbError(429, 'SCB-anropen begränsas av Zoltra (för många samtidiga sökningar)', THROTTLE_PATH, '', Math.ceil(waitMs / 1000))
   if (waitMs > 0) await new Promise(resolve => setTimeout(resolve, waitMs))

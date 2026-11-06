@@ -16,6 +16,8 @@ export const dynamic = 'force-dynamic'
 // SCB-uppslaget (≤ 15 s plus kö) och webbplatssteget (≤ 20 s, websiteWithinBudget) ryms här. Utan värde gäller
 // plattformens standardgräns, och en avbruten funktion gav klienten ett tillfälligt fel trots att SCB svarat.
 export const maxDuration = 60
+// Webbplatssteget avslutas senast så här långt in i anropet (marginal till maxDuration för svar och sparande)
+const ROUTE_BUDGET_MS = 50_000
 
 export async function POST(req: NextRequest) {
   const userId = await getUserId(req)
@@ -51,7 +53,8 @@ export async function POST(req: NextRequest) {
     let evidence: string | undefined
     if (email.status === 'blocked') website.reason = 'email_blocked'
     else {
-      const result = await websiteWithinBudget(() => verifiedWebsite(email.status === 'verified' ? email.value : null, name, orgNr, place, { street, postNr, postOrt: place, phone: scbPhone }))
+      const result = await websiteWithinBudget(() => verifiedWebsite(email.status === 'verified' ? email.value : null, name, orgNr, place, { street, postNr, postOrt: place, phone: scbPhone }),
+        Math.min(20_000, ROUTE_BUDGET_MS - (Date.now() - started)))
       if (result.url === null) {
         website.reason = result.reason
         if ('failure' in result) evidence = `website_${result.failure}`

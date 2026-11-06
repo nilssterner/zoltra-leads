@@ -490,3 +490,26 @@ test('gränssnittet: 403 ger ett tydligt besked, stoppar fler uppslag, och byte 
     assert.ok(page.slice(start, start + 700).includes('contactRun.current++'), `${fn} avbryter pågående uppslag`)
   }
 })
+
+test('nytt kontaktuppslag via sparad sökning: bara ägaren, inga krediter; andra får 403 utan SCB-anrop', async () => {
+  const cookieA = await createVerifiedUser(authRoute, 'hist-retry-a@example.se')
+  const cookieB = await createVerifiedUser(authRoute, 'hist-retry-b@example.se')
+  const { searchId, leads } = await search(cookieA)
+  assert.equal(await credits('hist-retry-a@example.se'), 10)
+  const retry = (cookie: string, sid: unknown) => contact(request('/api/find-leads/contact', { body: { id: leads[0].id, searchId: sid }, cookie }))
+
+  // Ägaren: utan behörighet från sökningen (t.ex. öppnad ur historiken) räcker den egna sparade sökningen
+  for (let i = 0; i < 2; i++) {
+    const res = await retry(cookieA, searchId)
+    assert.equal(res.status, 200)
+    assert.equal((await res.json()).contactStatus, 'loaded')
+  }
+  assert.equal(await credits('hist-retry-a@example.se'), 10, 'nya försök kostar inga krediter')
+
+  // Annan användare med A:s sökning, ogiltigt id eller ingen sökning: 403 och inget anrop till SCB
+  resetFetchCalls()
+  for (const sid of [searchId, 'inte-ett-id', null]) assert.equal((await retry(cookieB, sid)).status, 403, String(sid))
+  assert.equal((await retry('', searchId)).status, 401)
+  assert.deepEqual(fetchCalls, [], 'inga SCB-anrop utan behörighet')
+  assert.equal(await credits('hist-retry-b@example.se'), 0)
+})
