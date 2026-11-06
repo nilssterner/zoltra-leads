@@ -4,6 +4,7 @@ import { UserQuota } from '@/lib/quota'
 import { PLANS } from '@/lib/plans'
 import { GenerateResponse } from '@/lib/types'
 import { EmailDraft } from '@/components/ResultCards'
+import type { LeadContact } from '@/lib/db/types'
 import MailConnector from './MailConnector'
 import SendPanel from './SendPanel'
 import SequenceBuilder from './SequenceBuilder'
@@ -18,6 +19,8 @@ interface OutreachTabProps {
   prospectEmail: string
   /** Det förslag användaren valt (och ev. redigerat) i mejlgeneratorn */
   draft?: EmailDraft | null
+  /** Ett sparat lead har tagits bort i pipelinen */
+  onLeadRemoved?: (lead: LeadContact) => void
 }
 
 type SubTab = 'skicka' | 'sekvenser' | 'logg' | 'pipeline' | 'statistik'
@@ -39,7 +42,7 @@ function LockedFeature({ planNeeded, feature }: { planNeeded: string; feature: s
   )
 }
 
-export default function OutreachTab({ quota, result, prospectName, prospectEmail, draft }: OutreachTabProps) {
+export default function OutreachTab({ quota, result, prospectName, prospectEmail, draft, onLeadRemoved }: OutreachTabProps) {
   const [subTab, setSubTab] = useState<SubTab>('skicka')
   const plan = PLANS[quota.planId]
 
@@ -63,7 +66,7 @@ export default function OutreachTab({ quota, result, prospectName, prospectEmail
           ))}
         </div>
 
-        {activeTab === 'pipeline' ? <PipelineView /> : <StatsView />}
+        {activeTab === 'pipeline' ? <PipelineView onRemoved={onLeadRemoved} /> : <StatsView />}
       </div>
     )
   }
@@ -118,7 +121,7 @@ export default function OutreachTab({ quota, result, prospectName, prospectEmail
           : <LockedFeature planNeeded="Premium" feature="Uppföljningssekvenser" />
       )}
       {subTab === 'logg' && <OutboxView />}
-      {subTab === 'pipeline' && <PipelineView />}
+      {subTab === 'pipeline' && <PipelineView onRemoved={onLeadRemoved} />}
       {subTab === 'statistik' && <StatsView />}
     </div>
   )

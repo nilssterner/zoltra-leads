@@ -16,6 +16,8 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ConfirmDeleteDialog from '@/components/ConfirmDeleteDialog'
 import { deleteSavedLead } from '@/lib/leads/leadDeletion'
+import { withoutSavedLead } from '@/lib/leads/selection'
+import LeadCard from '@/components/LeadCard'
 
 // Historik, sparade leads, pipeline/statistik, glömt lösenord och personlig licens (max 2 inloggningar).
 
@@ -233,6 +235,32 @@ test('pipeline: tydlig Ta bort-knapp och tillgänglig bekräftelsedialog med fö
   assert.match(view, /border border-red-200[^"]*text-red-700/)
   assert.match(view, /\{pendingRemove\.name\}<\/span> tas bort/)
   assert.match(view, /onConfirm=\{\(\) => void confirmRemove\(\)\}/)
+})
+
+test('pipeline: borttaget lead visas direkt som ej sparat i Hitta leads; sökresultaten ligger kvar', () => {
+  // Sparade lead-id i Hitta leads är sökresultatens id, som sparas som place_id
+  const saved = new Set(['scb:1001', 'scb:1002'])
+  const after = withoutSavedLead(saved, 'scb:1001')
+  assert.deepEqual(Array.from(after), ['scb:1002'])
+  assert.deepEqual(Array.from(saved), ['scb:1001', 'scb:1002'], 'nytt Set – React ser ändringen')
+  assert.deepEqual(Array.from(withoutSavedLead(saved, null)), ['scb:1001', 'scb:1002'], 'manuellt sparat lead utan place_id påverkar inget')
+
+  const lead = { id: 'scb:1001', name: 'Bageri AB', address: '', phone: '', website: '', email: null, rating: null, reviewCount: null,
+    googleMapsUrl: '', source: 'SCB', distanceKm: null, isBestMatch: false, matchReason: null, sourceId: 'scb' as const, contactStatus: 'loaded' as const }
+  const card = (ids: Set<string>) => renderToStaticMarkup(createElement(LeadCard, { lead, onSelect: () => {}, onSave: () => {}, saved: ids.has(lead.id) }))
+  assert.match(card(saved), />Sparad</)
+  assert.match(card(after), />Spara lead</)
+
+  // Kopplingen: pipelinen meddelar borttagningen först efter lyckad radering; sidan uppdaterar bara sparat-läget
+  const view = readFileSync(path.join(PROJECT_ROOT, 'components/outreach/PipelineView.tsx'), 'utf8')
+  const confirm = view.slice(view.indexOf('const confirmRemove'), view.indexOf('if (loading)'))
+  assert.ok(confirm.indexOf('onRemoved?.(removed)') > confirm.indexOf('if (failure)'), 'inte vid fel')
+  const tab = readFileSync(path.join(PROJECT_ROOT, 'components/outreach/OutreachTab.tsx'), 'utf8')
+  assert.equal((tab.match(/<PipelineView onRemoved=\{onLeadRemoved\} \/>/g) ?? []).length, 2)
+  const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
+  const handler = page.slice(page.indexOf('onLeadRemoved={removed =>'), page.indexOf('onLeadRemoved={removed =>') + 400)
+  assert.match(handler, /setSavedLeadIds\(prev => withoutSavedLead\(prev, removed\.place_id\)\)/)
+  assert.doesNotMatch(handler, /setLeadResults|setSearchHistory|setCurrentSearchId/, 'sökresultat och sökhistorik lämnas orörda')
 })
 
 test('när ett konto raderas försvinner även dess sparade leads och historik', async () => {

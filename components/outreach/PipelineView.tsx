@@ -17,7 +17,12 @@ async function putStatus(id: string, status: LeadStatus): Promise<LeadContact | 
   return (await res.json().catch(() => null))?.lead ?? null
 }
 
-export default function PipelineView() {
+interface PipelineViewProps {
+  /** Anropas när ett lead har tagits bort, så att Hitta leads kan visa det som ej sparat */
+  onRemoved?: (lead: LeadContact) => void
+}
+
+export default function PipelineView({ onRemoved }: PipelineViewProps = {}) {
   const [leads, setLeads] = useState<LeadContact[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -68,7 +73,8 @@ export default function PipelineView() {
   // Statistiken bygger på sparade leads på servern och hämtas på nytt när fliken Statistik öppnas.
   const confirmRemove = async () => {
     if (!pendingRemove || removing) return
-    const id = pendingRemove.id
+    const removed = pendingRemove
+    const id = removed.id
     setRemoving(true)
     setRemoveError(null)
     const failure = await deleteSavedLead(id)
@@ -76,6 +82,7 @@ export default function PipelineView() {
     if (failure) { setRemoveError(failure); return }
     setLeads(prev => prev.filter(l => l.id !== id))
     setPendingRemove(null)
+    onRemoved?.(removed)
   }
 
   if (loading) return <p className="text-sm text-slate-500 py-4">Laddar pipeline…</p>

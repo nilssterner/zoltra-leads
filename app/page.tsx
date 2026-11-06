@@ -4,7 +4,7 @@ import LeadForm from '@/components/LeadForm'
 import ResultCards from '@/components/ResultCards'
 import LeadCard from '@/components/LeadCard'
 import { sourcePolicy } from '@/lib/leads/sources'
-import { findSelectedLead, buildLeadContext, savedLeadPayload, enrichedAfterSave, applyContact, restoreSearchLeads } from '@/lib/leads/selection'
+import { findSelectedLead, buildLeadContext, savedLeadPayload, enrichedAfterSave, applyContact, restoreSearchLeads, withoutSavedLead } from '@/lib/leads/selection'
 import SearchHistory, { searchLabel } from '@/components/SearchHistory'
 import ConfirmDeleteSearchDialog from '@/components/ConfirmDeleteSearchDialog'
 import { deleteSavedSearch } from '@/lib/leads/searchDeletion'
@@ -982,6 +982,11 @@ export default function Home() {
               prospectName={formData.prospectName}
               prospectEmail={formData.prospectEmail}
               draft={selectedDraft}
+              onLeadRemoved={removed => {
+                // Borttaget i pipelinen: visas som ej sparat i Hitta leads (sökresultaten ligger kvar)
+                setSavedLeadIds(prev => withoutSavedLead(prev, removed.place_id))
+                if (removed.place_id) savedWhilePending.current.delete(removed.place_id)
+              }}
             />
           )}
         </div>

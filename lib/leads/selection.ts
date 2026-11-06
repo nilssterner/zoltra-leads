@@ -30,6 +30,13 @@ export function savedLeadPayload(lead: LeadResult) {
   }
 }
 
+/** Sparade lead-id efter att ett lead tagits bort i pipelinen (place_id är sökresultatets lead-id). */
+export function withoutSavedLead(saved: ReadonlySet<string>, placeId: string | null): Set<string> {
+  const next = new Set(saved)
+  if (placeId) next.delete(placeId)
+  return next
+}
+
 /** Leads som sparades medan kontaktuppgifterna hämtades och som nu har fått dem. */
 export function enrichedAfterSave(leads: LeadResult[], savedWhilePending: ReadonlySet<string>): LeadResult[] {
   return leads.filter(l => savedWhilePending.has(l.id) && l.contactStatus === 'loaded')
