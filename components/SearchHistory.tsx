@@ -9,6 +9,9 @@ interface SearchHistoryProps {
   busyId?: string | null
 }
 
+/** Visningsnamn för en sparad sökning: bransch och ort */
+export const searchLabel = (s: LeadSearchSummary) => [s.params.leadIndustry, s.params.searchCity].filter(Boolean).join(' · ')
+
 // Tidigare sökningar (30 dagar) i steget Hitta leads. Att öppna en sökning kostar inga krediter och gör inga nya anrop.
 export default function SearchHistory({ searches, onOpen, onDelete, currentId, busyId }: SearchHistoryProps) {
   if (!searches.length) return null
@@ -18,7 +21,7 @@ export default function SearchHistory({ searches, onOpen, onDelete, currentId, b
       <p className="mt-1 text-xs text-slate-500">Sparas i 30 dagar. Att öppna en sökning kostar inga krediter.</p>
       <ul className="mt-3 space-y-2">
         {searches.map(s => {
-          const label = [s.params.leadIndustry, s.params.searchCity].filter(Boolean).join(' · ')
+          const label = searchLabel(s)
           return (
             <li key={s.id} className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${s.id === currentId ? 'border-blue-200 bg-blue-50' : 'border-slate-200'}`}>
               <span className="min-w-0 text-slate-700">

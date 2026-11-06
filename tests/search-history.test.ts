@@ -11,6 +11,8 @@ import { mockScbResponse } from '@/lib/mock/scb'
 import SearchHistory from '@/components/SearchHistory'
 import LeadCard from '@/components/LeadCard'
 import { restoreSearchLeads } from '@/lib/leads/selection'
+import ConfirmDeleteSearchDialog from '@/components/ConfirmDeleteSearchDialog'
+import { deleteSavedSearch } from '@/lib/leads/searchDeletion'
 import type * as AuthRoute from '@/app/api/auth/[...all]/route'
 import type * as FindLeadsRoute from '@/app/api/find-leads/route'
 import type * as ContactRoute from '@/app/api/find-leads/contact/route'
@@ -228,4 +230,89 @@ test('gränssnitt: listan har Öppna och Radera, och leads utan hämtade uppgift
     rating: null, reviewCount: null, googleMapsUrl: '', source: 'SCB', distanceKm: null, isBestMatch: false, matchReason: null,
     sourceId: 'scb', contactStatus: 'not_loaded' } }))
   assert.match(card, /Kontaktuppgifterna hämtades inte vid sökningen/)
+})
+
+/** Gränssnittets vy vid radering: lista, visad sökning och visade leads (som i app/page.tsx). */
+function deletionView(currentSearchId: string | null) {
+  const state = { searches: ['a', 'b'], currentSearchId, leads: ['lead-1', 'lead-2', 'lead-3'], summary: 'Hittade 3 företag' as string | null }
+  return {
+    state,
+    view: {
+      currentSearchId: () => state.currentSearchId,
+      removeFromHistory: (id: string) => { state.searches = state.searches.filter(s => s !== id) },
+      clearDisplayedSearch: () => { state.leads = []; state.summary = null; state.currentSearchId = null },
+    },
+  }
+}
+const respond = (status: number) => {
+  const calls: { url: string; method?: string }[] = []
+  const fetcher = async (url: string, init: RequestInit) => { calls.push({ url, method: init.method }); return { ok: status < 300, status } }
+  return { calls, fetcher }
+}
+
+test('radering: den öppna sökningen tas bort ur listan och dess visade leads töms', async () => {
+  const { state, view } = deletionView('a')
+  const { calls, fetcher } = respond(200)
+  assert.equal(await deleteSavedSearch('a', view, fetcher), null)
+  assert.deepEqual(calls, [{ url: '/api/searches/a', method: 'DELETE' }], 'exakt ett DELETE-anrop')
+  assert.deepEqual(state.searches, ['b'])
+  assert.deepEqual(state.leads, [])
+  assert.equal(state.summary, null)
+  assert.equal(state.currentSearchId, null)
+})
+
+test('radering av en annan sökning tömmer inte de visade resultaten', async () => {
+  const { state, view } = deletionView('a')
+  assert.equal(await deleteSavedSearch('b', view, respond(200).fetcher), null)
+  assert.deepEqual(state.searches, ['a'])
+  assert.deepEqual(state.leads, ['lead-1', 'lead-2', 'lead-3'])
+  assert.equal(state.currentSearchId, 'a')
+})
+
+test('radering: visad sökning läses efter svaret; redan borttagen (404) räknas som raderad', async () => {
+  const { state, view } = deletionView('b')
+  const fetcher = async () => { state.currentSearchId = 'a'; return { ok: false, status: 404 } }
+  assert.equal(await deleteSavedSearch('a', view, fetcher), null)
+  assert.deepEqual(state.searches, ['b'])
+  assert.deepEqual(state.leads, [], 'sökningen som öppnades under tiden var den raderade')
+})
+
+test('misslyckad radering lämnar lista och resultat orörda och ger ett begripligt fel', async () => {
+  for (const [status, pattern] of [[500, /kunde inte raderas just nu/], [401, /logga in igen/], [null, /internetanslutningen/]] as const) {
+    const { state, view } = deletionView('a')
+    const fetcher = status === null ? async () => { throw new Error('nätverksfel') } : respond(status).fetcher
+    const error = await deleteSavedSearch('a', view, fetcher)
+    assert.match(error ?? '', pattern, String(status))
+    assert.deepEqual(state.searches, ['a', 'b'], String(status))
+    assert.deepEqual(state.leads, ['lead-1', 'lead-2', 'lead-3'], String(status))
+    assert.equal(state.currentSearchId, 'a', String(status))
+  }
+})
+
+test('bekräftelsedialog: tillgänglig, Avbryt och Radera, fel visas och knapparna låses under radering', () => {
+  const props = { label: 'bagerier · Jönköping', busy: false, error: null, onConfirm: () => {}, onCancel: () => {} }
+  const html = renderToStaticMarkup(createElement(ConfirmDeleteSearchDialog, props))
+  assert.match(html, /role="alertdialog"/)
+  assert.match(html, /aria-modal="true"/)
+  assert.match(html, /aria-labelledby="delete-search-title"/)
+  assert.match(html, /id="delete-search-title"[^>]*>Radera sökningen\?</)
+  assert.match(html, /aria-describedby="delete-search-desc"/)
+  assert.match(html, /bagerier · Jönköping/)
+  assert.match(html, />Avbryt<\/button>/)
+  assert.match(html, />Radera<\/button>/)
+  assert.doesNotMatch(html, /role="alert"/)
+
+  const failed = renderToStaticMarkup(createElement(ConfirmDeleteSearchDialog, { ...props, error: 'Sökningen kunde inte raderas just nu.' }))
+  assert.match(failed, /role="alert"[^>]*>Sökningen kunde inte raderas just nu\.</)
+  const busy = renderToStaticMarkup(createElement(ConfirmDeleteSearchDialog, { ...props, busy: true }))
+  assert.equal((busy.match(/<button[^>]*disabled/g) ?? []).length, 2)
+  assert.match(busy, /Raderar…/)
+})
+
+test('gränssnitt: Radera i listan skickar inget själv; DELETE går bara via bekräftelsen', () => {
+  const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
+  assert.doesNotMatch(page, /api\/searches\/[^\n]*method: 'DELETE'/, 'sidan raderar inte sökningar direkt')
+  const handler = page.slice(page.indexOf('const handleDeleteSearch'), page.indexOf('const confirmDeleteSearch'))
+  assert.doesNotMatch(handler, /fetch|deleteSavedSearch/)
+  assert.match(page, /onConfirm=\{\(\) => void confirmDeleteSearch\(\)\}/)
 })

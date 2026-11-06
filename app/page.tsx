@@ -5,7 +5,9 @@ import ResultCards from '@/components/ResultCards'
 import LeadCard from '@/components/LeadCard'
 import { sourcePolicy } from '@/lib/leads/sources'
 import { findSelectedLead, buildLeadContext, savedLeadPayload, enrichedAfterSave, applyContact, restoreSearchLeads } from '@/lib/leads/selection'
-import SearchHistory from '@/components/SearchHistory'
+import SearchHistory, { searchLabel } from '@/components/SearchHistory'
+import ConfirmDeleteSearchDialog from '@/components/ConfirmDeleteSearchDialog'
+import { deleteSavedSearch } from '@/lib/leads/searchDeletion'
 import type { LeadSearchSummary } from '@/lib/leadSearches'
 import HistoryPanel from '@/components/HistoryPanel'
 import Hero from '@/components/Hero'
@@ -101,6 +103,11 @@ export default function Home() {
   const [searchHistory, setSearchHistory] = useState<LeadSearchSummary[]>([])
   const [currentSearchId, setCurrentSearchId] = useState<string | null>(null)
   const [historyBusyId, setHistoryBusyId] = useState<string | null>(null)
+  // Sökning som väntar på bekräftelse i raderingsdialogen, och fel från senaste raderingsförsöket
+  const [pendingDelete, setPendingDelete] = useState<LeadSearchSummary | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const currentSearchIdRef = useRef(currentSearchId)
+  currentSearchIdRef.current = currentSearchId
   // Valt lead (unikt id – flera arbetsställen kan ha samma namn)
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null)
   // Leads som sparades medan kontaktuppgifterna hämtades; uppdateras i pipelinen när uppgifterna kommit
@@ -319,13 +326,34 @@ export default function Home() {
     setCurrentSearchId(data.id)
   }
 
-  const handleDeleteSearch = async (id: string) => {
+  /** Radera-knappen i listan öppnar bara bekräftelsedialogen; inget skickas förrän användaren bekräftat. */
+  const handleDeleteSearch = (id: string) => {
+    const search = searchHistory.find(s => s.id === id)
+    if (!search) return
+    setDeleteError(null)
+    setPendingDelete(search)
+  }
+
+  const confirmDeleteSearch = async () => {
+    if (!pendingDelete || historyBusyId) return
+    const id = pendingDelete.id
     setHistoryBusyId(id)
-    const res = await fetch(`/api/searches/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => null)
+    setDeleteError(null)
+    const failure = await deleteSavedSearch(id, {
+      currentSearchId: () => currentSearchIdRef.current,
+      removeFromHistory: deleted => setSearchHistory(prev => prev.filter(s => s.id !== deleted)),
+      // Den raderade sökningen visas: töm resultaten och allt som hör till sökningen
+      clearDisplayedSearch: () => {
+        setLeadResults([])
+        setSelectedLeadId(null)
+        setLeadSummary(null)
+        setSourceUpdatedAt(null)
+        setCurrentSearchId(null)
+      },
+    })
     setHistoryBusyId(null)
-    if (!res?.ok && res?.status !== 404) { setError('Sökningen kunde inte raderas just nu. Försök igen.'); return }
-    setSearchHistory(prev => prev.filter(s => s.id !== id))
-    if (currentSearchId === id) setCurrentSearchId(null)
+    if (failure) { setDeleteError(failure); return }
+    setPendingDelete(null)
   }
 
   // SCB: hämta telefon och e-post efter att resultatet visats, två företag åt gången
@@ -842,6 +870,10 @@ export default function Home() {
                 {!loading && (
                   <SearchHistory searches={searchHistory} onOpen={handleOpenSearch} onDelete={handleDeleteSearch}
                     currentId={currentSearchId} busyId={historyBusyId} />
+                )}
+                {pendingDelete && (
+                  <ConfirmDeleteSearchDialog label={searchLabel(pendingDelete)} busy={historyBusyId === pendingDelete.id} error={deleteError}
+                    onConfirm={() => void confirmDeleteSearch()} onCancel={() => { setPendingDelete(null); setDeleteError(null) }} />
                 )}
                 {!loading && leadResults.length > 0 && (
                   <>
