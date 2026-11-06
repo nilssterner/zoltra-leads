@@ -5,10 +5,13 @@ import { activeLeadSource } from '@/lib/leads/sources'
 import { getWorkplaceContact, ScbError } from '@/lib/leads/scb'
 import { safeError } from '@/lib/log'
 import { verifiedWebsite, extractEmail, extractPhone } from '@/lib/leads/websiteContact'
-import { saveSearchContact } from '@/lib/leadSearches'
+import { saveSearchContact, searchContainsLead } from '@/lib/leadSearches'
+import { contactGrantAllows } from '@/lib/leads/contactGrant'
 
 // Telefon och e-post för ETT arbetsställe ur SCB:s register, hämtas efter att sökresultatet visats.
 // Ingår i den redan betalda sökningen (inga krediter). Spärrar respekteras. Begränsat per konto.
+// Bara arbetsställen ur en egen, lyckad sökning: en signerad behörighet från sökningen (lib/leads/contactGrant.ts)
+// eller en egen sparad sökning i sökhistoriken som innehåller leadet. Annars 403 och inget SCB-anrop.
 export const dynamic = 'force-dynamic'
 
 export async function POST(req: NextRequest) {
@@ -18,9 +21,15 @@ export async function POST(req: NextRequest) {
   const limited = await enforceRateLimit([`scb-contact:${userId}`], 60, 10 * 60 * 1000)
   if (limited) return limited
 
-  const body = await req.json().catch(() => ({})) as { id?: unknown; searchId?: unknown }
+  const body = await req.json().catch(() => ({})) as { id?: unknown; searchId?: unknown; grant?: unknown }
   const cfarNr = typeof body.id === 'string' && /^scb:\d{1,12}$/.test(body.id) ? Number(body.id.slice(4)) : null
   if (!cfarNr) return NextResponse.json({ error: 'Ogiltigt id.' }, { status: 400 })
+  const authorized = contactGrantAllows(body.grant, userId, cfarNr)
+    || await searchContainsLead(userId, body.searchId, 'scb', `scb:${cfarNr}`).catch(() => false)
+  if (!authorized) {
+    logLookup({ result: 'forbidden' })
+    return NextResponse.json({ error: 'Kontaktuppgifter kan bara hämtas för företag i en egen sökning. Gör en ny sökning.', reason: 'forbidden' }, { status: 403 })
+  }
   const started = Date.now()
   try {
     const contact = await getWorkplaceContact(cfarNr)

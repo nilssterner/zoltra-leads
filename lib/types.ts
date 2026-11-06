@@ -91,8 +91,9 @@ export interface LeadResult {
   sizeClass?: string | null
   /** SCB: kontaktuppgifter hämtas efter att resultatet visats */
   /** 'unavailable' = lämnas inte ut eller finns inte i registret, 'failed' = tillfälligt fel vid hämtningen,
-   *  'not_loaded' = öppnad ur sökhistoriken utan att kontaktuppgifterna hämtades då */
-  contactStatus?: 'pending' | 'loaded' | 'unavailable' | 'failed' | 'not_loaded'
+   *  'not_loaded' = öppnad ur sökhistoriken utan att kontaktuppgifterna hämtades då,
+   *  'forbidden' = behörigheten från sökningen saknas eller har gått ut (403) */
+  contactStatus?: 'pending' | 'loaded' | 'unavailable' | 'failed' | 'not_loaded' | 'forbidden'
   /** Varför ingen webbplats visas (orsakskod från kontaktuppslaget) */
   websiteReason?: string
   phoneStatus?: 'verified' | 'unconfirmed' | 'missing' | 'blocked'

@@ -13,6 +13,7 @@ import LeadCard from '@/components/LeadCard'
 import { restoreSearchLeads } from '@/lib/leads/selection'
 import ConfirmDeleteSearchDialog from '@/components/ConfirmDeleteSearchDialog'
 import { deleteSavedSearch } from '@/lib/leads/searchDeletion'
+import { issueContactGrant, CONTACT_GRANT_TTL_MS } from '@/lib/leads/contactGrant'
 import type * as AuthRoute from '@/app/api/auth/[...all]/route'
 import type * as FindLeadsRoute from '@/app/api/find-leads/route'
 import type * as ContactRoute from '@/app/api/find-leads/contact/route'
@@ -80,6 +81,12 @@ const search = async (cookie: string) => (await findLeads(request('/api/find-lea
 const open = async (id: string, cookie: string) => one.GET(request(`/api/searches/${id}`, { cookie }), params(id))
 const contactFor = async (id: string, searchId: unknown, cookie: string) =>
   (await contact(request('/api/find-leads/contact', { body: { id, searchId }, cookie }))).json()
+const contactReq = async (body: Record<string, unknown>, cookie: string) => {
+  const res = await contact(request('/api/find-leads/contact', { body, cookie }))
+  return { status: res.status, body: await res.json() }
+}
+/** Uppslag hos SCB för ett enskilt arbetsställe (kontaktuppgifter) */
+const scbContactCalls = () => fetchCalls.filter(u => /\/arbetsstallen\/\d+\/full/.test(u)).length
 
 test('migreringen är idempotent och sökhistoriken raderas med kontot', async () => {
   const sql = readFileSync(path.join(PROJECT_ROOT, 'lib/db/lead-search-history-schema.sql'), 'utf8')
@@ -315,4 +322,171 @@ test('gränssnitt: Radera i listan skickar inget själv; DELETE går bara via be
   const handler = page.slice(page.indexOf('const handleDeleteSearch'), page.indexOf('const confirmDeleteSearch'))
   assert.doesNotMatch(handler, /fetch|deleteSavedSearch/)
   assert.match(page, /onConfirm=\{\(\) => void confirmDeleteSearch\(\)\}/)
+})
+
+// ─── Behörighet för kontaktuppslag ──────────────────────────────────────────
+
+test('kontaktuppslag utan egen sökning nekas (403) utan SCB-anrop: godtyckliga id, påhittat eller främmande searchId', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'kontakt-obehorig@example.se')
+  resetFetchCalls()
+  for (const body of [
+    { id: 'scb:1001' },
+    { id: 'scb:1001', searchId: null },
+    { id: 'scb:1001', searchId: 'inte-ett-id' },
+    { id: 'scb:1001', searchId: '00000000-0000-0000-0000-000000000000' },
+    { id: 'scb:1001', grant: 'påhittad' },
+    { id: 'scb:1001', grant: 'eyJ2IjoxfQ.abc' },
+    { id: 'scb:1001', grant: 12 },
+  ]) {
+    const res = await contactReq(body, cookie)
+    assert.equal(res.status, 403, JSON.stringify(body))
+    assert.equal(res.body.reason, 'forbidden')
+  }
+  assert.equal(scbContactCalls(), 0, 'inga SCB-anrop för obehöriga uppslag')
+  assert.equal(await credits('kontakt-obehorig@example.se'), 0)
+  assert.equal((await contactReq({ id: 'scb:1001' }, '')).status, 401)
+})
+
+test('lyckad sökning ger behörighet för exakt sina företag; fungerar även när sökhistoriken är avstängd', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'kontakt-sok@example.se')
+  const data = await search(cookie)
+  assert.equal(typeof data.contactGrant, 'string')
+  assert.equal(await credits('kontakt-sok@example.se'), 10)
+
+  // Behörigheten räcker utan searchId, och uppslagen kostar inga krediter
+  resetFetchCalls()
+  const ok = await contactReq({ id: data.leads[0].id, grant: data.contactGrant }, cookie)
+  assert.equal(ok.status, 200)
+  assert.equal(ok.body.contactStatus, 'loaded')
+  assert.equal(scbContactCalls(), 1)
+  assert.equal(await credits('kontakt-sok@example.se'), 10, 'kontaktuppslag kostar inga krediter')
+
+  // Ett id utanför sökningen nekas trots giltig behörighet
+  const ids = new Set(data.leads.map((l: { id: string }) => l.id))
+  const outside = ['scb:1003', 'scb:1004', 'scb:9999', 'scb:1'].find(id => !ids.has(id))!
+  resetFetchCalls()
+  assert.equal((await contactReq({ id: outside, grant: data.contactGrant, searchId: data.searchId }, cookie)).status, 403)
+  assert.equal(scbContactCalls(), 0)
+
+  // Sökhistoriken avstängd: inget searchId, men kontaktuppgifterna hämtas ändå direkt efter sökningen
+  try {
+    delete process.env.ZOLTRA_SEARCH_HISTORY_UNVERIFIED
+    const off = await search(cookie)
+    assert.equal(off.searchId, null)
+    assert.equal((await contactReq({ id: off.leads[0].id, grant: off.contactGrant, searchId: null }, cookie)).status, 200)
+    // Utan historik godtas inte heller den tidigare sparade sökningen som behörighet
+    assert.equal((await contactReq({ id: data.leads[0].id, searchId: data.searchId }, cookie)).status, 403)
+  } finally {
+    process.env.ZOLTRA_SEARCH_HISTORY_UNVERIFIED = '1'
+  }
+})
+
+test('behörigheten går inte att flytta, ändra eller återanvända efter att den löpt ut', async () => {
+  const cookieA = await createVerifiedUser(authRoute, 'kontakt-a@example.se')
+  const cookieB = await createVerifiedUser(authRoute, 'kontakt-b@example.se')
+  const data = await search(cookieA)
+  const id = data.leads[0].id
+  const [payload, signature] = (data.contactGrant as string).split('.')
+  resetFetchCalls()
+
+  // Annat konto med A:s behörighet och A:s sökning
+  assert.equal((await contactReq({ id, grant: data.contactGrant, searchId: data.searchId }, cookieB)).status, 403)
+  // Ändrad behörighet: fler id eller annat konto, med den gamla signaturen
+  const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+  for (const changed of [{ ...decoded, ids: [...decoded.ids, 1003, 1004] }, { ...decoded, u: await userId('kontakt-b@example.se') }]) {
+    const forged = `${Buffer.from(JSON.stringify(changed)).toString('base64url')}.${signature}`
+    assert.equal((await contactReq({ id: 'scb:1003', grant: forged }, cookieA)).status, 403)
+    assert.equal((await contactReq({ id, grant: forged }, cookieB)).status, 403)
+  }
+  // Signerad med fel nyckel
+  const saved = process.env.BETTER_AUTH_SECRET
+  process.env.BETTER_AUTH_SECRET = 'en-annan-nyckel-som-inte-ar-serverns-0123456789'
+  const wrongKey = issueContactGrant(await userId('kontakt-a@example.se'), [id])
+  process.env.BETTER_AUTH_SECRET = saved
+  assert.equal((await contactReq({ id, grant: wrongKey }, cookieA)).status, 403)
+  // Utgången behörighet (24 timmar)
+  const expired = issueContactGrant(await userId('kontakt-a@example.se'), [id], Date.now() - CONTACT_GRANT_TTL_MS - 1000)
+  assert.equal((await contactReq({ id, grant: expired }, cookieA)).status, 403)
+  // Utan nyckel på servern godtas ingenting (fail-closed)
+  try {
+    delete process.env.BETTER_AUTH_SECRET
+    assert.equal(issueContactGrant('u', [id]), null)
+    assert.equal((await contactReq({ id, grant: data.contactGrant }, cookieA)).status, 403)
+  } finally {
+    process.env.BETTER_AUTH_SECRET = saved
+  }
+  assert.equal(scbContactCalls(), 0, 'inga SCB-anrop för nekade uppslag')
+})
+
+test('öppnad sökhistorik: egen sparad sökning ger behörighet tills den löper ut eller raderas', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'kontakt-historik@example.se')
+  const data = await search(cookie)
+  const id = data.leads[1].id
+  // Utan behörighet från sökningen (t.ex. efter omladdning): sökhistoriken räcker
+  const ok = await contactReq({ id, searchId: data.searchId }, cookie)
+  assert.equal(ok.status, 200)
+  const stored = (await (await open(data.searchId, cookie)).json()).contacts
+  assert.ok(stored[id], 'sparas i sökningen som tidigare')
+
+  await db.query(`UPDATE lead_searches SET created_at = NOW() - INTERVAL '31 days' WHERE id = $1`, [data.searchId])
+  assert.equal((await contactReq({ id, searchId: data.searchId }, cookie)).status, 403, 'äldre än 30 dagar')
+  await db.query(`UPDATE lead_searches SET created_at = NOW() WHERE id = $1`, [data.searchId])
+  assert.equal((await one.DELETE(request(`/api/searches/${data.searchId}`, { method: 'DELETE', cookie }), params(data.searchId))).status, 200)
+  assert.equal((await contactReq({ id, searchId: data.searchId }, cookie)).status, 403, 'raderad')
+})
+
+test('sparandet av sökhistoriken misslyckas: behörigheten gäller ändå; misslyckad sökning ger ingen behörighet', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'kontakt-sparfel@example.se')
+  await db.query('ALTER TABLE lead_searches RENAME TO lead_searches_tillfalligt')
+  let data
+  try {
+    data = await search(cookie)
+  } finally {
+    await db.query('ALTER TABLE lead_searches_tillfalligt RENAME TO lead_searches')
+  }
+  assert.equal(data.searchId, null, 'sparandet misslyckades')
+  assert.equal((await contactReq({ id: data.leads[0].id, grant: data.contactGrant }, cookie)).status, 200)
+  assert.equal(await credits('kontakt-sparfel@example.se'), 10, 'sökningen kostar som vanligt')
+
+  scbFail = true
+  const res = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
+  assert.equal(res.status, 503)
+  assert.equal((await res.json()).contactGrant, undefined, 'ingen behörighet när sökningen misslyckas')
+  assert.equal(await credits('kontakt-sparfel@example.se'), 10, 'krediterna återförs')
+})
+
+test('gränssnittet skickar sökningens behörighet med kontaktuppslagen', () => {
+  const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
+  assert.match(page, /loadContacts\(data\.leads, data\.searchId \?\? null, data\.contactGrant \?\? null\)/)
+  assert.match(page, /JSON\.stringify\(\{ id, searchId, grant \}\)/)
+})
+
+test('behörigheten innehåller bara konto-id, arbetsställenas nummer och giltighetstid – inga namn eller kontaktuppgifter', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'kontakt-innehall@example.se')
+  const data = await search(cookie)
+  const [payload] = (data.contactGrant as string).split('.')
+  const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+  assert.deepEqual(Object.keys(decoded).sort(), ['exp', 'ids', 'u', 'v'])
+  assert.equal(decoded.u, await userId('kontakt-innehall@example.se'))
+  assert.deepEqual(decoded.ids, data.leads.map((l: { id: string }) => Number(l.id.slice(4))))
+  assert.ok(!payload.includes('@') && !/[a-zåäö]{4,}\s/i.test(Buffer.from(payload, 'base64url').toString('utf8')))
+  const hours = (decoded.exp - Date.now()) / 3_600_000
+  assert.ok(hours > 23.9 && hours <= 24, 'gäller i 24 timmar')
+})
+
+test('gränssnittet: 403 ger ett tydligt besked, stoppar fler uppslag, och byte eller radering av resultat avbryter uppslagen', () => {
+  const card = renderToStaticMarkup(createElement(LeadCard, { lead: { id: 'scb:1', name: 'Bageri AB', address: '', phone: '', website: '', email: null,
+    rating: null, reviewCount: null, googleMapsUrl: '', source: 'SCB', distanceKm: null, isBestMatch: false, matchReason: null,
+    sourceId: 'scb', contactStatus: 'forbidden' } }))
+  assert.match(card, /behörigheten gäller i 24 timmar\. Gör en ny sökning/)
+  assert.doesNotMatch(card, /lämnas inte ut/)
+
+  const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
+  assert.match(page, /res\?\.status === 403\) \{ forbidden = true/)
+  const loader = page.slice(page.indexOf('const loadContacts'), page.indexOf('const handleFindLeads'))
+  assert.equal((loader.match(/run !== contactRun\.current/g) ?? []).length, 2, 'kontroll före och efter varje uppslag')
+  for (const fn of ['const handleFindLeads', 'const handleOpenSearch', 'clearDisplayedSearch: () =>', 'const clearAll']) {
+    const start = page.indexOf(fn)
+    assert.ok(page.slice(start, start + 700).includes('contactRun.current++'), `${fn} avbryter pågående uppslag`)
+  }
 })

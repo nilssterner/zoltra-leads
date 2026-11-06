@@ -112,6 +112,8 @@ export default function Home() {
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null)
   // Leads som sparades medan kontaktuppgifterna hämtades; uppdateras i pipelinen när uppgifterna kommit
   const savedWhilePending = useRef<Set<string>>(new Set())
+  // Pågående omgång av kontaktuppslag; räknas upp när de visade resultaten byts eller töms, så att äldre uppslag avbryts
+  const contactRun = useRef(0)
   // Har användaren själv ändrat de föreslagna branscherna i steg 2?
   const [industryEdited, setIndustryEdited] = useState(false)
   const { data: session } = authClient.useSession()
@@ -320,6 +322,7 @@ export default function Home() {
     setHistoryBusyId(null)
     if (!data) { setError('Sökningen kunde inte öppnas. Den kan ha raderats eller vara äldre än 30 dagar.'); void loadSearchHistory(); return }
     setResult(null)
+    contactRun.current++
     setLeadResults(restoreSearchLeads(data.results, data.contacts ?? {}))
     setLeadSummary(`${data.message} (sökning från ${new Date(data.createdAt).toLocaleDateString('sv-SE')})`)
     setSourceUpdatedAt(null)
@@ -344,6 +347,7 @@ export default function Home() {
       removeFromHistory: deleted => setSearchHistory(prev => prev.filter(s => s.id !== deleted)),
       // Den raderade sökningen visas: töm resultaten och allt som hör till sökningen
       clearDisplayedSearch: () => {
+        contactRun.current++
         setLeadResults([])
         setSelectedLeadId(null)
         setLeadSummary(null)
@@ -357,27 +361,35 @@ export default function Home() {
   }
 
   // SCB: hämta telefon och e-post efter att resultatet visats, två företag åt gången
-  const loadContacts = async (leads: LeadResult[], searchId: string | null = null) => {
+  const loadContacts = async (leads: LeadResult[], searchId: string | null = null, grant: string | null = null) => {
+    const run = ++contactRun.current
     const queue = leads.filter(l => l.sourceId === 'scb' && l.contactStatus === 'pending')
     // Efter ett tillfälligt fel som inte ska prövas igen (lång Retry-After) görs inga fler uppslag i denna omgång
     let stopped = false
+    // 403: behörigheten saknas eller har gått ut – gäller hela sökningen, så inga fler uppslag görs
+    let forbidden = false
     const lookup = async (id: string) => {
       for (let attempt = 0; ; attempt++) {
-        const res = await fetch('/api/find-leads/contact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, searchId }) }).catch(() => null)
-        if (res?.ok) return { data: await res.json().catch(() => null), failed: false }
+        const res = await fetch('/api/find-leads/contact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, searchId, grant }) }).catch(() => null)
+        if (res?.ok) return { data: await res.json().catch(() => null), failed: false, denied: false }
+        if (res?.status === 403) { forbidden = true; return { data: null, failed: false, denied: true } }
         const delay = res ? contactRetryDelayMs(res.status, res.headers.get('retry-after'), attempt) : null
         if (delay === null) {
           if (res && (res.status === 429 || res.status === 503)) stopped = true
-          return { data: null, failed: !res || res.status >= 429 }
+          return { data: null, failed: !res || res.status >= 429, denied: false }
         }
         await new Promise(resolve => setTimeout(resolve, delay + Math.random() * 500))
       }
     }
     const worker = async () => {
       for (let lead = queue.shift(); lead; lead = queue.shift()) {
+        // Resultaten har bytts eller tömts (ny sökning, öppnad eller raderad sökning): inga fler uppslag
+        if (run !== contactRun.current) return
         const id = lead.id
-        const { data, failed } = stopped ? { data: null, failed: true } : await lookup(id)
-        setLeadResults(prev => prev.map(l => l.id !== id ? l : applyContact(l, data, failed)))
+        const { data, failed, denied } = forbidden ? { data: null, failed: false, denied: true }
+          : stopped ? { data: null, failed: true, denied: false } : await lookup(id)
+        if (run !== contactRun.current) return
+        setLeadResults(prev => prev.map(l => l.id !== id ? l : denied ? { ...l, contactStatus: 'forbidden' } : applyContact(l, data, failed)))
       }
     }
     await Promise.all([worker(), worker()])
@@ -385,6 +397,7 @@ export default function Home() {
 
   const handleFindLeads = async () => {
     setError(null)
+    contactRun.current++
     setLeadResults([])
     setCurrentSearchId(null)
     setLeadSummary(null)
@@ -423,7 +436,7 @@ export default function Home() {
       setSourceUpdatedAt(data.sourceUpdatedAt ?? null)
       setCurrentSearchId(data.searchId ?? null)
       if (data.searchId) void loadSearchHistory()
-      if (hasLeads) void loadContacts(data.leads, data.searchId ?? null)
+      if (hasLeads) void loadContacts(data.leads, data.searchId ?? null, data.contactGrant ?? null)
       if (!hasLeads) { setError('Inga leads hittades i det här området. Prova ett större avstånd eller en annan bransch.'); return }
     } catch {
       setError('Kunde inte ansluta till servern. Kontrollera din internetanslutning och försök igen.')
@@ -541,6 +554,7 @@ export default function Home() {
     setFormData(EMPTY_FORM)
     setResult(null)
     setError(null)
+    contactRun.current++
     setLeadResults([])
     setLeadSummary(null)
   }

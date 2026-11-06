@@ -100,6 +100,17 @@ export async function deleteLeadSearch(userId: string, id: string): Promise<bool
   return Boolean(await queryOne('DELETE FROM lead_searches WHERE id = $1 AND user_id = $2 RETURNING id', [id, userId]))
 }
 
+/** Finns leadet i en egen, sparad sökning som fortfarande gäller? Behörighet för kontaktuppslag från sökhistoriken. */
+export async function searchContainsLead(userId: string, searchId: unknown, source: LeadSourceId, leadId: string): Promise<boolean> {
+  if (typeof searchId !== 'string' || !UUID.test(searchId) || !searchHistoryAllowed(source)) return false
+  const row = await queryOne(
+    `SELECT 1 AS ok FROM lead_searches
+     WHERE id = $1 AND user_id = $2 AND source = $4 AND ${RETAINED} AND results @> jsonb_build_array(jsonb_build_object('id', $3::text))`,
+    [searchId, userId, leadId, source]
+  )
+  return Boolean(row)
+}
+
 /**
  * Sparar hämtade kontaktuppgifter för ett lead i en egen sökning. Uppdateras bara om sökningen tillhör användaren,
  * finns kvar och innehåller leadet. Fel påverkar aldrig kontaktuppslaget.

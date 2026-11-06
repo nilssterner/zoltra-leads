@@ -22,6 +22,7 @@ import type { LeadResult } from '@/lib/types'
 import { websiteFromEmail, pageMatchesCompany, extractPhone, verifiedWebsite, websitesFromName, robotsAllows, clearRobotsCache, scbAttributeMatch } from '@/lib/leads/websiteContact'
 import { setResolverForTests } from '@/lib/safeFetch'
 import { contactRetryDelayMs } from '@/lib/leads/contactRetry'
+import { issueContactGrant } from '@/lib/leads/contactGrant'
 
 // SCB:s företagsregister som alternativ leadkälla: mockade SCB-svar i API v1-format, inga riktiga anrop.
 
@@ -46,6 +47,10 @@ const WEBSITES: Record<string, string> = {
 // Två fritextord (testdatans koder 56110 och 56301): båda förvalda eftersom ingen kontrollerad synonym finns med
 const SEARCH = { leadIndustry: 'restaurangverksamhet, caféverksamhet', searchCity: 'Göteborg', searchRadiusKm: 25 }
 const params = (id: string) => ({ params: Promise.resolve({ id }) })
+// Kontaktrutten kräver behörighet från en egen sökning; testerna av uppslagslogiken utfärdar den direkt
+const CONTACT_TEST_IDS = ['scb:1001', 'scb:1002', 'scb:1003', 'scb:1004', 'scb:1005', 'scb:1007', 'scb:1201', 'scb:9999']
+const grantFor = async (email: string) => issueContactGrant(
+  (await db.query<{ id: string }>('SELECT id FROM users WHERE email = $1', [email])).rows[0].id, CONTACT_TEST_IDS)
 
 before(async () => {
   claude = await startMockClaude()
@@ -308,9 +313,10 @@ test('SCB:s felbesked loggas utan nyckel och anropen hålls under 5 per sekund',
 
 test('kontaktuppgifter per företag: verifierade, saknade, spärrade och ej tillgängliga – kräver inloggning', async () => {
   const cookie = await createVerifiedUser(authRoute, 'scb-kontakt@example.se')
+  const grant = await grantFor('scb-kontakt@example.se')
   const contact = load<typeof ContactRoute>('@/app/api/find-leads/contact/route').POST
   const get = async (id: unknown, c: string | null = cookie) => {
-    const res = await contact(request('/api/find-leads/contact', { body: { id }, cookie: c ?? undefined }))
+    const res = await contact(request('/api/find-leads/contact', { body: { id, grant }, cookie: c ?? undefined }))
     return { status: res.status, body: await res.json() }
   }
   assert.equal((await get('scb:1001', null)).status, 401)
@@ -566,8 +572,9 @@ test('webbplats från företagsnamn: organisationsnummer bekräftar, namn + ort 
 
 test('kontaktrutten: namnbaserad webbplats kräver organisationsnummer; telefon bara från verifierad webbplats', async () => {
   const cookie = await createVerifiedUser(authRoute, 'scb-namnwebb@example.se')
+  const grant = await grantFor('scb-namnwebb@example.se')
   const contact = load<typeof ContactRoute>('@/app/api/find-leads/contact/route').POST
-  const get = async (id: string) => (await contact(request('/api/find-leads/contact', { body: { id }, cookie }))).json()
+  const get = async (id: string) => (await contact(request('/api/find-leads/contact', { body: { id, grant }, cookie }))).json()
 
   // Skövde Restaurang: namnet saknar särskiljande ord (ort + bransch) – inga gissade adresser, inget hämtas
   const generic = await get('scb:1201')
@@ -664,9 +671,10 @@ test('SCB-uppgift på sidan: adress med nummer, postnummer + ort eller telefon �
 
 test('kontaktrutten: orsakskoder, namn + adress bekräftar, tillfälliga SCB-fel ger 503 med Retry-After utan nytt SCB-anrop', async () => {
   const cookie = await createVerifiedUser(authRoute, 'scb-orsak@example.se')
+  const grant = await grantFor('scb-orsak@example.se')
   const contact = load<typeof ContactRoute>('@/app/api/find-leads/contact/route').POST
   const get = async (id: string) => {
-    const res = await contact(request('/api/find-leads/contact', { body: { id }, cookie }))
+    const res = await contact(request('/api/find-leads/contact', { body: { id, grant }, cookie }))
     return { status: res.status, retryAfter: res.headers.get('retry-after'), body: await res.json() }
   }
   // Namnlösa Restaurangen (testdata: Testgatan 7, 411 01 Göteborg): namn + SCB:s gatuadress bekräftar den gissade domänen
