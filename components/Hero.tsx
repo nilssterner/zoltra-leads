@@ -20,7 +20,7 @@ export default function Hero() {
       {/* Diskret rutnät som tonar ut mot sidorna */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-[560px] bg-[linear-gradient(to_right,#EDEFF3_1px,transparent_1px),linear-gradient(to_bottom,#EDEFF3_1px,transparent_1px)] bg-[size:48px_48px] [mask-image:radial-gradient(ellipse_70%_60%_at_50%_0%,#000_40%,transparent_100%)]"
+        className="pointer-events-none absolute inset-x-0 top-0 h-[560px] opacity-50 bg-[linear-gradient(to_right,#EDEFF3_1px,transparent_1px),linear-gradient(to_bottom,#EDEFF3_1px,transparent_1px)] bg-[size:48px_48px] [mask-image:radial-gradient(ellipse_70%_60%_at_50%_0%,#000_40%,transparent_100%)]"
       />
       <div className="relative max-w-6xl mx-auto px-4 sm:px-6 pt-14 pb-16 sm:pt-20 sm:pb-20">
         <div className="max-w-3xl mx-auto text-center">
@@ -29,7 +29,7 @@ export default function Hero() {
             För svenska företag som säljer till andra företag
           </p>
           <h1 className="text-4xl sm:text-6xl font-bold text-slate-900 leading-[1.08] tracking-[-0.03em] mb-5">
-            Hitta rätt kunder. <span className="text-slate-500">Skapa bättre första kontakter.</span>
+            Hitta rätt kunder. Skapa bättre första kontakter.
           </h1>
           <p className="text-base sm:text-lg text-slate-600 mb-8 max-w-2xl mx-auto leading-relaxed">
             Zoltra hjälper dig att hitta relevanta företag, förstå deras behov och skriva personliga säljmejl. Allt på ett ställe.

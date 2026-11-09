@@ -30,7 +30,7 @@ Kaffe i Väst AB`,
 
 export default function ProductPreview() {
   return (
-    <figure id="demo" className="mt-14 sm:mt-16 text-left scroll-mt-24">
+    <figure id="demo" className="mt-16 sm:mt-20 text-left scroll-mt-24">
       <div className="rounded-2xl border border-slate-200 bg-white p-1.5 shadow-elevated">
         <div className="rounded-xl border border-slate-200 bg-slate-50 overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3 border-b border-slate-200 bg-white">
