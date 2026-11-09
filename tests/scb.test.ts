@@ -111,9 +111,11 @@ test('SCB-sökning: bransch och kommun, paginering, dubbletter, spärrar och sak
   const res = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
   assert.equal(res.status, 200)
   const data = await res.json()
-  type Lead = { id: string; name: string; phone: string; email: string | null; website: string; sourceId: string; source: string; address: string; matchReason: string | null; industry: string | null; sizeClass: string | null; contactStatus: string }
+  type Lead = { id: string; name: string; phone: string; email: string | null; website: string; sourceId: string; source: string; address: string; matchReason: string | null; industry: string | null; sizeClass: string | null; contactStatus: string; isBestMatch: boolean }
   const leads = data.leads as Lead[]
   const byName = (n: string) => leads.find(l => l.name.startsWith(n))!
+  // Ingen relevansbedömning för SCB – därför ingen "bästa matchning" (bara sortering)
+  assert.ok(leads.every(l => l.isBestMatch === false))
 
   // Restaurang + café i Göteborg; livsmedelshandel, enskild firma och reklamspärrad tas bort; dubbletten 1001 en gång
   assert.deepEqual(leads.map(l => l.id).sort(), ['scb:1001', 'scb:1002', 'scb:1005', 'scb:1007'])
@@ -771,6 +773,42 @@ test('valt lead identifieras med id: två arbetsställen med samma namn ger rät
   assert.equal(findSelectedLead(leads, 'scb:2002', 'Ett annat företag AB'), undefined)
   assert.equal(findSelectedLead(leads, null, 'Pizzeria Kedjan AB'), undefined)
   assert.equal(buildLeadContext(undefined), '')
+})
+
+test('SCB-resultat: ingen "Bästa matchningen" och sorteringstexten beskriver faktisk sortering', () => {
+  const base = { id: 'scb:3001', name: 'Kafé Exempel AB', address: 'Storgatan 1', phone: '', website: '', email: null, rating: null, reviewCount: null,
+    googleMapsUrl: '', source: 'SCB', distanceKm: null, matchReason: null }
+  const text = (lead: object) => renderToStaticMarkup(createElement(LeadCard, { lead: { ...base, ...lead } as never })).replace(/<[^>]+>/g, ' ')
+  // Även en äldre sparad sökning med flaggan satt visar ingen märkning för SCB
+  assert.ok(!/Bästa matchningen/.test(text({ sourceId: 'scb', isBestMatch: true })))
+  // Google Places rankas av AI och behåller märkningen
+  assert.match(text({ sourceId: 'google_places', isBestMatch: true, matchReason: 'Nära centrum' }), /Bästa matchningen/)
+  assert.equal(sources.sourcePolicy('scb').sortLabel, 'Sorterade efter närmaste kommun, sedan flest anställda')
+  assert.equal(sources.sourcePolicy('google_places').sortLabel, 'Sorterade efter relevans')
+  const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
+  assert.ok(page.includes('sourcePolicy(leadResults[0].sourceId).sortLabel') && !page.includes('Störst först'))
+})
+
+test('leadkontext: kontaktuppgifter märks med källa, omfattning och osäkerhet – registeruppgifter som fakta', () => {
+  const lead: LeadResult = { id: 'scb:3002', name: 'Bygg Exempel AB', address: 'Industrivägen 2, 521 40 Falköping', sourceId: 'scb',
+    source: 'SCB:s företagsregister', rating: null, reviewCount: null, googleMapsUrl: '', distanceKm: null, isBestMatch: false, matchReason: null,
+    industry: 'Byggande av bostadshus', sizeClass: '5-9 anställda', contactStatus: 'loaded',
+    phone: '0515-12 34 56', phoneStatus: 'verified', phoneSource: 'scb', phoneScope: 'workplace',
+    email: 'info@bygg.example', emailStatus: 'verified', emailSource: 'website', emailScope: 'company',
+    website: 'https://bygg.example', websiteStatus: 'unconfirmed', websiteSource: 'website' }
+  const context = buildLeadContext(lead)
+  assert.match(context, /^- Bygg Exempel AB \| Industrivägen 2, 521 40 Falköping$/m)
+  assert.match(context, /Bransch: Byggande av bostadshus \(enligt SCB:s företagsregister\)/)
+  assert.match(context, /Telefon: 0515-12 34 56 \(enligt SCB:s företagsregister, gäller arbetsstället\)$/m)
+  assert.match(context, /E-post: info@bygg\.example \(från företagets webbplats, gäller företaget, inte nödvändigtvis detta arbetsställe\)$/m)
+  assert.match(context, /Webbplats: https:\/\/bygg\.example \(från företagets webbplats, gäller företaget, inte nödvändigtvis detta arbetsställe, obekräftad, kan tillhöra ett annat företag\)$/m)
+  // Obekräftad uppgift från registret märks också; utan status räknas den aldrig som bekräftad
+  assert.match(buildLeadContext({ ...lead, phoneStatus: 'unconfirmed' }), /Telefon: .*gäller arbetsstället, obekräftad/)
+  assert.match(buildLeadContext({ ...lead, websiteStatus: undefined }), /Webbplats: .*obekräftad/)
+  // Google Places: källan anges, kontaktuppgifterna gäller företaget
+  const google = buildLeadContext({ ...lead, sourceId: 'google_places', source: 'Google Places', industry: null, sizeClass: null, email: null })
+  assert.match(google, /Telefon: 0515-12 34 56 \(enligt Google Places, gäller företaget\)/)
+  assert.ok(!/SCB/.test(google))
 })
 
 test('sparat lead får kontaktuppgifterna när de hämtats efteråt; tomma värden skriver inte över', async () => {

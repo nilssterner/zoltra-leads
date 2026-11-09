@@ -924,7 +924,7 @@ export default function Home() {
                   <>
                     <div className="flex items-center justify-between mb-1">
                       <h3 className="text-sm font-semibold text-slate-900">Hittade leads</h3>
-                      <p className="text-xs text-slate-500">{leadResults[0].sourceId === 'scb' ? 'Störst först (storleksklass)' : 'Sorterade efter relevans'}</p>
+                      <p className="text-xs text-slate-500">{sourcePolicy(leadResults[0].sourceId).sortLabel}</p>
                     </div>
                     {leadResults.map((lead, i) => (
                       <LeadCard key={lead.id || i} lead={lead} onSelect={handleSelectLead} onSave={handleSaveLead} saved={savedLeadIds.has(lead.id)} onRetryContact={retryContact} />

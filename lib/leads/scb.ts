@@ -470,7 +470,6 @@ export async function searchScbWorkplaces(kommun: { kod: string; namn: string },
     return true
   })
 
-  // Störst först (storleksklass), därefter namn
   // Närmast först (sökkommunen före grannkommuner), därefter störst först
   const kmOf = (r: AePartialData) => kmByKommun.get(r.belagenhetsadress?.kommun ?? '') ?? 0
   eligible.sort((a, b) => kmOf(a) - kmOf(b) || (Number(b.anstKl) || 0) - (Number(a.anstKl) || 0) || (a.ben ?? '').localeCompare(b.ben ?? '', 'sv'))
@@ -529,6 +528,6 @@ export async function searchScbWorkplaces(kommun: { kod: string; namn: string },
       workplaceCount: orgOf(row).length === 10 ? workplacesPerOrg.get(orgOf(row)) ?? 1 : null,
     })
   }
-  if (leads.length) leads[0].isBestMatch = true
+  // Ingen "bästa matchning": SCB-resultat får ingen relevansbedömning, bara sorteringen ovan
   return { leads, truncated, excluded, kommuner }
 }

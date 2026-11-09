@@ -40,6 +40,8 @@ test('förhandsvisning: verkliga komponenter med tydligt märkt exempeldata, uta
   assert.match(t, /Bästa matchningen/)
   assert.match(t, /AI-bedömning: Kafé med lunchservering/)
   assert.match(t, /Förslag 2: Personlig och relevant .*Ämne: Kaffe till era lunchgäster/)
+  // Demomejlet följer samma faktaregler som AI:n: inga påståenden om att avsändaren sett eller kontrollerat något
+  assert.ok(!/Jag såg|Vi såg|jag har sett|jag läste|jag besökte|Jag märkte/i.test(t), 'demomejlet påstår inget overifierat')
   assert.ok(!markup.includes('<button'), 'förhandsvisningen ska inte ha klickbara knappar')
   assert.ok(!markup.includes('mailto:') && !/href="https?:/.test(markup), 'inga länkar till påhittade företag')
 })

@@ -3,7 +3,7 @@ import { FormData, Tone, Length } from './types'
 /** De tre förslagens vinklar. Titlarna visas i gränssnittet och sätts av servern, inte av AI:n. */
 export const EMAIL_ANGLES = [
   { title: 'Kort och direkt', instruction: 'Short and direct: 3-4 sentences. Who we are, what we offer, one clear ask. No background, no small talk.' },
-  { title: 'Personlig och relevant', instruction: 'Personal and industry-specific: open with a verified detail about the prospect (industry, location or lead data) and connect it to how this type of business typically works.' },
+  { title: 'Personlig och relevant', instruction: 'Personal and industry-specific: open with a verified detail about the prospect (industry, location or registry data – never contact details) and connect it to how this type of business typically works.' },
   { title: 'Värdebaserad', instruction: 'Value-based: open with one concrete outcome the sender\'s offer can give this type of business (time, cost, quality or customer experience), described in general terms without invented numbers.' },
 ] as const
 
@@ -34,7 +34,7 @@ export function buildSalesEmailPrompt(data: FormData, leadContext?: string, prev
 
   const leadBlock = clip(leadContext, 1500)
     ? `
-VERIFIED LEAD DATA (from the lead source, e.g. SCB's business register or Google Places – treat as facts, but nothing beyond this):
+LEAD DATA (from the lead source, e.g. SCB's business register or Google Places). Name, address, industry and size are facts – but nothing beyond them. Contact details (phone, email, website) are marked with source and certainty; they are only for reaching the prospect, not facts to build the email on:
 ${clip(leadContext, 1500)}
 `
     : ''
@@ -58,7 +58,7 @@ ${clip(data.productService, 300) ? `- Product/Service: ${clip(data.productServic
 
 PROSPECT:
 - Company: ${clip(data.prospectName, 200)}
-- Website: ${clip(data.prospectWebsite, 200) || 'Not provided'}
+- Website (entered or pre-filled for the user, not verified): ${clip(data.prospectWebsite, 200) || 'Not provided'}
 - Industry: ${clip(data.prospectIndustry, 200) || 'Not provided'}
 - Sender's own reason for reaching out (an assumption, not a verified fact): ${clip(data.prospectProblem, 500) || 'Not specified'}
 ${leadBlock}${avoidBlock}
@@ -70,6 +70,7 @@ EMAIL SETTINGS (mandatory, apply to every text):
 FACT RULES (most important):
 - Use ONLY facts stated above. Never invent names of people, numbers, prices, results, customers, references, awards or anything about the prospect's situation, plans or problems.
 - Do not claim to have visited their website or premises, read reviews or spoken to anyone.
+- Contact details (phone, email, website) are not facts about the prospect. Never draw conclusions from them (e.g. about size, offering, locations or online presence) and never mention them as facts. Details marked as unconfirmed may belong to another company, and company-level details do not necessarily apply to this specific workplace.
 - The sender's reason for reaching out is an assumption: phrase it as a question or possibility, never as a fact.
 - Keep verified facts and possible needs apart: anything not stated above is at most a possible need and must be phrased as a question or possibility, never as a fact about the prospect.
 - Never assume operational problems or shortcomings ("ni har säkert svårt att…", "you probably struggle with…"). Describe value positively and let the prospect judge whether it applies.

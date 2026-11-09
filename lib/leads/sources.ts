@@ -15,6 +15,8 @@ export interface SourcePolicy {
   label: string
   /** Text som visas med sökresultaten */
   attribution: string
+  /** Hur sökresultaten är sorterade (visas ovanför listan) */
+  sortLabel: string
   licenseStatus: LicenseStatus
   /** Vad licensstatusen bygger på (intern dokumentation, visas inte för användare) */
   licenseNote?: string
@@ -32,6 +34,7 @@ export const SOURCE_POLICIES: Record<LeadSourceId, SourcePolicy> = {
     id: 'google_places',
     label: 'Google Places',
     attribution: 'Företagsuppgifter från Google Maps',
+    sortLabel: 'Sorterade efter relevans',
     licenseStatus: 'overifierad',
     store: true, // nuvarande beteende – hög risk enligt docs/places-arkitektur.md
     export: true,
@@ -42,6 +45,8 @@ export const SOURCE_POLICIES: Record<LeadSourceId, SourcePolicy> = {
     id: 'scb',
     label: 'SCB:s allmänna företagsregister',
     attribution: 'Företagsuppgifter från SCB:s allmänna företagsregister',
+    // Speglar sorteringen i searchScbWorkplaces: sökkommunen och närmaste grannkommuner först, sedan storleksklass
+    sortLabel: 'Sorterade efter närmaste kommun, sedan flest anställda',
     licenseStatus: 'muntligt_godkand',
     licenseNote: 'Ägaren uppger (2026-11-05) muntligt godkännande från SCB för kommersiell SaaS-användning, visning för betalande kunder, '
       + 'lagring i 30 dagar, sparade leads, export och B2B-prospektering. Inte skriftligt bekräftat och inte oberoende verifierat. '

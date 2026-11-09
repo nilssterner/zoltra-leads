@@ -90,12 +90,17 @@ test('okända eller gamla inställningsvärden ersätts – fri text når aldrig
   assert.deepEqual(normalizeEmailSettings({ tone: 'Vänlig', length: 'Medium' }), { tone: 'Personlig', length: 'Medel', language: 'Svenska' })
 })
 
-test('faktaregler: bara angivna uppgifter, leaddata märkt som verifierad, användarens motivering som antagande', async () => {
+test('faktaregler: bara angivna uppgifter, kontaktuppgifter inte som fakta, användarens motivering som antagande', async () => {
   claude.respond(() => ({ status: 200, text: aiResult() }))
   await post({ ...BODY, prospectProblem: 'De verkar sakna kaffemaskin' })
   const prompt = claude.prompts[0]
   assert.match(prompt, /Use ONLY facts stated above\. Never invent/)
-  assert.match(prompt, /VERIFIED LEAD DATA \(from the lead source/)
+  assert.match(prompt, /LEAD DATA \(from the lead source/)
+  assert.ok(!prompt.includes('VERIFIED LEAD DATA'), 'kontaktuppgifter märks inte som verifierade')
+  assert.match(prompt, /Contact details \(phone, email, website\) are not facts about the prospect\. Never draw conclusions from them/)
+  assert.match(prompt, /unconfirmed may belong to another company/)
+  assert.match(prompt, /Website \(entered or pre-filled for the user, not verified\)/)
+  assert.match(prompt, /registry data – never contact details/)
   assert.match(prompt, /'Verified:'[\s\S]*'Possible needs:'/)
   assert.match(prompt, /never as a fact about the prospect/)
   // Analys i tre delar, tre olika mejl, kortare LinkedIn och uppföljning med nytt argument

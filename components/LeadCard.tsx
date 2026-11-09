@@ -36,11 +36,13 @@ function SourceTag({ source, status, scope }: { source?: 'scb' | 'website'; stat
 
 export default function LeadCard({ lead, onSelect, onSave, saved = false, onRetryContact }: LeadCardProps) {
   const scb = lead.sourceId === 'scb'
+  // SCB-resultat har ingen relevansbedömning (äldre sparade sökningar kan ha flaggan satt)
+  const bestMatch = lead.isBestMatch && !scb
   return (
-    <div className={`rounded-xl border p-4 shadow-card transition-colors ${lead.isBestMatch ? 'border-blue-200 bg-blue-50/70' : 'border-slate-200 bg-white hover:border-slate-300'}`}>
+    <div className={`rounded-xl border p-4 shadow-card transition-colors ${bestMatch ? 'border-blue-200 bg-blue-50/70' : 'border-slate-200 bg-white hover:border-slate-300'}`}>
       <div className="flex items-start justify-between gap-3 mb-2">
         <div className="min-w-0">
-          {lead.isBestMatch && (
+          {bestMatch && (
             <span className="inline-block mb-1.5 rounded-full bg-slate-900 px-2.5 py-0.5 text-xs font-semibold text-white">
               Bästa matchningen
             </span>

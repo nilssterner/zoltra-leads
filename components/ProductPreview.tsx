@@ -18,7 +18,7 @@ const EMAIL = {
   subject: 'Kaffe till era lunchgäster',
   body: `Hej,
 
-Jag såg att ni har lunchservering nära centrum och ville höra om kaffet är något ni funderar på att se över.
+Många kaféer med lunchgäster vill kunna lita på att kaffet håller samma kvalitet hela dagen. Är det något ni funderar på att se över?
 
 Vi levererar kaffe och maskiner till kaféer i Göteborg och sköter service och påfyllning.
 

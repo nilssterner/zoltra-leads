@@ -11,14 +11,36 @@ export function findSelectedLead(leads: LeadResult[], selectedId: string | null,
   return lead && lead.name === prospectName ? lead : undefined
 }
 
-/** Endast verifierade uppgifter från leadkällan skickas som leadkontext (inte AI:ns rankningsmotivering). */
+type ContactMeta = { source?: 'scb' | 'website'; status?: string; scope?: 'workplace' | 'company' }
+
+/** Källa och säkerhet för en kontaktuppgift, så att AI:n inte behandlar osäkra uppgifter som fakta om arbetsstället. */
+function contactNote(lead: LeadResult, meta: ContactMeta): string {
+  if (lead.sourceId !== 'scb') return 'enligt Google Places, gäller företaget'
+  const parts = [
+    meta.source === 'scb' ? 'enligt SCB:s företagsregister' : 'från företagets webbplats',
+    meta.source === 'scb' && meta.scope !== 'company' ? 'gäller arbetsstället' : 'gäller företaget, inte nödvändigtvis detta arbetsställe',
+  ]
+  if (meta.status !== 'verified') parts.push('obekräftad, kan tillhöra ett annat företag')
+  return parts.join(', ')
+}
+
+/**
+ * Leadkällans uppgifter som leadkontext till mejlförslagen (inte AI:ns rankningsmotivering).
+ * Registeruppgifter anges som fakta; kontaktuppgifter märks med källa, omfattning och om de är obekräftade.
+ */
 export function buildLeadContext(lead: LeadResult | undefined): string {
   if (!lead) return ''
+  const scb = lead.sourceId === 'scb'
+  const emailNote = scb ? contactNote(lead, { source: lead.emailSource, status: lead.emailStatus, scope: lead.emailScope })
+    : 'hittad på företagets webbplats, gäller företaget'
   return [
-    [lead.name, lead.address, lead.phone, lead.website, lead.email].filter(Boolean).join(' | '),
-    lead.sourceId === 'scb' && lead.industry ? `Bransch: ${lead.industry} (enligt SCB:s företagsregister)` : '',
-    lead.sourceId === 'scb' && lead.sizeClass ? `Storlek: ${lead.sizeClass} (enligt SCB:s företagsregister)` : '',
-    lead.rating && lead.sourceId !== 'scb' ? `Betyg på Google: ${lead.rating} (${lead.reviewCount ?? 0} omdömen)` : '',
+    [lead.name, lead.address].filter(Boolean).join(' | '),
+    scb && lead.industry ? `Bransch: ${lead.industry} (enligt SCB:s företagsregister)` : '',
+    scb && lead.sizeClass ? `Storlek: ${lead.sizeClass} (enligt SCB:s företagsregister)` : '',
+    lead.rating && !scb ? `Betyg på Google: ${lead.rating} (${lead.reviewCount ?? 0} omdömen)` : '',
+    lead.phone ? `Telefon: ${lead.phone} (${contactNote(lead, { source: lead.phoneSource, status: lead.phoneStatus, scope: lead.phoneScope })})` : '',
+    lead.email ? `E-post: ${lead.email} (${emailNote})` : '',
+    lead.website ? `Webbplats: ${lead.website} (${contactNote(lead, { source: lead.websiteSource, status: lead.websiteStatus, scope: 'company' })})` : '',
   ].filter(Boolean).map(line => `- ${line}`).join('\n')
 }
 
