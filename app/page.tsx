@@ -17,6 +17,7 @@ import HowItWorks from '@/components/HowItWorks'
 import Trust from '@/components/Trust'
 import Pricing from '@/components/Pricing'
 import Footer from '@/components/Footer'
+import Logo from '@/components/Logo'
 import AuthModal from '@/components/AuthModal'
 import AccountModal from '@/components/AccountModal'
 import CheckoutPanel from '@/components/CheckoutPanel'
@@ -51,22 +52,33 @@ const EMPTY_FORM: FormData = {
   tone: 'Professionell', length: 'Kort', language: 'Svenska', cta: 'Boka möte',
 }
 
-const inputClass = "w-full px-3 py-2.5 text-sm rounded-lg border border-slate-200 bg-white text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition"
+const inputClass = "w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 bg-white text-slate-900 shadow-sm placeholder:text-slate-500 hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition"
+const navLinkClass = "inline-flex items-center rounded-md px-3 py-2 font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+const cardClass = "bg-white rounded-2xl border border-slate-200 shadow-card"
 
 // Etiketten kopplas till fältet med samma id; tipset kopplas via aria-describedby="<id>-hint"
 function Field({ id, label, hint, children }: { id: string; label: string; hint?: string; children: React.ReactNode }) {
   return (
     <div>
-      <label htmlFor={id} className="block text-xs font-medium text-slate-700 mb-1">{label}</label>
+      <label htmlFor={id} className="block text-sm font-medium text-slate-800 mb-1.5">{label}</label>
       {children}
-      {hint && <p id={`${id}-hint`} className="mt-1 text-xs text-slate-500">{hint}</p>}
+      {hint && <p id={`${id}-hint`} className="mt-1.5 text-xs text-slate-500">{hint}</p>}
     </div>
+  )
+}
+
+function StepLabel({ n, label, active }: { n: number; label: string; active: boolean }) {
+  return (
+    <>
+      <span aria-hidden="true" className={`hidden sm:inline-flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-semibold ${active ? 'bg-white text-slate-900' : 'bg-slate-100 text-slate-600'}`}>{n}</span>
+      <span><span className="sm:sr-only">{n}. </span>{label}</span>
+    </>
   )
 }
 
 function Spinner() {
   return (
-    <svg className="animate-spin w-5 h-5 text-blue-500" fill="none" viewBox="0 0 24 24">
+    <svg className="animate-spin w-6 h-6 text-slate-900" fill="none" viewBox="0 0 24 24">
       <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
       <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
     </svg>
@@ -576,26 +588,27 @@ export default function Home() {
   return (
     <div className="min-h-screen bg-white">
       {/* Header */}
-      <header className="bg-white border-b border-slate-100 sticky top-0 z-20">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between">
-          <a href="/" className="font-bold text-slate-900 text-base tracking-tight">Zoltra Leads</a>
+      <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/90 backdrop-blur supports-[backdrop-filter]:bg-white/80">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <a href="/" className="flex-shrink-0 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2">
+            <Logo />
+          </a>
           {user && quotaLoaded && (
-            <div className="hidden lg:block mx-6">
+            <div className="hidden xl:block mx-6">
               <HeaderQuota quota={quota} />
             </div>
           )}
-          <nav className="hidden sm:flex items-center gap-4 text-sm ml-auto">
-            <a href="#demo" className="text-slate-500 hover:text-slate-900 transition-colors">Exempel</a>
-            <a href="#how" className="text-slate-500 hover:text-slate-900 transition-colors">Hur det fungerar</a>
-            <a href="#pris" className="text-slate-500 hover:text-slate-900 transition-colors">Pris</a>
-            <a href="#faq" className="text-slate-500 hover:text-slate-900 transition-colors">Frågor</a>
-            <div className="w-px h-4 bg-slate-200" />
+          <nav className="hidden sm:flex items-center gap-1 text-sm ml-auto">
+            {[['#demo', 'Exempel'], ['#how', 'Hur det fungerar'], ['#pris', 'Pris'], ['#faq', 'Frågor']].map(([href, label]) => (
+              <a key={href} href={href} className={`${navLinkClass} hidden md:inline-flex`}>{label}</a>
+            ))}
+            <div className="hidden md:block w-px h-5 bg-slate-200 mx-2" />
             {user ? (
               <>
                 {quotaLoaded && (
-                  <details className="lg:hidden relative">
-                    <summary className="list-none cursor-pointer text-slate-500 hover:text-slate-900 transition-colors">Kvot</summary>
-                    <div className="absolute right-0 mt-3 w-64 rounded-xl border border-slate-200 bg-white shadow-lg p-4">
+                  <details className="xl:hidden relative">
+                    <summary className={`${navLinkClass} list-none cursor-pointer [&::-webkit-details-marker]:hidden`}>Kvot</summary>
+                    <div className="absolute right-0 mt-3 w-64 rounded-xl border border-slate-200 bg-white shadow-elevated p-4">
                       <HeaderQuota quota={quota} stacked />
                     </div>
                   </details>
@@ -603,7 +616,7 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={() => setAccountOpen(true)}
-                  className="text-slate-600 hover:text-slate-900 font-medium transition-colors"
+                  className={navLinkClass}
                   title={user.email}
                 >
                   Mitt konto
@@ -611,7 +624,7 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={handleSignOut}
-                  className="text-slate-600 hover:text-slate-900 font-medium transition-colors"
+                  className={navLinkClass}
                 >
                   Logga ut
                 </button>
@@ -621,38 +634,38 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={() => setAuthModal('login')}
-                  className="text-slate-600 hover:text-slate-900 font-medium transition-colors"
+                  className={navLinkClass}
                 >
                   Logga in
                 </button>
                 <button
                   type="button"
                   onClick={() => setAuthModal('register')}
-                  className="px-4 py-1.5 rounded-lg bg-slate-900 text-white font-semibold text-xs hover:bg-slate-800 transition-colors"
+                  className="ml-1 px-4 py-2 rounded-lg bg-slate-900 text-white font-semibold text-sm shadow-card hover:bg-slate-800 active:bg-slate-950 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
                 >
                   Registrera dig
                 </button>
               </>
             )}
           </nav>
-          <div className="sm:hidden flex items-center gap-2">
+          <div className="sm:hidden flex items-center gap-1">
             {user ? (
               <>
                 {quotaLoaded && (
                   <details className="relative">
-                    <summary className="list-none cursor-pointer text-xs text-slate-600 font-medium">Kvot</summary>
-                    <div className="absolute right-0 mt-3 w-60 rounded-xl border border-slate-200 bg-white shadow-lg p-4">
+                    <summary className="list-none [&::-webkit-details-marker]:hidden cursor-pointer rounded-md px-2 py-1.5 text-xs text-slate-700 font-medium">Kvot</summary>
+                    <div className="absolute right-0 mt-3 w-60 rounded-xl border border-slate-200 bg-white shadow-elevated p-4">
                       <HeaderQuota quota={quota} stacked />
                     </div>
                   </details>
                 )}
-                <button type="button" onClick={() => setAccountOpen(true)} className="text-xs text-slate-600 font-medium">Mitt konto</button>
-                <button type="button" onClick={handleSignOut} className="text-xs text-slate-600 font-medium">Logga ut</button>
+                <button type="button" onClick={() => setAccountOpen(true)} className="rounded-md px-2 py-1.5 text-xs text-slate-700 font-medium">Mitt konto</button>
+                <button type="button" onClick={handleSignOut} className="rounded-md px-2 py-1.5 text-xs text-slate-700 font-medium">Logga ut</button>
               </>
             ) : (
               <>
-                <button type="button" onClick={() => setAuthModal('login')} className="text-xs text-slate-600 font-medium">Logga in</button>
-                <button type="button" onClick={() => setAuthModal('register')} className="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-semibold text-xs hover:bg-slate-800 transition-colors">Registrera</button>
+                <button type="button" onClick={() => setAuthModal('login')} className="rounded-md px-2 py-1.5 text-xs text-slate-700 font-medium">Logga in</button>
+                <button type="button" onClick={() => setAuthModal('register')} className="px-3 py-2 rounded-lg bg-slate-900 text-white font-semibold text-xs hover:bg-slate-800 transition-colors">Registrera</button>
               </>
             )}
           </div>
@@ -666,57 +679,58 @@ export default function Home() {
       <Trust />
       {paymentNotice && (
         <div role="status" className="max-w-6xl mx-auto px-4 sm:px-6 mt-6">
-          <p className="text-sm text-slate-700 bg-slate-50 border border-slate-200 rounded-xl px-4 py-3">{paymentNotice}</p>
+          <p className="text-sm text-slate-800 bg-blue-50 border border-blue-200 rounded-xl px-4 py-3">{paymentNotice}</p>
         </div>
       )}
       <Pricing available={billing.available} onChoose={handleChoosePlan} />
       <Faq />
 
       {/* App section */}
-      <section id="app" className="py-16 sm:py-20 bg-slate-50 border-b border-slate-100">
+      <section id="app" className="py-16 sm:py-24 bg-slate-100/70 border-b border-slate-200 scroll-mt-16">
         <div className="max-w-5xl mx-auto px-4 sm:px-6">
           <div className="text-center mb-10">
-            <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 mb-3">Kom igång</h2>
-            <p className="text-slate-500 max-w-xl mx-auto text-sm sm:text-base">
+            <p className="text-xs font-semibold uppercase tracking-wider text-accent-700 mb-3">Appen</p>
+            <h2 className="text-3xl sm:text-4xl font-bold text-slate-900 tracking-tight mb-3">Kom igång</h2>
+            <p className="text-slate-600 max-w-xl mx-auto text-base">
               Beskriv ditt företag så hjälper Zoltra dig att hitta potentiella kunder och skriva personliga mejlförslag.
             </p>
           </div>
 
           {/* Tab nav */}
-          <div className="mb-6 flex rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm gap-1">
+          <div className="mb-6 flex rounded-2xl border border-slate-200 bg-white p-1.5 shadow-card gap-1">
             <button
               type="button"
               onClick={() => setActiveTab('company')}
-              className={`flex-1 rounded-lg px-2 sm:px-4 py-2.5 text-xs sm:text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${activeTab === 'company' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50'}`}
+              className={`flex-1 inline-flex items-center justify-center gap-2 rounded-xl px-2 sm:px-4 py-2.5 text-xs sm:text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${activeTab === 'company' ? 'bg-slate-900 text-white shadow-raised' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'}`}
             >
-              1. Ditt företag
+              <StepLabel n={1} label="Ditt företag" active={activeTab === 'company'} />
             </button>
             <button
               type="button"
               onClick={() => (activeTab === 'leads' ? undefined : isCompanyComplete ? goToLeads() : canAccessLeads && setActiveTab('leads'))}
               disabled={!canAccessLeads}
               title={!canAccessLeads ? 'Fyll i om ditt företag först' : undefined}
-              className={`flex-1 rounded-lg px-2 sm:px-4 py-2.5 text-xs sm:text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${activeTab === 'leads' ? 'bg-slate-900 text-white shadow-sm' : canAccessLeads ? 'text-slate-500 hover:text-slate-800 hover:bg-slate-50' : 'text-slate-400 cursor-not-allowed'}`}
+              className={`flex-1 inline-flex items-center justify-center gap-2 rounded-xl px-2 sm:px-4 py-2.5 text-xs sm:text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${activeTab === 'leads' ? 'bg-slate-900 text-white shadow-raised' : canAccessLeads ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' : 'text-slate-400 cursor-not-allowed'}`}
             >
-              2. Hitta leads
+              <StepLabel n={2} label="Hitta leads" active={activeTab === 'leads'} />
             </button>
             <button
               type="button"
               onClick={() => canAccessEmail && setActiveTab('email')}
               disabled={!canAccessEmail}
               title={!canAccessEmail ? 'Hitta och välj ett lead först' : undefined}
-              className={`flex-1 rounded-lg px-2 sm:px-4 py-2.5 text-xs sm:text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${activeTab === 'email' ? 'bg-slate-900 text-white shadow-sm' : canAccessEmail ? 'text-slate-500 hover:text-slate-800 hover:bg-slate-50' : 'text-slate-400 cursor-not-allowed'}`}
+              className={`flex-1 inline-flex items-center justify-center gap-2 rounded-xl px-2 sm:px-4 py-2.5 text-xs sm:text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${activeTab === 'email' ? 'bg-slate-900 text-white shadow-raised' : canAccessEmail ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' : 'text-slate-400 cursor-not-allowed'}`}
             >
-              3. Skapa mejl
+              <StepLabel n={3} label="Skapa mejl" active={activeTab === 'email'} />
             </button>
             <button
               type="button"
               onClick={() => canAccessOutreach && setActiveTab('outreach')}
               disabled={!canAccessOutreach}
               title={!canAccessOutreach ? 'Logga in för att se dina sparade leads' : undefined}
-              className={`flex-1 rounded-lg px-2 sm:px-4 py-2.5 text-xs sm:text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${activeTab === 'outreach' ? 'bg-slate-900 text-white shadow-sm' : canAccessOutreach ? 'text-slate-500 hover:text-slate-800 hover:bg-slate-50' : 'text-slate-400 cursor-not-allowed'}`}
+              className={`flex-1 inline-flex items-center justify-center gap-2 rounded-xl px-2 sm:px-4 py-2.5 text-xs sm:text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${activeTab === 'outreach' ? 'bg-slate-900 text-white shadow-raised' : canAccessOutreach ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-100' : 'text-slate-400 cursor-not-allowed'}`}
             >
-              4. Pipeline
+              <StepLabel n={4} label="Pipeline" active={activeTab === 'outreach'} />
             </button>
           </div>
 
@@ -728,7 +742,7 @@ export default function Home() {
           {/* Tab: Ditt företag */}
           {activeTab === 'company' && (
             <div className="space-y-4">
-              <div className="bg-white rounded-xl border border-slate-200 p-6">
+              <div className={`${cardClass} p-6 sm:p-7`}>
                 <h3 className="text-base font-semibold text-slate-900 mb-1">Om ditt företag</h3>
                 <p className="text-sm text-slate-500 mb-5">Uppgifterna används för att hitta potentiella kunder och skriva personliga mejl.</p>
                 <div className="space-y-4">
@@ -758,14 +772,14 @@ export default function Home() {
                     type="button"
                     onClick={goToLeads}
                     disabled={!isCompanyComplete}
-                    className="rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="rounded-xl bg-slate-900 px-6 py-3 text-sm font-semibold text-white shadow-raised transition hover:bg-slate-800 active:bg-slate-950 disabled:bg-slate-300 disabled:text-slate-600 disabled:shadow-none disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
                   >
                     Hitta leads
                   </button>
                   <button
                     type="button"
                     onClick={() => setFormData(EXAMPLE_DATA)}
-                    className="text-sm text-slate-500 hover:text-slate-800 transition-colors"
+                    className="rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
                   >
                     Ladda demoexempel
                   </button>
@@ -786,7 +800,7 @@ export default function Home() {
           {activeTab === 'leads' && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               <div className="space-y-4">
-                <div className="bg-white rounded-xl border border-slate-200 p-6">
+                <div className={`${cardClass} p-6 sm:p-7`}>
                   <h3 className="text-base font-semibold text-slate-900 mb-1">Hitta potentiella kunder</h3>
                   <p className="text-sm text-slate-500 mb-5">Ort och branscher föreslås utifrån din företagsprofil och kan ändras. Sökningen hämtar företag ur SCB:s företagsregister.</p>
                   <div className="space-y-4">
@@ -846,7 +860,7 @@ export default function Home() {
                       />
                     </Field>
                     <div role="group" aria-labelledby="search-radius-label">
-                      <p id="search-radius-label" className="block text-xs font-medium text-slate-700 mb-1.5">Avstånd från staden</p>
+                      <p id="search-radius-label" className="block text-sm font-medium text-slate-800 mb-1.5">Avstånd från staden</p>
                       <div className="flex flex-wrap gap-1.5">
                         {RADIUS_OPTIONS.map(({ km, label }) => (
                           <button
@@ -854,7 +868,7 @@ export default function Home() {
                             type="button"
                             aria-pressed={formData.searchRadiusKm === km}
                             onClick={() => setFormData({ ...formData, searchRadiusKm: km })}
-                            className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${formData.searchRadiusKm === km ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}
+                            className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${formData.searchRadiusKm === km ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300 hover:border-slate-400 hover:bg-slate-50'}`}
                           >
                             {label}
                           </button>
@@ -866,7 +880,7 @@ export default function Home() {
                     type="button"
                     onClick={handleFindLeads}
                     disabled={loading || Boolean(user && searchBlockedReason)}
-                    className="mt-6 w-full py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-semibold text-sm transition-colors"
+                    className="mt-6 w-full py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 active:bg-slate-950 shadow-raised disabled:bg-slate-300 disabled:text-slate-600 disabled:shadow-none text-white font-semibold text-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
                   >
                     {loading ? 'Söker leads…' : `Hitta leads (${CREDIT_COSTS.leadSearch} krediter)`}
                   </button>
@@ -876,8 +890,11 @@ export default function Home() {
                       : `Kostar ${CREDIT_COSTS.leadSearch} krediter och visar upp till 20 företag. Du har ${credits} krediter och ${searches} leadsökningar kvar.`}
                   </p>
                   {error && (
-                    <div className="mt-4 rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
-                      {error}
+                    <div role="alert" className="mt-4 flex gap-2.5 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
+                      <svg aria-hidden="true" className="mt-0.5 h-4 w-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
+                      </svg>
+                      <span>{error}</span>
                     </div>
                   )}
                 </div>
@@ -890,7 +907,7 @@ export default function Home() {
 
               <div id="lead-results" className="space-y-3">
                 {loading && (
-                  <div className="bg-white rounded-xl border border-slate-200 p-12 flex flex-col items-center gap-4 text-slate-500">
+                  <div className={`${cardClass} p-12 flex flex-col items-center gap-4 text-slate-500`}>
                     <Spinner />
                     <p className="text-sm text-center">Söker företag i SCB:s företagsregister…</p>
                   </div>
@@ -923,8 +940,8 @@ export default function Home() {
                   <p className="text-xs text-slate-500 text-center py-2">{leadSummary}</p>
                 )}
                 {!loading && !leadResults.length && !error && !leadSummary && (
-                  <div className="bg-white rounded-xl border border-slate-200 p-12 flex flex-col items-center gap-3 text-slate-500">
-                    <svg className="w-10 h-10" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                  <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 p-12 flex flex-col items-center gap-3 text-slate-500">
+                    <svg className="w-11 h-11 rounded-xl bg-slate-100 p-2.5 text-slate-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35m0 0A7.5 7.5 0 103 10.5a7.5 7.5 0 0013.15 6.15z" />
                     </svg>
                     <p className="text-sm text-center">Fyll i stad och bransch, klicka sedan på Hitta leads.</p>
@@ -938,7 +955,7 @@ export default function Home() {
           {activeTab === 'email' && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               <div className="space-y-4" id="email-form">
-                <div className="bg-white rounded-xl border border-slate-200 p-6">
+                <div className={`${cardClass} p-6 sm:p-7`}>
                   <LeadForm
                     formData={formData}
                     onChange={updateFormData}
@@ -959,7 +976,7 @@ export default function Home() {
 
               <div id="results">
                 {loading && (
-                  <div className="bg-white rounded-xl border border-slate-200 p-12 flex flex-col items-center gap-4 text-slate-500">
+                  <div className={`${cardClass} p-12 flex flex-col items-center gap-4 text-slate-500`}>
                     <Spinner />
                     <p className="text-sm">Genererar personliga säljmejl…</p>
                   </div>
@@ -977,8 +994,8 @@ export default function Home() {
                   />
                 )}
                 {!loading && !result && !error && (
-                  <div className="bg-white rounded-xl border border-slate-200 p-12 flex flex-col items-center gap-3 text-slate-500">
-                    <svg className="w-10 h-10" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                  <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 p-12 flex flex-col items-center gap-3 text-slate-500">
+                    <svg className="w-11 h-11 rounded-xl bg-slate-100 p-2.5 text-slate-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 01-2.25 2.25h-15a2.25 2.25 0 01-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25m19.5 0v.243a2.25 2.25 0 01-1.07 1.916l-7.5 4.615a2.25 2.25 0 01-2.36 0L3.32 8.91a2.25 2.25 0 01-1.07-1.916V6.75" />
                     </svg>
                     <p className="text-sm text-center">Fyll i mottagaren och klicka på<br /><span className="font-medium text-slate-600">Generera mejlförslag</span>.</p>

@@ -4,7 +4,7 @@ import { UserQuota, creditsLeft, leadSearchesLeft } from '@/lib/quota'
 
 function MiniBar({ label, left, limit }: { label: string; left: number; limit: number }) {
   const pct = limit > 0 ? Math.min(100, (left / limit) * 100) : 0
-  const color = left === 0 ? 'bg-red-500' : pct <= 20 ? 'bg-amber-500' : 'bg-blue-500'
+  const color = left === 0 ? 'bg-red-500' : pct <= 20 ? 'bg-amber-500' : 'bg-slate-900'
   return (
     <div className="min-w-[7.5rem]" title={`${label}: ${left.toLocaleString('sv-SE')} kvar av ${limit.toLocaleString('sv-SE')}`}>
       <div className="flex items-center justify-between gap-2 text-[11px] leading-none mb-1">

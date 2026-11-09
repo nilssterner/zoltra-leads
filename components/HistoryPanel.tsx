@@ -11,7 +11,7 @@ export default function HistoryPanel({ history, onLoad, onClear }: HistoryPanelP
   if (history.length === 0) return null
 
   return (
-    <div className="bg-white rounded-xl border border-slate-200 p-4">
+    <div className="bg-white rounded-2xl border border-slate-200 shadow-card p-5">
       <div className="flex items-center justify-between mb-3">
         <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Senaste genereringar</h3>
         <button onClick={onClear} className="text-xs text-slate-500 hover:text-slate-600 transition-colors">Rensa</button>

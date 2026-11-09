@@ -23,21 +23,22 @@ const STEPS = [
 
 export default function HowItWorks() {
   return (
-    <section className="py-16 sm:py-20 bg-white border-b border-slate-100">
-      <div className="max-w-4xl mx-auto px-4 sm:px-6">
-        <div className="text-center mb-10">
-          <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 mb-3">Så fungerar det</h2>
-          <p className="text-slate-600 text-sm sm:text-base">Fyra steg från företagsprofil till färdigt mejlförslag.</p>
+    <section className="py-16 sm:py-24 bg-white border-b border-slate-200">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6">
+        <div className="max-w-2xl mx-auto text-center mb-12">
+          <p className="text-xs font-semibold uppercase tracking-wider text-accent-700 mb-3">Arbetsflödet</p>
+          <h2 className="text-3xl sm:text-4xl font-bold text-slate-900 tracking-tight mb-3">Så fungerar det</h2>
+          <p className="text-slate-600 text-base">Fyra steg från företagsprofil till färdigt mejlförslag.</p>
         </div>
-        <ol className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <ol className="relative grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {/* Linje som binder ihop stegen på bred skärm */}
+          <span aria-hidden="true" className="hidden lg:block absolute left-[12.5%] right-[12.5%] top-[2.625rem] h-px bg-slate-300" />
           {STEPS.map(step => (
-            <li key={step.n} className="bg-white rounded-xl p-5 border border-slate-200">
-              <div className="flex items-center gap-3 mb-2">
-                <span className="w-7 h-7 rounded-full border border-slate-300 text-slate-700 flex items-center justify-center font-semibold text-xs flex-shrink-0">
-                  {step.n}
-                </span>
-                <h3 className="font-semibold text-slate-900 text-sm">{step.title}</h3>
-              </div>
+            <li key={step.n} className="relative rounded-2xl border border-slate-200 bg-white p-6 shadow-card">
+              <span className="relative z-10 mb-5 flex h-9 w-9 items-center justify-center rounded-full bg-slate-900 text-sm font-semibold text-white ring-4 ring-white">
+                {step.n}
+              </span>
+              <h3 className="font-semibold text-slate-900 text-base mb-2">{step.title}</h3>
               <p className="text-sm text-slate-600 leading-relaxed">{step.text}</p>
             </li>
           ))}

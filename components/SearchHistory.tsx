@@ -16,7 +16,7 @@ export const searchLabel = (s: LeadSearchSummary) => [s.params.leadIndustry, s.p
 export default function SearchHistory({ searches, onOpen, onDelete, currentId, busyId }: SearchHistoryProps) {
   if (!searches.length) return null
   return (
-    <details className="rounded-xl border border-slate-200 bg-white p-4">
+    <details className="rounded-2xl border border-slate-200 bg-white shadow-card p-5">
       <summary className="cursor-pointer text-sm font-semibold text-slate-900">Tidigare sökningar ({searches.length})</summary>
       <p className="mt-1 text-xs text-slate-500">Sparas i 30 dagar. Att öppna en sökning kostar inga krediter.</p>
       <ul className="mt-3 space-y-2">

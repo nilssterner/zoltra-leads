@@ -20,12 +20,12 @@ function Field({ id, label, hint, group, children }: { id: string; label: string
     <div>
       {group ? (
         <div role="group" aria-labelledby={`${id}-label`}>
-          <p id={`${id}-label`} className="block text-xs font-medium text-slate-700 mb-1">{label}</p>
+          <p id={`${id}-label`} className="block text-sm font-medium text-slate-800 mb-1.5">{label}</p>
           {children}
         </div>
       ) : (
         <>
-          <label htmlFor={id} className="block text-xs font-medium text-slate-700 mb-1">{label}</label>
+          <label htmlFor={id} className="block text-sm font-medium text-slate-800 mb-1.5">{label}</label>
           {children}
         </>
       )}
@@ -34,7 +34,7 @@ function Field({ id, label, hint, group, children }: { id: string; label: string
   )
 }
 
-const inputClass = "w-full px-3 py-2.5 text-sm rounded-lg border border-slate-200 bg-white text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition"
+const inputClass = "w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 bg-white text-slate-900 shadow-sm placeholder:text-slate-500 hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition"
 const textareaClass = inputClass + " resize-none"
 
 export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoadExample, loading, error, submitLabel = 'Generera mejlförslag' }: LeadFormProps) {
@@ -100,7 +100,7 @@ export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoad
             <div className="flex flex-wrap gap-2">
               {TONES.map(t => (
                 <button key={t} type="button" aria-pressed={formData.tone === t} onClick={() => onChange({ ...formData, tone: t })}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${formData.tone === t ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}>
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${formData.tone === t ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300 hover:border-slate-400 hover:bg-slate-50'}`}>
                   {t}
                 </button>
               ))}
@@ -111,7 +111,7 @@ export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoad
               <div className="flex gap-2">
                 {LENGTHS.map(l => (
                   <button key={l} type="button" aria-pressed={formData.length === l} onClick={() => onChange({ ...formData, length: l })}
-                    className={`flex-1 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${formData.length === l ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}>
+                    className={`flex-1 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${formData.length === l ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300 hover:border-slate-400 hover:bg-slate-50'}`}>
                     {l}
                   </button>
                 ))}
@@ -121,7 +121,7 @@ export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoad
               <div className="flex gap-2">
                 {LANGUAGES.map(l => (
                   <button key={l} type="button" aria-pressed={formData.language === l} onClick={() => onChange({ ...formData, language: l })}
-                    className={`flex-1 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${formData.language === l ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}>
+                    className={`flex-1 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${formData.language === l ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300 hover:border-slate-400 hover:bg-slate-50'}`}>
                     {l}
                   </button>
                 ))}

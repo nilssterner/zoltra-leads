@@ -37,7 +37,7 @@ function SourceTag({ source, status, scope }: { source?: 'scb' | 'website'; stat
 export default function LeadCard({ lead, onSelect, onSave, saved = false, onRetryContact }: LeadCardProps) {
   const scb = lead.sourceId === 'scb'
   return (
-    <div className={`rounded-xl border p-4 transition ${lead.isBestMatch ? 'border-blue-200 bg-blue-50' : 'border-slate-200 bg-white'}`}>
+    <div className={`rounded-xl border p-4 shadow-card transition-colors ${lead.isBestMatch ? 'border-blue-200 bg-blue-50/70' : 'border-slate-200 bg-white hover:border-slate-300'}`}>
       <div className="flex items-start justify-between gap-3 mb-2">
         <div className="min-w-0">
           {lead.isBestMatch && (
@@ -108,14 +108,14 @@ export default function LeadCard({ lead, onSelect, onSave, saved = false, onRetr
           onClick={() => onSave(lead)}
           disabled={saved}
           title="Sparar leadet i din pipeline. Kostar inga krediter."
-          className="flex-shrink-0 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
+          className="flex-shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-slate-400 hover:bg-slate-50 disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
         >
           {saved ? 'Sparad' : 'Spara lead'}
         </button>
         <button
           type="button"
           onClick={() => onSelect(lead)}
-          className="w-full rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
+          className="w-full rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white shadow-card transition hover:bg-slate-800 active:bg-slate-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1"
         >
           Skapa mejl till detta företag
         </button>
