@@ -32,6 +32,8 @@ import { UserQuota, DEFAULT_QUOTA, creditsLeft, leadSearchesLeft } from '@/lib/q
 import { CREDIT_COSTS } from '@/lib/plans'
 import { contactRetryDelayMs } from '@/lib/leads/contactRetry'
 import { suggestIndustries } from '@/lib/searchSuggestions'
+import BranchPreview, { unresolvedTerms } from '@/components/BranchPreview'
+import type { TermInterpretation } from '@/lib/leads/scb'
 import { authClient } from '@/lib/authClient'
 
 const UNBOUNDED_RADIUS_KM = 9999
@@ -93,6 +95,9 @@ export default function Home() {
   // SCB: branscher (SNI) som sökningen kommer att använda, och de användaren valt bort
   const [branchPreview, setBranchPreview] = useState<{ kod: string; namn: string; optional?: boolean }[] | null>(null)
   const [excludedSni, setExcludedSni] = useState<Set<string>>(new Set())
+  // Hur sökorden tolkades, och om användaren godkänt att söka trots ord som inte blev en bransch
+  const [branchTerms, setBranchTerms] = useState<TermInterpretation[]>([])
+  const [confirmPartial, setConfirmPartial] = useState(false)
   const [sourceUpdatedAt, setSourceUpdatedAt] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -311,6 +316,8 @@ export default function Home() {
       const data = res?.ok ? await res.json().catch(() => null) : null
       const branches: { kod: string; namn: string; optional?: boolean }[] | null = data?.source === 'scb' ? data.branches : null
       setBranchPreview(branches)
+      setBranchTerms(branches && Array.isArray(data?.terms) ? data.terms : [])
+      setConfirmPartial(false)
       // Fritextförslag är inte förvalda när kända sökord gav kontrollerade branscher
       setExcludedSni(new Set(branches?.filter(b => b.optional).map(b => b.kod)))
     }, 600)
@@ -432,6 +439,11 @@ export default function Home() {
     if (!formData.searchCity.trim()) { setError('Ange i vilken stad du vill hitta kunder.'); return }
     const sniCodes = branchPreview?.filter(b => !excludedSni.has(b.kod)).map(b => b.kod)
     if (branchPreview && branchPreview.length > 0 && !sniCodes?.length) { setError('Välj minst en bransch att söka efter.'); return }
+    // En delvis tolkad målgrupp ger en snävare sökning än användaren tänkt sig – kräver ett aktivt godkännande
+    if (branchPreview && sniCodes?.length && unresolvedTerms(branchTerms, excludedSni).length && !confirmPartial) {
+      setError('Delar av målgruppen kunde inte kopplas till en bransch. Ändra sökorden eller bekräfta att du vill söka bara på de valda branscherna.')
+      return
+    }
 
     setLoading(true)
     try {
@@ -823,29 +835,11 @@ export default function Home() {
                         placeholder={suggestIndustries(formData.targetAudience) || 't.ex. restaurang, bygg, webbyrå…'}
                       />
                       {branchPreview && (
-                        <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
-                          {branchPreview.length ? (
-                            <>
-                              <p className="text-xs font-medium text-slate-700 mb-1.5">Branscher som används i SCB:s register – bocka ur de som inte passar:</p>
-                              <ul className="space-y-1">
-                                {branchPreview.map(b => (
-                                  <li key={b.kod}>
-                                    <label className="flex items-start gap-2 text-xs text-slate-700">
-                                      <input
-                                        type="checkbox" className="mt-0.5"
-                                        checked={!excludedSni.has(b.kod)}
-                                        onChange={e => setExcludedSni(prev => { const next = new Set(prev); if (e.target.checked) next.delete(b.kod); else next.add(b.kod); return next })}
-                                      />
-                                      <span>{b.namn} <span className="text-slate-500">(SNI {b.kod}{b.optional ? ', möjlig bransch' : ''})</span></span>
-                                    </label>
-                                  </li>
-                                ))}
-                              </ul>
-                            </>
-                          ) : (
-                            <p className="text-xs text-amber-700">Ingen bransch i SCB:s register matchar. Prova ett annat ord, t.ex. &quot;restaurang&quot; eller &quot;bageri&quot;.</p>
-                          )}
-                        </div>
+                        <BranchPreview
+                          branches={branchPreview} terms={branchTerms} excluded={excludedSni}
+                          onToggle={(kod, checked) => setExcludedSni(prev => { const next = new Set(prev); if (checked) next.delete(kod); else next.add(kod); return next })}
+                          confirmPartial={confirmPartial} onConfirmPartial={setConfirmPartial}
+                        />
                       )}
                     </Field>
                     <Field id="search-criteria" label="Vill du precisera sökningen? (valfritt)" hint="Till exempel storlek eller inriktning. Du behöver inte upprepa din målgrupp.">

@@ -18,6 +18,7 @@ import type * as ContactRoute from '@/app/api/find-leads/contact/route'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import LeadCard from '@/components/LeadCard'
+import BranchPreview, { unresolvedTerms } from '@/components/BranchPreview'
 import { findSelectedLead, buildLeadContext, enrichedAfterSave } from '@/lib/leads/selection'
 import type * as ScbSearch from '@/lib/leads/scbSearch'
 import type { LeadResult } from '@/lib/types'
@@ -419,6 +420,142 @@ test('SNI-matchning: kontrollerade synonymer först, inga vårdkoder för bageri
   assert.deepEqual(await codes(['kaffe']), ['10830', '46370'])
   assert.deepEqual(await codes(['knäckebröd']), ['10721'])
   assert.equal(fetchCalls.filter(u => u.endsWith('/kodtabeller/naringsgrenkoder')).length, 1, 'kodtabellen hämtas en gång (cachas)')
+})
+
+// Klartexter ur SCB:s SNI 2025-struktur (scb.se/sni2025, hämtad 9 november 2026) för de nya synonymerna och för
+// "kontor"-koder som aldrig får föreslås bara utifrån ordet kontor
+const SNI_2025 = [
+  ...REAL_SNI,
+  { kod: '25530', klartext: 'Metallegoarbeten' },
+  { kod: '28230', klartext: 'Tillverkning av kontorsmaskiner och kontorsutrustning, utom datorer och kringutrustning' },
+  { kod: '31001', klartext: 'Tillverkning av kontors- och butiksmöbler' },
+  { kod: '41000', klartext: 'Byggande av bostadshus och andra byggnader' },
+  { kod: '43320', klartext: 'Byggnadssnickeriarbeten' },
+  { kod: '43999', klartext: 'Annan övrig specialiserad bygg- och anläggningsverksamhet' },
+  { kod: '46472', klartext: 'Partihandel med kontorsmöbler' },
+  { kod: '56300', klartext: 'Barverksamhet' },
+  { kod: '68201', klartext: 'Uthyrning och förvaltning av egna eller arrenderade bostäder' },
+  { kod: '68202', klartext: 'Uthyrning och förvaltning av egna eller arrenderade industrilokaler' },
+  { kod: '68203', klartext: 'Uthyrning och förvaltning av egna eller arrenderade, andra lokaler' },
+  { kod: '68204', klartext: 'Förvaltning i bostadsrättsföreningar' },
+  { kod: '68209', klartext: 'Övrig förvaltning av egna eller arrenderade fastigheter' },
+  { kod: '68320', klartext: 'Fastighetsförvaltning på uppdrag' },
+  { kod: '69101', klartext: 'Advokatbyråverksamhet' },
+  { kod: '69102', klartext: 'Juridiska byråers verksamhet m.m.' },
+  { kod: '70100', klartext: 'Verksamheter som utövas av huvudkontor' },
+  { kod: '77330', klartext: 'Uthyrning och leasing av kontorsmaskiner, kontorsutrustning och datorer' },
+  { kod: '81210', klartext: 'Lokalvård' },
+  { kod: '81221', klartext: 'Rengöring av byggnader' },
+  { kod: '82100', klartext: 'Kontorstjänster' },
+  { kod: '95312', klartext: 'Plåt-, lack- och glasreparationer på motorfordon utom motorcyklar' },
+  { kod: '96210', klartext: 'Frisörer och barberare' },
+]
+
+test('SNI-matchning: synonymer i längre beskrivningar, pluralformer och nya verifierade branscher', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_2025)) : undefined)
+  const codes = async (terms: string[]) => (await scb.findNaringsgrenar(terms)).map(b => b.kod + (b.optional ? '?' : ''))
+  const cases: [string, string[]][] = [
+    ['små byggföretag', ['41000', '43320', '43999']],
+    ['lokala restauranger', ['56110', '56120']],
+    ['Restauranger i centrum', ['56110', '56120']],
+    ['pizzeria', ['56110']],
+    ['pizzerior', ['56110']],
+    ['frisörsalonger', ['96210']],
+    ['bilverkstäder', ['95311', '95312']],
+    ['bilverkstad', ['95311', '95312']],
+    ['mekanisk verkstad', ['25530']],
+    ['mekaniska verkstäder', ['25530']],
+    ['fastighetsbolag', ['68201', '68202', '68203']],
+    ['bostadsrättsföreningar', ['68204']],
+    ['advokatbyråer', ['69101', '69102']],
+    ['IT-konsulter', []], // 62100/62201 finns inte i testtabellen: bara koder som finns i SCB:s tabell används
+  ]
+  for (const [term, expected] of cases) assert.deepEqual(await codes([term]), expected, term)
+  // Fritext som tidigare: fastighetsförvaltning hittas i klartexten (förvald, inga synonymer i sökningen)
+  assert.deepEqual(await codes(['fastighetsförvaltning']), ['68320'])
+})
+
+test('SNI-matchning: kontor, tvetydiga och breda ord blir ingen förvald bransch och förklaras', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_2025)) : undefined)
+  const interpret = (terms: string[]) => scb.interpretNaringsgrenar(terms)
+  const codes = async (terms: string[]) => (await interpret(terms)).branches.map(b => b.kod + (b.optional ? '?' : ''))
+
+  // "kontor" är en arbetsplatstyp: inga kontorsmaskiner, kontorsmöbler, kontorstjänster eller fastighetskoder
+  for (const term of ['kontor', 'kontoren', 'Kontor']) {
+    const r = await interpret([term])
+    assert.deepEqual(r.branches, [], term)
+    assert.equal(r.terms[0].status, 'workplace')
+    assert.match(r.terms[0].note ?? '', /typ av arbetsplats/)
+  }
+  const mixed = await interpret(['restauranger', 'kaféer', 'kontor'])
+  assert.deepEqual(mixed.branches.map(b => b.kod), ['56110', '56120'])
+  assert.deepEqual(mixed.terms.map(t => [t.term, t.status]), [['restauranger', 'matched'], ['kaféer', 'matched'], ['kontor', 'workplace']])
+
+  // "verkstad" är tvetydigt: både bilverkstad och mekanisk verkstad föreslås, ingen är förvald
+  for (const term of ['verkstad', 'verkstäder']) {
+    assert.deepEqual(await codes([term]), ['95311?', '95312?', '25530?'], term)
+    assert.equal((await interpret([term])).terms[0].status, 'ambiguous')
+  }
+  // Breda ord och allmänna ord
+  for (const term of ['tillverkningsindustri', 'hantverkare i regionen', 'service']) {
+    const r = await interpret([term])
+    assert.deepEqual(r.branches, [], term)
+    assert.equal(r.terms[0].status, 'broad', term)
+  }
+  // Okänt ord och ord som inte fick plats bland högst 5 branscher
+  assert.equal((await interpret(['zzzbransch'])).terms[0].status, 'unmatched')
+  const full = await interpret(['byggföretag', 'bageri', 'frisör'])
+  assert.deepEqual(full.branches.map(b => b.kod), ['41000', '43320', '43999', '10710', '47241'])
+  assert.deepEqual(full.terms[2], { term: 'frisör', status: 'unmatched', codes: [], note: 'Högst 5 branscher per sökning – ta bort ett annat sökord för att få med detta.' })
+})
+
+test('SNI-matchning: inga lösa delord och inga vårdkoder i längre beskrivningar', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_2025)) : undefined)
+  const codes = async (terms: string[]) => (await scb.findNaringsgrenar(terms)).map(b => b.kod)
+  // Synonymer bara som hela ord: "bar" i barnfamiljer, "bygg" i bygghandel, "it" i "kvalitet", "fik" i "trafik"
+  assert.deepEqual(await codes(['barnfamiljer']), [])
+  assert.ok(!(await codes(['bygghandel'])).includes('41000'))
+  assert.deepEqual(await codes(['kvalitetsföretag']), [])
+  assert.deepEqual(await codes(['trafikskolor']), [])
+  // Bagerier och kaféer i längre beskrivningar ger inga boenden med särskild service
+  for (const term of ['små bagerier med service', 'kaféer och service', 'lokala bagerier']) {
+    const result = await codes([term])
+    assert.ok(result.length > 0 && result.every(k => !k.startsWith('87')), `${term}: ${result.join(',')}`)
+  }
+  // Ett tvetydigt ord får inte ge bilverkstäder som förvalda koder i sökningen
+  const cookie = await createVerifiedUser(authRoute, 'scb-sni-verkstad@example.se')
+  const res = await findLeads(request('/api/find-leads', { body: { ...SEARCH, leadIndustry: 'verkstäder' }, cookie }))
+  assert.equal(res.status, 400)
+  assert.equal(await creditsUsed('scb-sni-verkstad@example.se'), 0)
+})
+
+test('SNI-förhandsvisning: visar ord som inte blev en bransch och kräver godkännande för en delvis tolkad sökning', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'scb-sni-terms@example.se')
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_2025)) : undefined)
+  const branches = load<typeof BranchesRoute>('@/app/api/find-leads/branches/route').GET
+  const p = await (await branches(request(`/api/find-leads/branches?q=${encodeURIComponent('restauranger, kontor och verkstäder')}`, { cookie }))).json()
+  assert.deepEqual(p.branches.map((b: { kod: string; optional?: boolean }) => [b.kod, b.optional ?? false]),
+    [['56110', false], ['56120', false], ['95311', true], ['95312', true], ['25530', true]])
+  assert.deepEqual(p.terms.map((t: { term: string; status: string }) => [t.term, t.status]), [['restauranger', 'matched'], ['kontor', 'workplace'], ['verkstäder', 'ambiguous']])
+
+  // Förvalt: bara restaurangkoderna; kontor och verkstäder visas som ej tolkade och en kryssruta krävs
+  const excluded = new Set(['95311', '95312', '25530'])
+  assert.deepEqual(unresolvedTerms(p.terms, excluded).map(t => t.term), ['kontor', 'verkstäder'])
+  const html = (confirmPartial: boolean) => renderToStaticMarkup(createElement(BranchPreview, {
+    branches: p.branches, terms: p.terms, excluded, onToggle: () => {}, confirmPartial, onConfirmPartial: () => {} }))
+  const text = html(false).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+  assert.match(text, /Det här ingår inte i sökningen/)
+  assert.match(text, /&quot;kontor&quot; – Kontor är en typ av arbetsplats/)
+  assert.match(text, /&quot;verkstäder&quot; – Kan betyda bilverkstad eller mekanisk verkstad/)
+  assert.match(text, /Sök ändå, bara på de valda branscherna/)
+  // Väljer användaren en verkstadsbransch är ordet tolkat
+  assert.deepEqual(unresolvedTerms(p.terms, new Set(['95311', '95312'])).map(t => t.term), ['kontor'])
+  // Allt tolkat: ingen varning
+  assert.deepEqual(unresolvedTerms([{ term: 'bageri', status: 'matched', codes: ['10710'] }], new Set()), [])
+  // Sökningen stoppas i appen tills användaren godkänt (kontrolleras före anropet som drar krediter)
+  const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
+  const gate = page.indexOf('unresolvedTerms(branchTerms, excludedSni).length && !confirmPartial')
+  assert.ok(gate > 0 && gate < page.indexOf("fetch('/api/find-leads', {"), 'godkännandet kontrolleras före sökanropet')
 })
 
 test('SNI-förhandsvisning: förslagen markeras, och en sökning utan eget val använder bara de förvalda koderna', async () => {

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getUserId } from '@/lib/db/session'
 import { enforceRateLimit } from '@/lib/rateLimit'
 import { activeLeadSource } from '@/lib/leads/sources'
-import { findNaringsgrenar, ScbError } from '@/lib/leads/scb'
+import { interpretNaringsgrenar, ScbError } from '@/lib/leads/scb'
 import { suggestIndustries } from '@/lib/searchSuggestions'
 import { safeError } from '@/lib/log'
 
@@ -20,9 +20,10 @@ export async function GET(req: NextRequest) {
   const q = (req.nextUrl.searchParams.get('q') ?? '').slice(0, 300)
   const terms = (q.trim() || suggestIndustries(req.nextUrl.searchParams.get('audience') ?? ''))
     .split(/,| och | eller | & |\/|;/i).map(t => t.trim()).filter(Boolean).slice(0, 5)
-  if (!terms.length) return NextResponse.json({ source: 'scb', branches: [] })
+  if (!terms.length) return NextResponse.json({ source: 'scb', branches: [], terms: [] })
   try {
-    return NextResponse.json({ source: 'scb', branches: await findNaringsgrenar(terms) })
+    // terms: hur varje sökord tolkades, så att användaren ser vad som inte blev en bransch före sökningen
+    return NextResponse.json({ source: 'scb', ...(await interpretNaringsgrenar(terms)) })
   } catch (err) {
     if (err instanceof ScbError) console.error('[zoltra] SCB-fel (branscher):', { status: err.status, message: err.message, path: err.path })
     else console.error('[zoltra] Branscher kunde inte hämtas:', safeError(err))

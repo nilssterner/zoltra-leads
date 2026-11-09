@@ -199,8 +199,9 @@ export async function findKommun(city: string): Promise<{ kod: string; namn: str
   return hit ? { kod: String(hit.kod), namn: hit.klartext } : null
 }
 
-// Vanliga sökord → SNI 2025-koder, kontrollerade mot SCB:s kodtabell 28 oktober 2026.
-// SCB:s klartexter saknar ofta vardagsorden (t.ex. "bageri", "kafé"); övriga ord matchas mot klartexten.
+// Vanliga sökord → SNI 2025-koder, kontrollerade mot SCB:s kodtabell 28 oktober 2026 och mot SCB:s
+// SNI 2025-struktur (scb.se/sni2025) 9 november 2026. SCB:s klartexter saknar ofta vardagsorden
+// (t.ex. "bageri", "kafé"); övriga ord matchas mot klartexten. Nycklar med två ord matchas före enstaka ord.
 const SNI_SYNONYMS: Record<string, string[]> = {
   restaurang: ['56110', '56120'],
   cafe: ['56110'], // kaféer ingår i restaurangverksamhet
@@ -210,13 +211,17 @@ const SNI_SYNONYMS: Record<string, string[]> = {
   caffebar: ['56110'], // "kaffebar(er)"
   fika: ['56110'],
   fik: ['56110'], // "fik", "fikor"
+  pizzeria: ['56110'],
+  pizzeri: ['56110'], // "pizzerior"
   bar: ['56300'],
   bageri: ['10710', '47241'],
   konditori: ['10710', '47241'],
   frisör: ['96210'],
+  frisörsalong: ['96210'], // 96.210 Frisörer och barberare
   skönhetssalong: ['96220'],
   bilverkstad: ['95311', '95312'],
-  verkstad: ['95311', '95312'],
+  'mekanisk verkstad': ['25530'], // 25.530 Metallegoarbeten (Machining of metals)
+  'mekaniska verkstad': ['25530'], // "mekaniska verkstäder"
   tandläkare: ['86230'],
   städfirma: ['81210', '81221', '81230'],
   städ: ['81210', '81221', '81230'],
@@ -228,8 +233,13 @@ const SNI_SYNONYMS: Record<string, string[]> = {
   redovisningsbyrå: ['69201'],
   bokföring: ['69201'],
   mäklare: ['68310'],
+  // Fastighetsbolag äger och hyr ut: 68.201 bostäder, 68.202 industrilokaler, 68.203 andra lokaler
+  fastighetsbolag: ['68201', '68202', '68203'],
+  bostadsrättsförening: ['68204'], // 68.204 Förvaltning i bostadsrättsföreningar
+  brf: ['68204'],
   fastighetsmäklare: ['68310'],
   advokat: ['69101', '69102'],
+  advokatbyrå: ['69101', '69102'],
   jurist: ['69101', '69102'],
   hotell: ['55101', '55103'],
   gym: ['93130'],
@@ -255,37 +265,113 @@ const GENERIC_TERMS = new Set(['service', 'företag', 'handel', 'personal', 'mat
 const MIN_FREE_TEXT_LENGTH = 4
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
+// Ord som inte är en (entydig) bransch. De matchas aldrig fritt mot klartexterna ("kontor" gav annars t.ex.
+// kontorsmaskiner) och visas för användaren med en förklaring. Tvetydiga ord ger bara förslag som inte är förvalda.
+type SpecialTerm = { kind: 'workplace' | 'broad' | 'ambiguous'; note: string; suggest?: string[] }
+const SPECIAL_TERMS: Record<string, SpecialTerm> = {
+  kontor: { kind: 'workplace', note: 'Kontor är en typ av arbetsplats, inte en bransch. Ange vilka branscher företagen har, t.ex. redovisningsbyrå eller IT-konsult.' },
+  verkstad: { kind: 'ambiguous', note: 'Kan betyda bilverkstad eller mekanisk verkstad. Välj bland de föreslagna branscherna eller skriv bilverkstad eller mekanisk verkstad.', suggest: ['95311', '95312', '25530'] },
+  tillverkningsindustri: { kind: 'broad', note: 'För brett för en enskild bransch. Ange vad företagen tillverkar.' },
+  industri: { kind: 'broad', note: 'För brett för en enskild bransch. Ange vad företagen tillverkar.' },
+  hantverkare: { kind: 'broad', note: 'För brett. Ange vilket hantverk, t.ex. elektriker, rörmokare, målare eller snickare.' },
+}
+
+// Ordformer som jämförs med nycklarna: grundform, enkel stamning och "-städer" → "-stad" ("bilverkstäder")
+const wordForms = (w: string) => Array.from(new Set([w, stem(w), w.replace(/städer$/, 'stad')]))
+
+/** Nycklar (ett eller två ord) som förekommer som hela ord i sökordet. Längre nycklar först; ett ord används en gång. */
+function phraseHits<T>(term: string, table: Record<string, T>): { key: string; value: T }[] {
+  const words = term.split(/[^a-zåäö0-9-]+/).filter(Boolean)
+  const used = new Set<number>()
+  const hits: { key: string; value: T }[] = []
+  for (const size of [2, 1]) {
+    for (let i = 0; i + size <= words.length; i++) {
+      if (Array.from({ length: size }, (_, j) => i + j).some(j => used.has(j))) continue
+      const formsPerWord = words.slice(i, i + size).map(wordForms)
+      const keys = size === 1 ? formsPerWord[0] : formsPerWord[0].flatMap(a => formsPerWord[1].map(b => `${a} ${b}`))
+      const key = keys.find(k => Object.prototype.hasOwnProperty.call(table, k))
+      if (key === undefined) continue
+      hits.push({ key, value: table[key] })
+      for (let j = i; j < i + size; j++) used.add(j)
+    }
+  }
+  return hits
+}
+
+/** Hur ett sökord tolkades, för återkopplingen i förhandsvisningen */
+export type TermStatus = 'matched' | 'text' | 'ambiguous' | 'workplace' | 'broad' | 'unmatched'
+export interface TermInterpretation { term: string; status: TermStatus; codes: string[]; note?: string }
+
 /**
  * Näringsgrenskoder (SNI) för sökorden. Kontrollerade synonymer samlas först för alla sökord och har alltid
- * företräde. Ord utan synonym matchas sedan mot klartexten, bara som hela ord eller ordbörjan. Finns det
- * synonymträffar är fritextträffarna bara förslag (optional) som användaren själv får välja till.
+ * företräde; de hittas som hela ord även i längre beskrivningar ("små byggföretag"). Ord utan synonym matchas
+ * sedan mot klartexten, bara som hela ord eller ordbörjan. Finns det synonymträffar är fritextträffarna bara
+ * förslag (optional) som användaren själv får välja till, liksom förslagen för tvetydiga ord.
  */
 export async function findNaringsgrenar(terms: string[]): Promise<{ kod: string; namn: string; optional?: true }[]> {
+  return (await interpretNaringsgrenar(terms)).branches
+}
+
+/** Som findNaringsgrenar, och dessutom hur varje sökord tolkades (visas för användaren före sökningen). */
+export async function interpretNaringsgrenar(terms: string[]): Promise<{
+  branches: { kod: string; namn: string; optional?: true }[]
+  terms: TermInterpretation[]
+}> {
   const rows = await codeTable('naringsgrenkoder')
   const byCode = new Map(rows.map(r => [String(r.kod), r.klartext]))
-  const words = terms.map(term => { const n = normalize(term); return { n, t: stem(n) } })
+  const words = terms.map(term => { const n = normalize(term); return { term: term.trim(), n, t: stem(n) } })
   const controlled = new Map<string, string>()
   const freeText = new Map<string, string>()
-  const unmatched: string[] = []
-  for (const { n, t } of words) {
-    const known = (SNI_SYNONYMS[n] ?? SNI_SYNONYMS[t] ?? []).filter(kod => byCode.has(kod))
+  const suggested = new Map<string, string>()
+  const result: TermInterpretation[] = []
+  const unmatched: { t: string; out: TermInterpretation }[] = []
+  for (const { term, n, t } of words) {
+    const out: TermInterpretation = { term, status: 'unmatched', codes: [] }
+    result.push(out)
+    const known = Array.from(new Set(phraseHits(n, SNI_SYNONYMS).flatMap(h => h.value))).filter(kod => byCode.has(kod))
     // Kända sökord använder bara sina kontrollerade koder (t.ex. "restaurang" ger inte hotell med restaurangrörelse)
-    if (known.length) for (const kod of known) { if (controlled.size < MAX_SNI_CODES) controlled.set(kod, byCode.get(kod)!) }
-    else if (t.length >= MIN_FREE_TEXT_LENGTH && !GENERIC_TERMS.has(n) && !GENERIC_TERMS.has(t)) unmatched.push(t)
+    if (known.length) {
+      for (const kod of known) {
+        if (!controlled.has(kod) && controlled.size < MAX_SNI_CODES) controlled.set(kod, byCode.get(kod)!)
+        if (controlled.has(kod)) out.codes.push(kod)
+      }
+      if (out.codes.length) out.status = 'matched'
+      else out.note = `Högst ${MAX_SNI_CODES} branscher per sökning – ta bort ett annat sökord för att få med detta.`
+      continue
+    }
+    const special = phraseHits(n, SPECIAL_TERMS)[0]?.value
+    if (special) {
+      Object.assign(out, { status: special.kind, note: special.note })
+      for (const kod of special.suggest ?? []) if (byCode.has(kod)) { suggested.set(kod, byCode.get(kod)!); out.codes.push(kod) }
+    } else if (GENERIC_TERMS.has(n) || GENERIC_TERMS.has(t)) {
+      Object.assign(out, { status: 'broad', note: 'För allmänt för att kopplas till en bransch.' })
+    } else if (t.length >= MIN_FREE_TEXT_LENGTH) unmatched.push({ t, out })
   }
-  for (const t of unmatched) {
+  for (const { t, out } of unmatched) {
     const wordStart = new RegExp(`(^|[^a-zåäö0-9])${escapeRegExp(t)}`)
     for (const r of rows) {
       if (controlled.size + freeText.size >= MAX_SNI_CODES) break
       const kod = String(r.kod)
-      if (!controlled.has(kod) && wordStart.test(normalize(r.klartext))) freeText.set(kod, r.klartext)
+      if (controlled.has(kod) || !wordStart.test(normalize(r.klartext))) continue
+      if (!freeText.has(kod)) freeText.set(kod, r.klartext)
+      out.codes.push(kod)
     }
+    if (out.codes.length) out.status = 'text'
   }
+  for (const out of result) if (out.status === 'unmatched' && !out.note) out.note = 'Kunde inte kopplas till någon bransch i SCB:s register.'
   const optional = controlled.size > 0
-  return [
+  const free = Array.from(freeText, ([kod, namn]) => (optional ? { kod, namn, optional: true as const } : { kod, namn }))
+  const used = new Set(Array.from(controlled.keys()).concat(Array.from(freeText.keys())))
+  const room = Math.max(0, MAX_SNI_CODES - used.size)
+  const branches = [
     ...Array.from(controlled, ([kod, namn]) => ({ kod, namn })),
-    ...Array.from(freeText, ([kod, namn]) => (optional ? { kod, namn, optional: true as const } : { kod, namn })),
+    ...free,
+    // Tvetydiga ord: aldrig förvalda, användaren väljer själv
+    ...Array.from(suggested).filter(([kod]) => !used.has(kod)).slice(0, room).map(([kod, namn]) => ({ kod, namn, optional: true as const })),
   ]
+  const shown = new Set(branches.map(b => b.kod))
+  for (const out of result) out.codes = out.codes.filter(kod => shown.has(kod))
+  return { branches, terms: result }
 }
 
 /**
