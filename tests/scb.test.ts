@@ -597,7 +597,7 @@ test('leadkortet märker källa, AI-bedömning, beräknade värden och saknade u
     sourceId: 'scb' as const, industry: 'Detaljhandel med bröd', sizeClass: '5-9 anställda' }
   const text = (lead: object) => renderToStaticMarkup(createElement(LeadCard, { lead: lead as never })).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
   const pending = text({ ...base, contactStatus: 'pending' })
-  assert.match(pending, /Detaljhandel med bröd · 5-9 anställda Källa: SCB/)
+  assert.match(pending, /Detaljhandel med bröd · 5-9 anställda på arbetsstället Källa: SCB/)
   assert.match(pending, /Hämtar kontaktuppgifter/)
   assert.ok(!/Ingen bekräftad webbplats/.test(pending), 'saknad webbplats visas först när uppslaget är klart')
   const loaded = text({ ...base, contactStatus: 'loaded', email: 'info@bageri.example', emailStatus: 'verified', emailSource: 'scb', phoneStatus: 'blocked',
@@ -933,7 +933,7 @@ test('SCB-resultat: ingen "Bästa matchningen" och sorteringstexten beskriver fa
   assert.ok(!/Bästa matchningen/.test(text({ sourceId: 'scb', isBestMatch: true })))
   // Google Places rankas av AI och behåller märkningen
   assert.match(text({ sourceId: 'google_places', isBestMatch: true, matchReason: 'Nära centrum' }), /Bästa matchningen/)
-  assert.equal(sources.sourcePolicy('scb').sortLabel, 'Sorterade efter närmaste kommun, sedan flest anställda')
+  assert.equal(sources.sourcePolicy('scb').sortLabel, 'Sorterade efter närmaste kommun, sedan 1–49 anställda, 50+, 0 anställda och okänd storlek')
   assert.equal(sources.sourcePolicy('google_places').sortLabel, 'Sorterade efter relevans')
   const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
   assert.ok(page.includes('sourcePolicy(leadResults[0].sourceId).sortLabel') && !page.includes('Störst först'))

@@ -5,6 +5,7 @@ import { queryOne } from '@/lib/db'
 // Kommunernas ungefärliga mittpunkt [lat, lon] per kommunkod. Källa: Wikidata (CC0), P525 och P625, hämtad 2026-10-31.
 import KOMMUN_COORDS from '@/lib/leads/kommun-coords.json'
 import type { LeadResult } from '@/lib/types'
+import { matchesSizeFilter, sizeGroup, sizeRank, type SizeFilter } from '@/lib/leads/scbSize'
 
 // Adapter för SCB:s allmänna företagsregister (API v1, https://apiafr.scb.se/swagger/v1/swagger.json).
 // Endast server: nyckeln läses från SCB_API_KEY och skickas i headern X-API-Key.
@@ -436,8 +437,23 @@ export async function getWorkplaceContact(cfarNr: number): Promise<{ phone: Cont
     orgNr: full.peOrgNr ?? null,
     place: full.belagenhetsadress?.bPostOrt ?? null,
     street: full.belagenhetsadress?.bGatuAdress ?? null,
-    postNr: full.belagenhetsadress?.bPostNr ?? null,
+    postNr: validPostNr(full.belagenhetsadress?.bPostNr),
   }
+}
+
+/**
+ * Postnumret om det är ett giltigt svenskt postnummer (fem siffror, första 1–9), annars null.
+ * Registret kan innehålla platshållare som "00000"; de visas inte och används inte för matchning.
+ */
+export function validPostNr(postNr: string | null | undefined): string | null {
+  const digits = (postNr ?? '').replace(/\s/g, '')
+  return /^[1-9]\d{4}$/.test(digits) ? (postNr ?? '').trim() : null
+}
+
+/** Besöksadressen för visning: gata och ort behålls även när postnumret är ogiltigt. */
+export function workplaceAddress(adr: { bGatuAdress?: string; bPostNr?: string; bPostOrt?: string } | undefined): string {
+  const place = [validPostNr(adr?.bPostNr), adr?.bPostOrt?.trim()].filter(Boolean).join(' ')
+  return [adr?.bGatuAdress?.trim(), place].filter(Boolean).join(', ')
 }
 
 /** Fysisk person (enskild näringsidkare): personnummer har månadssiffror 01–12, organisationsnummer ≥ 20. */
@@ -505,8 +521,11 @@ export async function kommunerWithinRadius(kommun: { kod: string; namn: string }
   return [{ ...kommun, km: 0 }, ...near].slice(0, MAX_KOMMUNER)
 }
 
-/** Arbetsställen i kommunen (och närliggande kommuner inom radien) inom valda näringsgrenar. */
-export async function searchScbWorkplaces(kommun: { kod: string; namn: string }, sni: { kod: string; namn: string }[], radiusKm = 0): Promise<ScbSearchResult> {
+/**
+ * Arbetsställen i kommunen (och närliggande kommuner inom radien) inom valda näringsgrenar.
+ * size: storleksfiltret tillämpas på de redan hämtade raderna, före urvalet av de 20 (inga extra anrop).
+ */
+export async function searchScbWorkplaces(kommun: { kod: string; namn: string }, sni: { kod: string; namn: string }[], radiusKm = 0, size: SizeFilter = 'all'): Promise<ScbSearchResult> {
   const sniText = new Map(sni.map(s => [s.kod, s.namn]))
   const matchesSni = (r: AePartialData) => sni.some(s => (r.primarNaringsgren?.naringsgren ?? '').startsWith(s.kod))
   const kommuner = await kommunerWithinRadius(kommun, radiusKm)
@@ -553,18 +572,22 @@ export async function searchScbWorkplaces(kommun: { kod: string; namn: string },
     if (active.size && !active.has(String(r.aeStat))) return false
     if (isNaturalPerson(r.peOrgNr)) { excluded.naturalPersons++; return false }
     if (isBlocked(r.reklamSparrTyp, reklam)) { excluded.advertisingBlocked++; return false }
-    return true
+    return matchesSizeFilter(r.anstKl, size)
   })
 
-  // Närmast först (sökkommunen före grannkommuner), därefter störst först
+  // Närmast först (sökkommunen före grannkommuner), därefter storleksgrupp (1–49 anställda, 50+, 0 anställda,
+  // okänd), giltig besöksadress före ogiltig, storleksklass (större först) och namn. Ingen relevansbedömning.
   const kmOf = (r: AePartialData) => kmByKommun.get(r.belagenhetsadress?.kommun ?? '') ?? 0
-  eligible.sort((a, b) => kmOf(a) - kmOf(b) || (Number(b.anstKl) || 0) - (Number(a.anstKl) || 0) || (a.ben ?? '').localeCompare(b.ben ?? '', 'sv'))
+  const addressRank = (r: AePartialData) => (r.belagenhetsadress?.bGatuAdress?.trim() && validPostNr(r.belagenhetsadress?.bPostNr) ? 0 : 1)
+  eligible.sort((a, b) => kmOf(a) - kmOf(b) || sizeGroup(a.anstKl) - sizeGroup(b.anstKl) || addressRank(a) - addressRank(b)
+    || sizeRank(b.anstKl) - sizeRank(a.anstKl) || (a.ben ?? '').localeCompare(b.ben ?? '', 'sv') || a.cfarNr - b.cfarNr)
   // Samma företag (organisationsnummer) och samma adress = exakt dubblett; arbetsställen på olika adresser behålls
   const orgOf = (r: AePartialData) => (r.peOrgNr ?? '').replace(/\D/g, '').slice(-10)
-  const addressKey = (r: AePartialData) => `${normalize(r.belagenhetsadress?.bGatuAdress ?? '')}|${(r.belagenhetsadress?.bPostNr ?? '').replace(/\s/g, '')}`
+  const addressKey = (r: AePartialData) => `${normalize(r.belagenhetsadress?.bGatuAdress ?? '')}|${(validPostNr(r.belagenhetsadress?.bPostNr) ?? '').replace(/\s/g, '')}`
   const seen = new Set<string>()
   const distinct = eligible.filter(r => {
-    const key = orgOf(r).length === 10 ? `${orgOf(r)}|${addressKey(r)}` : `cfar:${r.cfarNr}`
+    // Utan gatuadress går det inte att avgöra att två arbetsställen är samma – båda behålls
+    const key = orgOf(r).length === 10 && r.belagenhetsadress?.bGatuAdress?.trim() ? `${orgOf(r)}|${addressKey(r)}` : `cfar:${r.cfarNr}`
     if (seen.has(key)) return false // första förekomsten behålls (närmast och störst enligt sorteringen)
     seen.add(key)
     return true
@@ -587,7 +610,6 @@ export async function searchScbWorkplaces(kommun: { kod: string; namn: string },
       name = je?.namn?.trim() ?? ''
     }
     const adr = row.belagenhetsadress
-    const place = [adr?.bPostNr, adr?.bPostOrt].filter(Boolean).join(' ')
     const sniKod = row.primarNaringsgren?.naringsgren ?? ''
     const sniMatch = sni.find(s => sniKod.startsWith(s.kod))
 
@@ -595,7 +617,7 @@ export async function searchScbWorkplaces(kommun: { kod: string; namn: string },
       id: `scb:${row.cfarNr}`,
       sourceId: 'scb',
       name: name || 'Namn saknas i registret',
-      address: [adr?.bGatuAdress, place].filter(Boolean).join(', '),
+      address: workplaceAddress(adr),
       phone: '',
       website: '', // finns inte i SCB:s register
       email: null,
@@ -608,7 +630,8 @@ export async function searchScbWorkplaces(kommun: { kod: string; namn: string },
       matchReason: null, // AI-bedömning görs inte för SCB-resultat
       industry: sniMatch ? sniText.get(sniMatch.kod) ?? null : null,
       industryCode: sniKod || null,
-      sizeClass: row.anstKl != null ? sizeText.get(String(row.anstKl)) ?? null : null,
+      // "Uppgift saknas" (kod 0) visas inte som storlek
+      sizeClass: sizeGroup(row.anstKl) < 3 ? sizeText.get(String(Number(row.anstKl))) ?? null : null,
       contactStatus: 'pending',
       orgNr: orgOf(row).length === 10 ? `${orgOf(row).slice(0, 6)}-${orgOf(row).slice(6)}` : null,
       workplaceCount: orgOf(row).length === 10 ? workplacesPerOrg.get(orgOf(row)) ?? 1 : null,

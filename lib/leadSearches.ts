@@ -1,6 +1,7 @@
 import { query, queryOne } from '@/lib/db'
 import { sourcePolicy, type LeadSourceId } from '@/lib/leads/sources'
 import type { LeadResult } from '@/lib/types'
+import { parseSizeFilter, type SizeFilter } from '@/lib/leads/scbSize'
 
 // Sökhistorik (tabellen lead_searches): genomförda leadsökningar och resultat, så att de kan öppnas igen
 // utan krediter eller nya anrop. Sparas i 30 dagar, högst 20 per konto, och bara för källor vars policy
@@ -20,6 +21,10 @@ export interface LeadSearchParams {
   searchCity: string
   searchRadiusKm: number | null
   branches: { kod: string; namn: string }[]
+  /** Storleksfiltret i SCB-sökningen (saknas i äldre sökningar = alla storlekar) */
+  sizeClass?: SizeFilter
+  /** SCB-listan lästes inte helt (rad- eller tidsgräns) */
+  truncated?: boolean
 }
 
 export interface LeadSearchSummary { id: string; createdAt: string; params: LeadSearchParams; message: string; count: number }
@@ -64,6 +69,8 @@ export async function saveLeadSearch(userId: string, source: LeadSourceId, param
       [userId, source, JSON.stringify({
         leadIndustry: params.leadIndustry.slice(0, 300), searchCity: params.searchCity.slice(0, 100),
         searchRadiusKm: params.searchRadiusKm, branches: params.branches.slice(0, 5),
+        ...(params.sizeClass ? { sizeClass: parseSizeFilter(params.sizeClass) } : {}),
+        ...(params.truncated ? { truncated: true } : {}),
       }), message.slice(0, 500), JSON.stringify(results)]
     )
     await pruneLeadSearches(userId)

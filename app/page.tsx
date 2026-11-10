@@ -4,6 +4,7 @@ import LeadForm from '@/components/LeadForm'
 import ResultCards from '@/components/ResultCards'
 import LeadCard from '@/components/LeadCard'
 import { sourcePolicy } from '@/lib/leads/sources'
+import { SIZE_FILTERS, DEFAULT_SIZE_FILTER, type SizeFilter } from '@/lib/leads/scbSize'
 import { newSearchForm, defaultExcludedSni, branchPreviewQuery, missingSearchInput, DEFAULT_SEARCH_RADIUS_KM } from '@/lib/newSearch'
 import { findSelectedLead, buildLeadContext, savedLeadPayload, enrichedAfterSave, applyContact, restoreSearchLeads, withoutSavedLead, prospectIndustryFor } from '@/lib/leads/selection'
 import SearchHistory, { searchLabel } from '@/components/SearchHistory'
@@ -100,6 +101,11 @@ export default function Home() {
   const [branchTerms, setBranchTerms] = useState<TermInterpretation[]>([])
   const [confirmPartial, setConfirmPartial] = useState(false)
   const [sourceUpdatedAt, setSourceUpdatedAt] = useState<string | null>(null)
+  // SCB-läge (enligt branschförhandsvisningen): storleksfilter i stället för fritextpreciseringen
+  const [scbMode, setScbMode] = useState(true)
+  const [sizeFilter, setSizeFilter] = useState<SizeFilter>(DEFAULT_SIZE_FILTER)
+  // De visade resultaten kommer från ett begränsat urval (SCB-listan lästes inte helt)
+  const [sampleLimited, setSampleLimited] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [history, setHistory] = useState<HistoryEntry[]>([])
@@ -321,6 +327,7 @@ export default function Home() {
       const res = await fetch(`/api/find-leads/branches?q=${encodeURIComponent(q)}&audience=${encodeURIComponent(audience)}`).catch(() => null)
       const data = res?.ok ? await res.json().catch(() => null) : null
       if (cancelled) return
+      if (data?.source) setScbMode(data.source === 'scb')
       const branches: { kod: string; namn: string; optional?: boolean }[] | null = data?.source === 'scb' ? data.branches : null
       setBranchPreview(branches)
       setBranchTerms(branches && Array.isArray(data?.terms) ? data.terms : [])
@@ -356,6 +363,7 @@ export default function Home() {
     contactGrantRef.current = null
     setLeadResults(restoreSearchLeads(data.results, data.contacts ?? {}))
     setLeadSummary(`${data.message} (sökning från ${new Date(data.createdAt).toLocaleDateString('sv-SE')})`)
+    setSampleLimited(data.params?.truncated === true)
     setSourceUpdatedAt(null)
     setCurrentSearchId(data.id)
   }
@@ -382,6 +390,7 @@ export default function Home() {
         setLeadResults([])
         setSelectedLeadId(null)
         setLeadSummary(null)
+        setSampleLimited(false)
         setSourceUpdatedAt(null)
         setCurrentSearchId(null)
       },
@@ -443,6 +452,7 @@ export default function Home() {
     setLeadResults([])
     setCurrentSearchId(null)
     setLeadSummary(null)
+    setSampleLimited(false)
     setResult(null)
 
     const missing = missingSearchInput(formData, searchCleared)
@@ -469,6 +479,7 @@ export default function Home() {
           companyDescription: formData.companyDescription,
           productService: formData.productService,
           targetAudience: formData.targetAudience,
+          ...(scbMode ? { sizeClass: sizeFilter } : {}),
           ...(sniCodes?.length ? { sniCodes } : {}),
         }),
       })
@@ -481,12 +492,14 @@ export default function Home() {
       const hasLeads = Array.isArray(data.leads) && data.leads.length > 0
       setLeadResults(hasLeads ? data.leads : [])
       setLeadSummary(data.message || null)
+      setSampleLimited(data.truncated === true)
       setSourceUpdatedAt(data.sourceUpdatedAt ?? null)
       setCurrentSearchId(data.searchId ?? null)
       if (data.searchId) void loadSearchHistory()
       contactGrantRef.current = data.contactGrant ?? null
       if (hasLeads) void loadContacts(data.leads, data.searchId ?? null, data.contactGrant ?? null)
-      if (!hasLeads) { setError('Inga leads hittades i det här området. Prova ett större avstånd eller en annan bransch.'); return }
+      // SCB:s meddelande förklarar varför (t.ex. storleksfilter eller begränsat urval) – inte att inga sådana företag finns
+      if (!hasLeads) { setError(data.message || 'Inga leads hittades i det här området. Prova ett större avstånd eller en annan bransch.'); return }
     } catch {
       if (run === searchRun.current) setError('Kunde inte ansluta till servern. Kontrollera din internetanslutning och försök igen.')
     } finally {
@@ -512,6 +525,8 @@ export default function Home() {
     setConfirmPartial(false)
     setLeadResults([])
     setLeadSummary(null)
+    setSampleLimited(false)
+    setSizeFilter(DEFAULT_SIZE_FILTER)
     setSourceUpdatedAt(null)
     setCurrentSearchId(null)
     setSelectedLeadId(null)
@@ -903,6 +918,25 @@ export default function Home() {
                         />
                       )}
                     </Field>
+                    {scbMode ? (
+                      <div role="group" aria-labelledby="search-size-label" aria-describedby="search-size-hint">
+                        <p id="search-size-label" className="block text-sm font-medium text-slate-800 mb-1.5">Storlek på arbetsstället</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {SIZE_FILTERS.map(({ id, label }) => (
+                            <button
+                              key={id}
+                              type="button"
+                              aria-pressed={sizeFilter === id}
+                              onClick={() => setSizeFilter(id)}
+                              className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${sizeFilter === id ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300 hover:border-slate-400 hover:bg-slate-50'}`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                        <p id="search-size-hint" className="mt-1.5 text-xs text-slate-500">Antal anställda på arbetsstället enligt SCB. Uppgiften kan vara inaktuell, särskilt för företag med flera arbetsställen. Arbetsställen utan uppgift ingår bara i Alla storlekar.</p>
+                      </div>
+                    ) : (
                     <Field id="search-criteria" label="Vill du precisera sökningen? (valfritt)" hint="Till exempel storlek eller inriktning. Du behöver inte upprepa din målgrupp.">
                       <textarea
                         id="search-criteria"
@@ -914,8 +948,9 @@ export default function Home() {
                         placeholder="t.ex. med take away, nyöppnade eller minst 10 anställda…"
                       />
                     </Field>
-                    <div role="group" aria-labelledby="search-radius-label">
-                      <p id="search-radius-label" className="block text-sm font-medium text-slate-800 mb-1.5">Avstånd från staden</p>
+                    )}
+                    <div role="group" aria-labelledby="search-radius-label" aria-describedby={scbMode ? 'search-radius-hint' : undefined}>
+                      <p id="search-radius-label" className="block text-sm font-medium text-slate-800 mb-1.5">{scbMode ? 'Närliggande kommuner inom' : 'Avstånd från staden'}</p>
                       <div className="flex flex-wrap gap-1.5">
                         {RADIUS_OPTIONS.map(({ km, label }) => (
                           <button
@@ -929,6 +964,9 @@ export default function Home() {
                           </button>
                         ))}
                       </div>
+                      {scbMode && (
+                        <p id="search-radius-hint" className="mt-1.5 text-xs text-slate-500">Sökningen är kommunbaserad: hela kommuner vars mittpunkt ligger inom vald radie tas med, högst åtta. Avståndet till varje företag är inte känt.</p>
+                      )}
                     </div>
                   </div>
                   <button
@@ -977,6 +1015,14 @@ export default function Home() {
                 )}
                 {!loading && leadResults.length > 0 && (
                   <>
+                    {sampleLimited && leadSummary && (
+                      <div role="status" className="flex gap-2.5 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-800">
+                        <svg aria-hidden="true" className="mt-0.5 h-4 w-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
+                        </svg>
+                        <span>{leadSummary}</span>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between mb-1">
                       <h3 className="text-sm font-semibold text-slate-900">Hittade leads</h3>
                       <p className="text-xs text-slate-500">{sourcePolicy(leadResults[0].sourceId).sortLabel}</p>
@@ -991,7 +1037,7 @@ export default function Home() {
                     </p>
                   </>
                 )}
-                {!loading && leadSummary && !error && (
+                {!loading && leadSummary && !error && !(sampleLimited && leadResults.length > 0) && (
                   <p className="text-xs text-slate-500 text-center py-2">{leadSummary}</p>
                 )}
                 {!loading && !leadResults.length && !error && !leadSummary && (

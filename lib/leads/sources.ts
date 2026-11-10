@@ -45,8 +45,8 @@ export const SOURCE_POLICIES: Record<LeadSourceId, SourcePolicy> = {
     id: 'scb',
     label: 'SCB:s allmänna företagsregister',
     attribution: 'Företagsuppgifter från SCB:s allmänna företagsregister',
-    // Speglar sorteringen i searchScbWorkplaces: sökkommunen och närmaste grannkommuner först, sedan storleksklass
-    sortLabel: 'Sorterade efter närmaste kommun, sedan flest anställda',
+    // Speglar sorteringen i searchScbWorkplaces: sökkommunen och närmaste grannkommuner först, sedan storleksgrupp
+    sortLabel: 'Sorterade efter närmaste kommun, sedan 1–49 anställda, 50+, 0 anställda och okänd storlek',
     licenseStatus: 'muntligt_godkand',
     licenseNote: 'Ägaren uppger (2026-11-05) muntligt godkännande från SCB för kommersiell SaaS-användning, visning för betalande kunder, '
       + 'lagring i 30 dagar, sparade leads, export och B2B-prospektering. Inte skriftligt bekräftat och inte oberoende verifierat. '

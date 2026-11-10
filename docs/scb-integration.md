@@ -43,8 +43,9 @@ Källor: [SCB – API:et för SCB:s allmänna företagsregister](https://www.scb
 **Sökning:**
 1. Kommun och SNI-koder slås upp i kodtabellerna.
 2. `/count` avgör vilken dimension som är minst. Den hämtas med paginering (högst 20 000 rader) och filtreras på den andra.
-3. Dubbletter tas bort på `cfarNr`.
-4. De 20 största (efter storleksklass) hämtas i fullformat för telefon och e-post.
+3. Dubbletter tas bort på `cfarNr`. Valt storleksfilter (`anstKl`: 0 anställda = kod 1, 1–9 = 2–3, 10–49 = 4–5, 50+ = 6–16; kod 0 = uppgift saknas, bara i "Alla storlekar") tillämpas på de hämtade raderna, utan extra anrop.
+4. Sortering: närmaste kommun, sedan 1–49 anställda, 50+, 0 anställda och okänd storlek; inom gruppen giltig besöksadress först, sedan storleksklass och namn. De 20 första visas; telefon och e-post hämtas efteråt för dem.
+5. Läses listan inte helt (20 000 rader eller tidsgränsen) märks resultatet som ett begränsat urval i meddelandet och i sökhistoriken.
 
 **Försiktighetsregler:**
 - Arbetsställen med reklamspärr utesluts.

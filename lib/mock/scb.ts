@@ -18,6 +18,10 @@ const NARINGSGRENAR = [
   { kod: '55101', klartext: 'Hotellverksamhet med restaurangrörelse (testdata)' },
 ]
 
+const ANSTKL_KODER = ['Uppgift saknas', '0 anställda', '1-4 anställda', '5-9 anställda', '10-19 anställda', '20-49 anställda', '50-99 anställda',
+  '100-199 anställda', '200-499 anställda', '500-999 anställda', '1000-1499 anställda', '1500-1999 anställda', '2000-2999 anställda',
+  '3000-3999 anställda', '4000-4999 anställda', '5000-9999 anställda', '10000- anställda']
+
 const SPARRKODER = [
   { kod: 0, klartext: 'Ingen spärr (testdata)' },
   { kod: 1, klartext: 'Spärrad (testdata)' },
@@ -83,7 +87,8 @@ export function mockScbResponse(pathWithQuery: string): Response {
     case '/kodtabeller/reklamsparrtypkoder':
     case '/kodtabeller/telefonsparrtypkoder':
     case '/kodtabeller/epostsparrtypkoder': return json(SPARRKODER)
-    case '/kodtabeller/anstklkoder': return json([{ kod: '2', klartext: '1-4 anställda (testdata)' }, { kod: '3', klartext: '5-9 anställda (testdata)' }, { kod: '5', klartext: '20-49 anställda (testdata)' }])
+    // Samma koder som SCB:s kodtabell (kontrollerad 2026-11-10), med testdatamärkning i klartexten
+    case '/kodtabeller/anstklkoder': return json(ANSTKL_KODER.map((klartext, kod) => ({ kod, klartext: `${klartext} (testdata)` })))
     case '/api-info': return json({ apiNamn: 'AFR API (testdata)', senasteUppdateringsDatum: '2026-10-28T03:03:47Z' })
     case '/kodtabeller/aestatkoder': return json([{ kod: 1, klartext: 'Är verksam (testdata)' }, { kod: 9, klartext: 'Är ej längre verksam (testdata)' }])
   }

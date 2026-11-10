@@ -6,12 +6,13 @@ import { findKommun, findNaringsgrenar, resolveNaringsgrenar, registerUpdatedAt,
 import { callCounter, logApiCosts, costMode } from '@/lib/apiCosts'
 import { saveLeadSearch } from '@/lib/leadSearches'
 import { issueContactGrant } from '@/lib/leads/contactGrant'
+import { parseSizeFilter, sizeFilterLabel, type SizeFilter } from '@/lib/leads/scbSize'
 
 // Leadsökning mot SCB:s företagsregister med samma kreditregler som Google Places-sökningen:
 // 10 krediter dras bara när en sökning faktiskt genomförs och återförs vid tekniska fel.
 // Rate limiting, lås och inloggning hanteras av /api/find-leads innan detta anropas.
 
-interface Body { leadIndustry?: string; searchCity?: string; targetAudience?: string; sniCodes?: unknown; searchRadiusKm?: number }
+interface Body { leadIndustry?: string; searchCity?: string; targetAudience?: string; sniCodes?: unknown; searchRadiusKm?: number; sizeClass?: unknown }
 
 // Hela sökningen avslutas här, före maxDuration i /api/find-leads (120 s). Annars kan plattformen (t.ex. Vercel)
 // avbryta anropet innan krediterna återförts. ZOLTRA_SCB_SEARCH_DEADLINE_MS används bara i tester.
@@ -26,6 +27,27 @@ export function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new SearchTimeoutError()), ms) })
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer))
+}
+
+/**
+ * Meddelandet efter en genomförd sökning. Ett begränsat urval (rad- eller tidsgräns) sägs alltid tydligt, och
+ * få eller inga träffar beskrivs då aldrig som att inga sådana företag finns i registret.
+ */
+export function searchMessage(count: number, area: string, size: SizeFilter, truncated: boolean): string {
+  const sizeText = size === 'all' ? '' : ` med ${sizeFilterLabel(size)}`
+  const limited = 'Urvalet är begränsat: SCB:s lista var för stor för att läsas helt, så resultatet kommer bara från en del av registret.'
+  if (count) {
+    const found = `Hittade ${count} arbetsställen${sizeText} i ${area}.`
+    if (!truncated) return found
+    return `${found} ${limited} Det kan finnas fler${size === 'all' ? '' : ' i vald storlek'} – prova en smalare bransch eller färre kommuner.`
+  }
+  if (truncated) {
+    return `Inga arbetsställen${sizeText} hittades i den del av registret som hann läsas för ${area}. ${limited} `
+      + `Det kan finnas sådana arbetsställen – prova ${size === 'all' ? '' : 'Alla storlekar, '}en smalare bransch eller färre kommuner.`
+  }
+  return size === 'all'
+    ? `Inga arbetsställen hittades i ${area} för vald bransch.`
+    : `Inga arbetsställen${sizeText} hittades i ${area} för vald bransch. Prova Alla storlekar.`
 }
 
 const fail = (error: string, status: number) => NextResponse.json({ leads: [], error, isMock: false }, { status })
@@ -56,6 +78,7 @@ async function search(userId: string, body: Body): Promise<NextResponse> {
   const terms = (body.leadIndustry?.trim() || suggestIndustries(body.targetAudience))
     .split(/,| och | eller | & |\/|;/i).map(t => t.trim()).filter(Boolean).slice(0, 5)
   const city = body.searchCity?.trim()
+  const size = parseSizeFilter(body.sizeClass)
   if (!terms.length) return fail('Ange vilka kunder du vill nå eller vilka branscher du vill söka efter.', 400)
   if (!city) return fail('Ange i vilken stad du vill hitta kunder.', 400)
 
@@ -98,22 +121,21 @@ async function search(userId: string, body: Body): Promise<NextResponse> {
     // Radien används för närliggande kommuner ("100+ km" räknas som 150 km)
     const radius = Math.min(Math.max(Number(body.searchRadiusKm) || 0, 0), 150)
     const { leads, truncated, kommuner = [], updatedAt } = await withDeadline(
-      searchScbWorkplaces(kommun, sni, radius).then(async r => ({ ...r, updatedAt: await registerUpdatedAt() })),
+      searchScbWorkplaces(kommun, sni, radius, size).then(async r => ({ ...r, updatedAt: await registerUpdatedAt() })),
       deadlineAt - Date.now()
     )
     const others = kommuner.slice(1).map(k => k.namn)
     const area = others.length ? `${kommun.namn} och närliggande kommuner (${others.join(', ')})` : `${kommun.namn} kommun`
     succeeded = true
-    const message = leads.length
-      ? `Hittade ${leads.length} arbetsställen i ${area}${truncated ? ' (urvalet är begränsat – förfina branschen för fler träffar)' : ''}`
-      : `Inga arbetsställen hittades i ${area} för vald bransch.`
+    const message = searchMessage(leads.length, area, size, truncated)
     // Sökhistorik (om källans policy tillåter lagring) – ett fel här påverkar inte sökningen
     const searchId = await saveLeadSearch(userId, 'scb', {
       leadIndustry: terms.join(', '), searchCity: city, searchRadiusKm: radius, branches: sni.map(({ kod, namn }) => ({ kod, namn })),
+      sizeClass: size, truncated,
     }, message, leads)
     // Behörighet för kontaktuppslagen, oberoende av sökhistoriken
     const contactGrant = issueContactGrant(userId, leads.map(l => l.id))
-    return NextResponse.json({ leads, message, isMock: false, quota: reserved.quota, source: 'scb', sourceUpdatedAt: updatedAt, branches: sni, searchId, contactGrant })
+    return NextResponse.json({ leads, message, isMock: false, quota: reserved.quota, source: 'scb', sourceUpdatedAt: updatedAt, branches: sni, searchId, contactGrant, sizeClass: size, truncated })
   } catch (err) {
     if (err instanceof SearchTimeoutError) {
       console.error('[zoltra] SCB-sökningen avbröts efter tidsgränsen', { radius: body.searchRadiusKm, branscher: sni.length })

@@ -51,7 +51,7 @@ export default function LeadCard({ lead, onSelect, onSave, saved = false, onRetr
           <p className="text-xs text-slate-500 mt-0.5">{lead.address}</p>
           {scb && (lead.industry || lead.sizeClass) && (
             <p className="text-xs text-slate-600 mt-1">
-              {[lead.industry, lead.sizeClass].filter(Boolean).join(' · ')}
+              {[lead.industry, lead.sizeClass && `${lead.sizeClass} på arbetsstället`].filter(Boolean).join(' · ')}
               <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">Källa: SCB</span>
             </p>
           )}
