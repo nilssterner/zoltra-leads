@@ -61,7 +61,7 @@ function scbUnavailable(err: unknown) {
 }
 
 /**
- * 0 resultat: krediterna och leadsökningen återförs (exakt en gång – anroparen har redan markerat sökningen som klar).
+ * 0 resultat: krediterna och leadsökningen återförs (exakt en gång – anroparen har redan markerat reservationen som hanterad).
  * Ingen sökhistorik och ingen behörighet för kontaktuppslag. Återföringen nämns bara om databasen bekräftat den.
  */
 async function emptyResult(userId: string, reservation: Reservation, message: string, extra: Record<string, unknown>): Promise<NextResponse> {
@@ -139,7 +139,9 @@ async function search(userId: string, body: Body): Promise<NextResponse> {
   }
   if (!reserved.ok) return fail(reserved.error, 402)
 
-  let succeeded = false
+  // Reservationen är slutligt hanterad (debiterad eller redan återförd): finally återför bara när den inte är det,
+  // så högst en återföring görs per anrop
+  let settled = false
   try {
     // Radien används för närliggande kommuner ("100+ km" räknas som 150 km)
     const radius = Math.min(Math.max(Number(body.searchRadiusKm) || 0, 0), 150)
@@ -149,8 +151,7 @@ async function search(userId: string, body: Body): Promise<NextResponse> {
     )
     const others = kommuner.slice(1).map(k => k.namn)
     const area = others.length ? `${kommun.namn} och närliggande kommuner (${others.join(', ')})` : `${kommun.namn} kommun`
-    // Sökningen är klar: finally återför inget efter detta, så högst en återföring görs per anrop
-    succeeded = true
+    settled = true
     const message = searchMessage(leads.length, area, size, truncated)
     if (!leads.length) return await emptyResult(userId, reserved.reservation, message, { sourceUpdatedAt: updatedAt, branches: sni, sizeClass: size, truncated })
     // Sökhistorik (om källans policy tillåter lagring) – ett fel här påverkar inte sökningen
@@ -164,10 +165,16 @@ async function search(userId: string, body: Body): Promise<NextResponse> {
   } catch (err) {
     if (err instanceof SearchTimeoutError) {
       console.error('[zoltra] SCB-sökningen avbröts efter tidsgränsen', { radius: body.searchRadiusKm, branscher: sni.length })
-      return fail('Sökningen tog för lång tid och avbröts. Inga krediter har dragits. Prova en mindre radie eller färre branscher.', 504)
+      // Återförs här, innan beskedet, och beskedet följer databasens bekräftelse
+      settled = true
+      if (await refundUsage(reserved.reservation)) {
+        return fail('Sökningen tog för lång tid och avbröts. Inga krediter eller leadsökningar har förbrukats. Prova en mindre radie eller färre branscher.', 504)
+      }
+      console.error('[zoltra] SCB-sökningen avbröts: krediterna kunde inte återföras', { userId })
+      return fail('Sökningen tog för lång tid och avbröts. Krediterna kunde inte återföras automatiskt. Kontakta oss så rättar vi det.', 504)
     }
     return scbUnavailable(err)
   } finally {
-    if (!succeeded) await refundUsage(reserved.reservation)
+    if (!settled) await refundUsage(reserved.reservation)
   }
 }

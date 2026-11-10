@@ -88,6 +88,13 @@ beforeEach(() => {
   })
 })
 
+async function usageOf(email: string): Promise<{ credits: number; searches: number }> {
+  const { rows } = await db.query<{ c: number; l: number }>(
+    `SELECT COALESCE(SUM(u.credits_used), 0)::int AS c, COALESCE(SUM(u.leads_used), 0)::int AS l FROM usage_counters u JOIN users ON users.id = u.user_id WHERE users.email = $1`, [email]
+  )
+  return { credits: rows[0].c, searches: rows[0].l }
+}
+
 async function creditsUsed(email: string): Promise<number> {
   const { rows } = await db.query<{ c: number }>(
     `SELECT COALESCE(SUM(u.credits_used), 0)::int AS c FROM usage_counters u JOIN users ON users.id = u.user_id WHERE users.email = $1`, [email]
@@ -989,6 +996,9 @@ test('tidsgräns för hela sökningen: avbryts före maxDuration med 504, kredit
   await assert.rejects(withDeadline(Promise.resolve('för sent'), 0), SearchTimeoutError)
 
   const cookie = await createVerifiedUser(authRoute, 'scb-deadline@example.se')
+  // Tidigare förbrukning: en genomförd sökning (10 krediter, 1 sökning) påverkas inte av den avbrutna
+  assert.equal((await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))).status, 200)
+  assert.deepEqual(await usageOf('scb-deadline@example.se'), { credits: 10, searches: 1 })
   // SCB:s listor svarar långsamt (som vid hög last); sökningens tidsgräns sätts kort i testet
   override = path => path.startsWith('/arbetsstallen/') && path.includes('limit=')
     ? new Promise(resolve => setTimeout(() => resolve(mockScbResponse(path)), 400))
@@ -999,18 +1009,46 @@ test('tidsgräns för hela sökningen: avbryts före maxDuration med 504, kredit
   try {
     const res = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
     assert.equal(res.status, 504)
-    assert.match((await res.json()).error, /tog för lång tid.*Inga krediter har dragits/)
+    assert.equal((await res.json()).error, 'Sökningen tog för lång tid och avbröts. Inga krediter eller leadsökningar har förbrukats. Prova en mindre radie eller färre branscher.')
   } finally {
     console.error = original
     delete process.env.ZOLTRA_SCB_SEARCH_DEADLINE_MS
   }
-  assert.equal(await creditsUsed('scb-deadline@example.se'), 0)
+  assert.deepEqual(await usageOf('scb-deadline@example.se'), { credits: 10, searches: 1 }, 'exakt den avbrutna reservationen återförd')
   // Den avbrutna sökningen håller inte kvar låset: nästa sökning går igenom
   override = null
   await new Promise(resolve => setTimeout(resolve, 500))
   const next = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
   assert.equal(next.status, 200)
-  assert.equal(await creditsUsed('scb-deadline@example.se'), 10)
+  assert.deepEqual(await usageOf('scb-deadline@example.se'), { credits: 20, searches: 2 })
+})
+
+test('tidsgräns med misslyckad återföring: inget löfte om återförda krediter, felet loggas och ingen andra återföring', async () => {
+  const email = 'scb-deadline-fel@example.se'
+  const cookie = await createVerifiedUser(authRoute, email)
+  // Förbrukningsraden försvinner efter reservationen, så återföringen kan inte bekräftas av databasen
+  override = path => path.startsWith('/arbetsstallen/') && path.includes('limit=')
+    ? db.query('DELETE FROM usage_counters WHERE user_id = (SELECT id FROM users WHERE email = $1)', [email])
+      .then(() => new Promise<Response>(resolve => setTimeout(() => resolve(mockScbResponse(path)), 400)))
+    : undefined
+  process.env.ZOLTRA_SCB_SEARCH_DEADLINE_MS = '150'
+  const logged: string[] = []
+  const original = console.error
+  console.error = (...args: unknown[]) => { logged.push(args.map(String).join(' ')) }
+  try {
+    const res = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
+    assert.equal(res.status, 504)
+    const { error } = await res.json()
+    assert.equal(error, 'Sökningen tog för lång tid och avbröts. Krediterna kunde inte återföras automatiskt. Kontakta oss så rättar vi det.')
+    assert.doesNotMatch(error, /Inga krediter/)
+  } finally {
+    console.error = original
+    delete process.env.ZOLTRA_SCB_SEARCH_DEADLINE_MS
+  }
+  // En återföring försöktes (förbrukningsraden saknas), ingen andra i finally
+  assert.equal(logged.filter(l => l.includes('Kunde inte återföra krediter')).length, 1, 'högst en återföring per reservation')
+  assert.ok(logged.some(l => l.includes('SCB-sökningen avbröts: krediterna kunde inte återföras')))
+  await new Promise(resolve => setTimeout(resolve, 500))
 })
 
 test('SCB-takt över alla serverinstanser: högst 4 anrop inom varje sekund, även vid fönstergränser', async () => {
