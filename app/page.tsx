@@ -4,7 +4,7 @@ import LeadForm from '@/components/LeadForm'
 import ResultCards from '@/components/ResultCards'
 import LeadCard from '@/components/LeadCard'
 import { sourcePolicy } from '@/lib/leads/sources'
-import { newSearchForm, defaultExcludedSni, DEFAULT_SEARCH_RADIUS_KM } from '@/lib/newSearch'
+import { newSearchForm, defaultExcludedSni, branchPreviewQuery, missingSearchInput, DEFAULT_SEARCH_RADIUS_KM } from '@/lib/newSearch'
 import { findSelectedLead, buildLeadContext, savedLeadPayload, enrichedAfterSave, applyContact, restoreSearchLeads, withoutSavedLead, prospectIndustryFor } from '@/lib/leads/selection'
 import SearchHistory, { searchLabel } from '@/components/SearchHistory'
 import ConfirmDeleteSearchDialog from '@/components/ConfirmDeleteSearchDialog'
@@ -138,6 +138,8 @@ export default function Home() {
   const contactGrantRef = useRef<string | null>(null)
   // Har användaren själv ändrat de föreslagna branscherna i steg 2?
   const [industryEdited, setIndustryEdited] = useState(false)
+  // "Ny sökning" har tömt sökningen: ort och branscher föreslås inte från profilen förrän vid nästa navigering från steg 1
+  const [searchCleared, setSearchCleared] = useState(false)
   const { data: session } = authClient.useSession()
   const user = session?.user
 
@@ -177,6 +179,7 @@ export default function Home() {
   /** Till steg 2: sparar profilen på kontot och föreslår ort och branscher från den. */
   const goToLeads = () => {
     if (!isCompanyComplete) return
+    setSearchCleared(false)
     setFormData(prev => ({
       ...prev,
       searchCity: prev.searchCity.trim() ? prev.searchCity : prev.companyCity,
@@ -311,8 +314,7 @@ export default function Home() {
   // Förhandsvisa SCB-branscher när sökorden ändras (kostar inga krediter)
   useEffect(() => {
     if (!user) { setBranchPreview(null); return }
-    const q = formData.leadIndustry.trim()
-    const audience = formData.targetAudience.trim()
+    const { q, audience } = branchPreviewQuery(formData, searchCleared)
     if (!q && !audience) { setBranchPreview(null); return }
     let cancelled = false
     const timer = setTimeout(async () => {
@@ -327,7 +329,7 @@ export default function Home() {
       setExcludedSni(defaultExcludedSni(branches))
     }, 600)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [formData.leadIndustry, formData.targetAudience, user?.id])
+  }, [formData.leadIndustry, formData.targetAudience, searchCleared, user?.id])
 
   const loadSearchHistory = async () => {
     const res = await fetch('/api/searches').catch(() => null)
@@ -443,8 +445,8 @@ export default function Home() {
     setLeadSummary(null)
     setResult(null)
 
-    if (!formData.leadIndustry.trim() && !formData.targetAudience.trim()) { setError('Ange vilka kunder du vill nå eller vilka branscher du vill söka efter.'); return }
-    if (!formData.searchCity.trim()) { setError('Ange i vilken stad du vill hitta kunder.'); return }
+    const missing = missingSearchInput(formData, searchCleared)
+    if (missing) { setError(missing); return }
     const sniCodes = branchPreview?.filter(b => !excludedSni.has(b.kod)).map(b => b.kod)
     if (branchPreview && branchPreview.length > 0 && !sniCodes?.length) { setError('Välj minst en bransch att söka efter.'); return }
     // En delvis tolkad målgrupp ger en snävare sökning än användaren tänkt sig – kräver ett aktivt godkännande
@@ -502,8 +504,11 @@ export default function Home() {
     contactRun.current++
     contactGrantRef.current = null
     setFormData(prev => newSearchForm(prev))
+    setSearchCleared(true)
     setIndustryEdited(false)
-    setExcludedSni(defaultExcludedSni(branchPreview))
+    setBranchPreview(null)
+    setBranchTerms([])
+    setExcludedSni(new Set())
     setConfirmPartial(false)
     setLeadResults([])
     setLeadSummary(null)
@@ -781,6 +786,24 @@ export default function Home() {
             </button>
           </div>
 
+          {/* Ny sökning: från alla steg när profilen är ifylld; inaktiv medan en sökning eller ett mejlförslag pågår */}
+          {isCompanyComplete && (
+            <div className="-mt-3 mb-4 flex justify-end">
+              <button
+                type="button"
+                onClick={handleNewSearch}
+                disabled={loading}
+                title={loading ? 'Vänta tills sökningen är klar' : 'Töm sökningen och börja om. Företagsprofilen behålls.'}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-sm hover:border-slate-400 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              >
+                <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992V4.356M2.985 19.644v-4.992h4.992m0 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182" />
+                </svg>
+                Ny sökning
+              </button>
+            </div>
+          )}
+
           {/* Kvotvisning – alltid synlig i app-sektionen */}
           <div className="mb-4">
             <QuotaBar quota={quota} />
@@ -848,23 +871,9 @@ export default function Home() {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               <div className="space-y-4">
                 <div className={`${cardClass} p-6 sm:p-7`}>
-                  <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 mb-1">
-                    <h3 className="text-base font-semibold text-slate-900">Hitta potentiella kunder</h3>
-                    <button
-                      type="button"
-                      onClick={handleNewSearch}
-                      disabled={loading}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-sm hover:border-slate-400 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-                    >
-                      <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992V4.356M2.985 19.644v-4.992h4.992m0 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182" />
-                      </svg>
-                      Ny sökning
-                    </button>
-                  </div>
+                  <h3 className="text-base font-semibold text-slate-900 mb-1">Hitta potentiella kunder</h3>
                   <p className="text-sm text-slate-500 mb-5">
-                    Ort och branscher föreslås utifrån din företagsprofil och kan ändras. Sökningen hämtar företag ur SCB:s företagsregister.
-                    {' '}Ny sökning behåller profilen och kostar inget.{' '}
+                    Ort och branscher föreslås utifrån din företagsprofil och kan ändras. Sökningen hämtar företag ur SCB:s företagsregister.{' '}
                     <button type="button" onClick={() => setActiveTab('company')} className="font-medium text-slate-700 underline underline-offset-2 hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded">Ändra företagsprofil</button>
                   </p>
                   <div className="space-y-4">
@@ -875,7 +884,7 @@ export default function Home() {
                         ? 'Förslaget är ditt företags ort. Du kan välja vilken ort som helst.'
                         : 'Du kan välja vilken ort som helst'}
                     >
-                      <input id="search-city" aria-describedby="search-city-hint" className={inputClass} value={formData.searchCity} onChange={e => setFormData({ ...formData, searchCity: e.target.value })} placeholder={formData.companyCity || 't.ex. Göteborg'} />
+                      <input id="search-city" aria-describedby="search-city-hint" className={inputClass} value={formData.searchCity} onChange={e => setFormData({ ...formData, searchCity: e.target.value })} placeholder={(!searchCleared && formData.companyCity) || 't.ex. Göteborg'} />
                     </Field>
                     <Field id="search-industry" label="Branscher att söka efter" hint="Föreslås utifrån vilka kunder du vill nå. Separera med kommatecken, högst 5.">
                       <input
@@ -884,7 +893,7 @@ export default function Home() {
                         className={inputClass}
                         value={formData.leadIndustry}
                         onChange={e => { setIndustryEdited(true); setFormData({ ...formData, leadIndustry: e.target.value }) }}
-                        placeholder={suggestIndustries(formData.targetAudience) || 't.ex. restaurang, bygg, webbyrå…'}
+                        placeholder={(!searchCleared && suggestIndustries(formData.targetAudience)) || 't.ex. restaurang, bygg, webbyrå…'}
                       />
                       {branchPreview && (
                         <BranchPreview

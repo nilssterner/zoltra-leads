@@ -4,72 +4,110 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'fs'
 import path from 'path'
 import { PROJECT_ROOT } from './helpers'
-import { newSearchForm, defaultExcludedSni, DEFAULT_SEARCH_RADIUS_KM } from '@/lib/newSearch'
+import { newSearchForm, defaultExcludedSni, branchPreviewQuery, missingSearchInput, DEFAULT_SEARCH_RADIUS_KM } from '@/lib/newSearch'
 import type { FormData } from '@/lib/types'
 
-// "Ny sökning" i steg 2: profilen behålls, sökningen och det valda leadet återställs, inget raderas,
-// inga krediter och inga anrop. Sena svar från en tidigare sökning visas inte.
+// "Ny sökning": profilen behålls, sökningen och det valda leadet töms helt och fylls inte i igen från profilen,
+// inget raderas, inga krediter och inga anrop. Sena svar från en tidigare sökning visas inte.
 
 const FILLED: FormData = {
   companyName: 'Johanssons Redovisning AB', companyDescription: 'Bokföring och lön', productService: 'Lönehantering',
   targetAudience: 'Byggföretag, elektriker', companyCity: 'Borås',
-  searchCity: 'Göteborg', leadIndustry: 'bageri', leadCriteria: 'minst 10 anställda', searchRadiusKm: 100,
+  searchCity: 'Borås', leadIndustry: 'Byggföretag, elektriker', leadCriteria: 'minst 10 anställda', searchRadiusKm: 100,
   prospectName: 'Thomas Claesson Bygg AB', prospectEmail: 'info@example.se', prospectWebsite: 'example.se',
   prospectIndustry: 'Byggande av bostadshus', prospectProblem: 'Växer snabbt',
   tone: 'Säljande', length: 'Långt', language: 'Engelska', cta: 'Telefonsamtal',
 }
 
 const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
-const between = (from: string, to: string) => page.slice(page.indexOf(from), page.indexOf(to, page.indexOf(from)))
+const between = (from: string, to: string) => {
+  const start = page.indexOf(from)
+  assert.ok(start >= 0, from)
+  return page.slice(start, page.indexOf(to, start))
+}
 
-test('ny sökning: företagsprofil och mejlinställningar behålls, sökning och valt lead återställs till profilens förslag', () => {
+test('ny sökning: alla sökfält töms helt (även när de var profilens förslag) och avståndet blir 25 km', () => {
+  // Regression: tidigare fylldes ort och branscher i igen från profilen – med förifyllda värden syntes ingen ändring
+  const next = newSearchForm(FILLED)
+  assert.equal(next.searchCity, '')
+  assert.equal(next.leadIndustry, '')
+  assert.equal(next.leadCriteria, '')
+  assert.equal(next.searchRadiusKm, DEFAULT_SEARCH_RADIUS_KM)
+  assert.equal(DEFAULT_SEARCH_RADIUS_KM, 25)
+  for (const key of ['prospectName', 'prospectEmail', 'prospectWebsite', 'prospectIndustry', 'prospectProblem'] as const) {
+    assert.equal(next[key], '', `valt lead: ${key}`)
+  }
+  assert.equal(FILLED.searchCity, 'Borås', 'indata ändras inte')
+})
+
+test('ny sökning: företagsprofil och mejlinställningar behålls oförändrade', () => {
   const next = newSearchForm(FILLED)
   for (const key of ['companyName', 'companyDescription', 'productService', 'targetAudience', 'companyCity', 'tone', 'length', 'language', 'cta'] as const) {
     assert.equal(next[key], FILLED[key], key)
   }
-  assert.equal(next.searchCity, 'Borås', 'ort från profilen')
-  assert.equal(next.leadIndustry, 'Byggföretag, elektriker', 'branscher från profilens målgrupp')
-  assert.equal(next.leadCriteria, '')
-  assert.equal(next.searchRadiusKm, DEFAULT_SEARCH_RADIUS_KM)
-  for (const key of ['prospectName', 'prospectEmail', 'prospectWebsite', 'prospectIndustry', 'prospectProblem'] as const) {
-    assert.equal(next[key], '', key)
-  }
-  assert.equal(FILLED.searchCity, 'Göteborg', 'indata ändras inte')
-  // Tom profil: tomma förslag
-  assert.equal(newSearchForm({ ...FILLED, companyCity: '', targetAudience: '' }).searchCity, '')
 })
 
-test('ny sökning: föreslagna SNI-val återställs till förvalen (fritextförslag inte förvalda)', () => {
-  assert.deepEqual([...defaultExcludedSni([{ kod: '41200' }, { kod: '43210', optional: true }])], ['43210'])
-  assert.equal(defaultExcludedSni(null).size, 0)
+test('efter ny sökning fylls formuläret inte i igen: ingen förhandsvisning eller sökning från profilens målgrupp', () => {
+  const cleared = newSearchForm(FILLED)
+  assert.deepEqual(branchPreviewQuery(cleared, true), { q: '', audience: '' }, 'inga SNI-branscher från målgruppen')
+  assert.equal(missingSearchInput(cleared, true), 'Ange vilka branscher du vill söka efter.', 'målgruppen används inte som reserv')
+  assert.equal(missingSearchInput({ ...cleared, leadIndustry: 'bageri' }, true), 'Ange i vilken stad du vill hitta kunder.')
+  assert.equal(missingSearchInput({ ...cleared, leadIndustry: 'bageri', searchCity: 'Ulricehamn' }, true), null)
+  // Vanlig navigering (inte tömd): målgruppen fungerar som tidigare
+  assert.deepEqual(branchPreviewQuery({ leadIndustry: '', targetAudience: ' Byggföretag ' }, false), { q: '', audience: 'Byggföretag' })
+  assert.equal(missingSearchInput({ ...cleared, searchCity: 'Borås' }, false), null)
+  assert.deepEqual(Array.from(defaultExcludedSni([{ kod: '41200' }, { kod: '43210', optional: true }])), ['43210'])
+
+  // I sidan: bara vanlig navigering till steg 2 (goToLeads) slutar visa tömt läge och föreslår ort och branscher igen
+  assert.equal((page.match(/setSearchCleared\(false\)/g) ?? []).length, 1)
+  assert.match(between('const goToLeads', "setActiveTab('leads')"), /setSearchCleared\(false\)[\s\S]*suggestIndustries\(prev\.targetAudience\)/)
+  assert.match(between('// Förhandsvisa SCB-branscher', 'const loadSearchHistory'), /branchPreviewQuery\(formData, searchCleared\)[\s\S]*searchCleared, user\?\.id\]/)
+  assert.match(between('const handleFindLeads', 'setLoading(true)'), /missingSearchInput\(formData, searchCleared\)/)
+  // Platshållarna visar inte profilens värden efter tömningen (de såg ut som ifyllda värden)
+  assert.match(page, /placeholder=\{\(!searchCleared && formData\.companyCity\) \|\| 't\.ex\. Göteborg'\}/)
+  assert.match(page, /placeholder=\{\(!searchCleared && suggestIndustries\(formData\.targetAudience\)\) \|\| 't\.ex\. restaurang/)
 })
 
-test('ny sökning i sidan: tömmer resultat, varningar och valt lead, går till steg 2 och raderar eller debiterar inget', () => {
+test('ny sökning i sidan: rensar resultat, valt lead, SNI-val och varningar, går till steg 2 – raderar, anropar och debiterar inget', () => {
   const handler = between('const handleNewSearch', 'const handleSelectLead')
-  assert.match(handler, /setFormData\(prev => newSearchForm\(prev\)\)/)
-  for (const call of ['setLeadResults([])', 'setLeadSummary(null)', 'setCurrentSearchId(null)', 'setSelectedLeadId(null)', 'setResult(null)',
-    'setError(null)', 'setConfirmPartial(false)', 'setIndustryEdited(false)', 'setExcludedSni(defaultExcludedSni(branchPreview))', "setActiveTab('leads')"]) {
+  for (const call of ['setFormData(prev => newSearchForm(prev))', 'setSearchCleared(true)', 'setLeadResults([])', 'setLeadSummary(null)',
+    'setCurrentSearchId(null)', 'setSelectedLeadId(null)', 'setResult(null)', 'setSelectedDraft(null)', 'setBranchPreview(null)', 'setBranchTerms([])',
+    'setExcludedSni(new Set())', 'setConfirmPartial(false)', 'setIndustryEdited(false)', 'setError(null)', "setActiveTab('leads')"]) {
     assert.ok(handler.includes(call), call)
   }
-  // Pågående sökningar och kontaktuppslag avbryts; en pågående betald sökning kan inte överges
-  assert.match(handler, /if \(loading\) return/)
-  assert.match(handler, /searchRun\.current\+\+/)
-  assert.match(handler, /contactRun\.current\+\+/)
-  // Inget anrop: ingen radering, inga krediter, ingen historik eller pipeline rörs
+  assert.doesNotMatch(handler, /goToLeads|suggestIndustries|companyCity/, 'fylls inte i från profilen')
+  // Inget anrop: ingen radering, inga krediter; historik, sparade leads och pipeline rörs inte
   assert.doesNotMatch(handler, /fetch\(|setHistory\(|setSearchHistory|setSavedLeadIds|setQuota|clearHistory|deleteSavedSearch/)
-  // Knappen: synlig i steg 2, inaktiv under sökning; steg 1 nås med en länk
-  assert.match(page, /onClick=\{handleNewSearch\}\s+disabled=\{loading\}/)
-  assert.match(page, />\s*Ny sökning\s*</)
-  assert.match(page, /onClick=\{\(\) => setActiveTab\('company'\)\}[^>]*>Ändra företagsprofil</)
 })
 
-test('ett sent svar från en tidigare sökning visas inte efter "Ny sökning"', () => {
+test('pågående betald sökning avbryts inte och sena svar återställer inte gamla resultat', () => {
+  const handler = between('const handleNewSearch', 'const handleSelectLead')
+  assert.match(handler, /if \(loading\) return/)
+  assert.match(handler, /searchRun\.current\+\+[\s\S]*contactRun\.current\+\+/)
   const find = between('const handleFindLeads', 'const handleNewSearch')
   assert.match(find, /const run = \+\+searchRun\.current/)
-  assert.ok(find.indexOf('if (run !== searchRun.current) return') < find.indexOf('setLeadResults(hasLeads'), 'kontrollen före resultaten')
+  assert.ok(find.indexOf('if (run !== searchRun.current) return') < find.indexOf('setLeadResults(hasLeads'), 'sökning')
   const open = between('const handleOpenSearch', 'const handleDeleteSearch')
   assert.ok(open.indexOf('if (run !== searchRun.current) return') < open.indexOf('setLeadResults('), 'öppnad sökning')
   const preview = between('// Förhandsvisa SCB-branscher', 'const loadSearchHistory')
   assert.ok(preview.indexOf('if (cancelled) return') < preview.indexOf('setBranchPreview(branches)'), 'branschförhandsvisning')
-  assert.match(preview, /return \(\) => \{ cancelled = true; clearTimeout\(timer\) \}/)
+})
+
+test('knappen ligger under stegnavigeringen, nås från alla steg och visas även på mobil', () => {
+  const nav = page.indexOf('{/* Tab nav */}')
+  const quota = page.indexOf('{/* Kvotvisning')
+  const start = page.indexOf('{/* Ny sökning')
+  const block = page.slice(start, quota)
+  assert.ok(nav >= 0 && nav < start && block.length > 0, 'direkt efter stegnavigeringen')
+  assert.equal(page.slice(page.indexOf('<StepLabel n={4}'), start).replace(/\s/g, ''), '<StepLabeln={4}label="Pipeline"active={activeTab===\'outreach\'}/></button></div>')
+  // Utanför flikarnas villkor: synlig i steg 1–4 när profilen är ifylld, inaktiv medan något betalt pågår
+  assert.match(block, /\{isCompanyComplete && \(\s*<div className="-mt-3 mb-4 flex justify-end">/)
+  assert.doesNotMatch(block, /activeTab ===/)
+  assert.match(block, /onClick=\{handleNewSearch\}\s+disabled=\{loading\}/)
+  assert.match(block, />\s*Ny sökning\s*</)
+  // Ingen dold variant för små skärmar
+  assert.doesNotMatch(block.slice(block.indexOf('{isCompanyComplete')), /className="[^"]*(?<![\w:-])(?:hidden|max-sm:hidden|sm:flex|md:flex)(?![\w-])/)
+  assert.equal((page.match(/onClick=\{handleNewSearch\}/g) ?? []).length, 1, 'bara en knapp (inte kvar i sökformuläret)')
+  // Länken till steg 1 finns kvar i steg 2
+  assert.match(page, /onClick=\{\(\) => setActiveTab\('company'\)\}[^>]*>Ändra företagsprofil</)
 })

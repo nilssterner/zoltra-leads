@@ -1,18 +1,17 @@
 import { FormData } from './types'
-import { suggestIndustries } from './searchSuggestions'
 
 export const DEFAULT_SEARCH_RADIUS_KM = 25
 
 /**
- * Formuläret vid "Ny sökning": företagsprofilen (steg 1) och mejlinställningarna behålls. Sökningen och det
- * valda leadet återställs till samma förslag som när steg 2 öppnas första gången (ort och branscher från profilen).
+ * Formuläret vid "Ny sökning": företagsprofilen (steg 1) och mejlinställningarna behålls. Sökningen och det valda
+ * leadet töms helt – ort och branscher fylls inte i igen från profilen (det görs bara vid vanlig navigering till steg 2).
  * Inget raderas på kontot – historik, sparade leads och pipeline ligger kvar.
  */
 export function newSearchForm(form: FormData): FormData {
   return {
     ...form,
-    searchCity: form.companyCity.trim(),
-    leadIndustry: suggestIndustries(form.targetAudience),
+    searchCity: '',
+    leadIndustry: '',
     leadCriteria: '',
     searchRadiusKm: DEFAULT_SEARCH_RADIUS_KM,
     prospectName: '', prospectEmail: '', prospectWebsite: '', prospectIndustry: '', prospectProblem: '',
@@ -22,4 +21,21 @@ export function newSearchForm(form: FormData): FormData {
 /** Förvalda bortval bland de föreslagna SNI-branscherna: fritextförslag är inte förvalda. */
 export function defaultExcludedSni(branches: { kod: string; optional?: boolean }[] | null): Set<string> {
   return new Set(branches?.filter(b => b.optional).map(b => b.kod))
+}
+
+/**
+ * Sökorden till SCB-förhandsvisningen. Efter "Ny sökning" (cleared) används bara det användaren skrivit,
+ * inte profilens målgrupp – annars skulle de gamla branscherna visas igen i ett tomt formulär.
+ */
+export function branchPreviewQuery(form: Pick<FormData, 'leadIndustry' | 'targetAudience'>, cleared: boolean): { q: string; audience: string } {
+  return { q: form.leadIndustry.trim(), audience: cleared ? '' : form.targetAudience.trim() }
+}
+
+/** Felmeddelande om sökningen saknar bransch eller ort. Efter "Ny sökning" används inte profilens målgrupp som reserv. */
+export function missingSearchInput(form: Pick<FormData, 'leadIndustry' | 'targetAudience' | 'searchCity'>, cleared: boolean): string | null {
+  if (!form.leadIndustry.trim() && (cleared || !form.targetAudience.trim())) {
+    return cleared ? 'Ange vilka branscher du vill söka efter.' : 'Ange vilka kunder du vill nå eller vilka branscher du vill söka efter.'
+  }
+  if (!form.searchCity.trim()) return 'Ange i vilken stad du vill hitta kunder.'
+  return null
 }
