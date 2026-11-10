@@ -4,6 +4,7 @@ import LeadForm from '@/components/LeadForm'
 import ResultCards from '@/components/ResultCards'
 import LeadCard from '@/components/LeadCard'
 import { sourcePolicy } from '@/lib/leads/sources'
+import { newSearchForm, defaultExcludedSni, DEFAULT_SEARCH_RADIUS_KM } from '@/lib/newSearch'
 import { findSelectedLead, buildLeadContext, savedLeadPayload, enrichedAfterSave, applyContact, restoreSearchLeads, withoutSavedLead, prospectIndustryFor } from '@/lib/leads/selection'
 import SearchHistory, { searchLabel } from '@/components/SearchHistory'
 import ConfirmDeleteSearchDialog from '@/components/ConfirmDeleteSearchDialog'
@@ -49,7 +50,7 @@ const RADIUS_OPTIONS: { km: number; label: string }[] = [
 
 const EMPTY_FORM: FormData = {
   companyName: '', companyDescription: '', productService: '', targetAudience: '', companyCity: '',
-  searchCity: '', leadIndustry: '', leadCriteria: '', searchRadiusKm: 25,
+  searchCity: '', leadIndustry: '', leadCriteria: '', searchRadiusKm: DEFAULT_SEARCH_RADIUS_KM,
   prospectName: '', prospectEmail: '', prospectWebsite: '', prospectIndustry: '', prospectProblem: '',
   tone: 'Professionell', length: 'Kort', language: 'Svenska', cta: 'Boka möte',
 }
@@ -131,6 +132,8 @@ export default function Home() {
   const savedWhilePending = useRef<Set<string>>(new Set())
   // Pågående omgång av kontaktuppslag; räknas upp när de visade resultaten byts eller töms, så att äldre uppslag avbryts
   const contactRun = useRef(0)
+  // Pågående eller öppnad sökning; räknas upp av varje sökning och av "Ny sökning", så att ett sent svar inte visas
+  const searchRun = useRef(0)
   // Behörigheten från den senaste sökningen (24 h); öppnade sökningar använder sökhistoriken i stället
   const contactGrantRef = useRef<string | null>(null)
   // Har användaren själv ändrat de föreslagna branscherna i steg 2?
@@ -311,17 +314,19 @@ export default function Home() {
     const q = formData.leadIndustry.trim()
     const audience = formData.targetAudience.trim()
     if (!q && !audience) { setBranchPreview(null); return }
+    let cancelled = false
     const timer = setTimeout(async () => {
       const res = await fetch(`/api/find-leads/branches?q=${encodeURIComponent(q)}&audience=${encodeURIComponent(audience)}`).catch(() => null)
       const data = res?.ok ? await res.json().catch(() => null) : null
+      if (cancelled) return
       const branches: { kod: string; namn: string; optional?: boolean }[] | null = data?.source === 'scb' ? data.branches : null
       setBranchPreview(branches)
       setBranchTerms(branches && Array.isArray(data?.terms) ? data.terms : [])
       setConfirmPartial(false)
       // Fritextförslag är inte förvalda när kända sökord gav kontrollerade branscher
-      setExcludedSni(new Set(branches?.filter(b => b.optional).map(b => b.kod)))
+      setExcludedSni(defaultExcludedSni(branches))
     }, 600)
-    return () => clearTimeout(timer)
+    return () => { cancelled = true; clearTimeout(timer) }
   }, [formData.leadIndustry, formData.targetAudience, user?.id])
 
   const loadSearchHistory = async () => {
@@ -338,9 +343,11 @@ export default function Home() {
   const handleOpenSearch = async (id: string) => {
     setHistoryBusyId(id)
     setError(null)
+    const run = ++searchRun.current
     const res = await fetch(`/api/searches/${encodeURIComponent(id)}`).catch(() => null)
     const data = res?.ok ? await res.json().catch(() => null) : null
     setHistoryBusyId(null)
+    if (run !== searchRun.current) return
     if (!data) { setError('Sökningen kunde inte öppnas. Den kan ha raderats eller vara äldre än 30 dagar.'); void loadSearchHistory(); return }
     setResult(null)
     contactRun.current++
@@ -428,6 +435,7 @@ export default function Home() {
 
   const handleFindLeads = async () => {
     setError(null)
+    const run = ++searchRun.current
     contactRun.current++
     contactGrantRef.current = null
     setLeadResults([])
@@ -464,6 +472,7 @@ export default function Home() {
       })
       const data = await res.json()
       if (data.quota) { setQuota(data.quota); setQuotaLoaded(true) }
+      if (run !== searchRun.current) return
       if (res.status === 401) { setError(data.error); setAuthModal('login'); return }
       if (!res.ok) { setError(data.error || 'Vi kunde inte hitta leads just nu. Prova att bredda sökningen eller välja en annan stad.'); return }
 
@@ -477,10 +486,36 @@ export default function Home() {
       if (hasLeads) void loadContacts(data.leads, data.searchId ?? null, data.contactGrant ?? null)
       if (!hasLeads) { setError('Inga leads hittades i det här området. Prova ett större avstånd eller en annan bransch.'); return }
     } catch {
-      setError('Kunde inte ansluta till servern. Kontrollera din internetanslutning och försök igen.')
+      if (run === searchRun.current) setError('Kunde inte ansluta till servern. Kontrollera din internetanslutning och försök igen.')
     } finally {
       setLoading(false)
     }
+  }
+
+  /**
+   * "Ny sökning": behåller företagsprofilen och återställer sökningen, de föreslagna SNI-valen, varningar, resultaten
+   * och det valda leadet. Inget raderas på kontot och inga krediter används. Sena svar från tidigare sökningar ignoreras.
+   */
+  const handleNewSearch = () => {
+    if (loading) return
+    searchRun.current++
+    contactRun.current++
+    contactGrantRef.current = null
+    setFormData(prev => newSearchForm(prev))
+    setIndustryEdited(false)
+    setExcludedSni(defaultExcludedSni(branchPreview))
+    setConfirmPartial(false)
+    setLeadResults([])
+    setLeadSummary(null)
+    setSourceUpdatedAt(null)
+    setCurrentSearchId(null)
+    setSelectedLeadId(null)
+    setResult(null)
+    setSelectedDraft(null)
+    setCurrentHistoryId(null)
+    setCurrentSelection(null)
+    setError(null)
+    setActiveTab('leads')
   }
 
   const handleSelectLead = (lead: LeadResult) => {
@@ -813,8 +848,25 @@ export default function Home() {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               <div className="space-y-4">
                 <div className={`${cardClass} p-6 sm:p-7`}>
-                  <h3 className="text-base font-semibold text-slate-900 mb-1">Hitta potentiella kunder</h3>
-                  <p className="text-sm text-slate-500 mb-5">Ort och branscher föreslås utifrån din företagsprofil och kan ändras. Sökningen hämtar företag ur SCB:s företagsregister.</p>
+                  <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 mb-1">
+                    <h3 className="text-base font-semibold text-slate-900">Hitta potentiella kunder</h3>
+                    <button
+                      type="button"
+                      onClick={handleNewSearch}
+                      disabled={loading}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-sm hover:border-slate-400 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    >
+                      <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992V4.356M2.985 19.644v-4.992h4.992m0 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182" />
+                      </svg>
+                      Ny sökning
+                    </button>
+                  </div>
+                  <p className="text-sm text-slate-500 mb-5">
+                    Ort och branscher föreslås utifrån din företagsprofil och kan ändras. Sökningen hämtar företag ur SCB:s företagsregister.
+                    {' '}Ny sökning behåller profilen och kostar inget.{' '}
+                    <button type="button" onClick={() => setActiveTab('company')} className="font-medium text-slate-700 underline underline-offset-2 hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded">Ändra företagsprofil</button>
+                  </p>
                   <div className="space-y-4">
                     <Field
                       id="search-city"
