@@ -3,7 +3,7 @@ import { FormData, Tone, Length } from './types'
 /** De tre förslagens vinklar. Titlarna visas i gränssnittet och sätts av servern, inte av AI:n. */
 export const EMAIL_ANGLES = [
   { title: 'Kort och direkt', instruction: 'Short and direct: 3-4 sentences. Who we are, what we offer, one clear ask. No background, no small talk.' },
-  { title: 'Personlig och relevant', instruction: 'Personal and industry-specific: open with a verified detail about the prospect (industry, location or registry data – never contact details) and connect it to how this type of business typically works.' },
+  { title: 'Personlig och relevant', instruction: 'Personal and industry-specific: open with a verified detail about the prospect (industry, location or registry data – never contact details) and connect it to how this type of business typically works, without claiming the sender has experience with such businesses.' },
   { title: 'Värdebaserad', instruction: 'Value-based: open with one concrete outcome the sender\'s offer can give this type of business (time, cost, quality or customer experience), described in general terms without invented numbers.' },
 ] as const
 
@@ -53,7 +53,7 @@ ${langInstruction}
 SENDER COMPANY:
 - Name: ${clip(data.companyName, 200)}
 - What they do: ${clip(data.companyDescription, 600)}
-${clip(data.productService, 300) ? `- Product/Service: ${clip(data.productService, 300)}\n` : ''}- Primary audience: ${clip(data.targetAudience, 300) || 'Not provided'}
+${clip(data.productService, 300) ? `- Product/Service: ${clip(data.productService, 300)}\n` : ''}- Primary audience (who the sender wants to reach – NOT a claim of experience with them): ${clip(data.targetAudience, 300) || 'Not provided'}
 - Based in: ${clip(data.companyCity, 100) || 'Not provided'}
 
 PROSPECT:
@@ -69,10 +69,13 @@ EMAIL SETTINGS (mandatory, apply to every text):
 
 FACT RULES (most important):
 - Use ONLY facts stated above. Never invent names of people, numbers, prices, results, customers, references, awards or anything about the prospect's situation, plans or problems.
+- SENDER FACTS: describe the sender ONLY with what is stated under SENDER COMPANY. Never invent or imply the sender's experience, specialisation or focus on the prospect's industry ("vi arbetar specifikt med byggföretag", "vi har lång erfarenhet av…", "we specialise in…"), existing customers or references ("många av våra kunder…", "companies like yours"), results, guarantees or previous assignments, unless the sender's own description states it explicitly.
+- Never claim knowledge of the prospect's internal operations (their routines, systems, staff, finances or current suppliers).
 - Do not claim to have visited their website or premises, read reviews or spoken to anyone.
 - Contact details (phone, email, website) are not facts about the prospect. Never draw conclusions from them (e.g. about size, offering, locations or online presence) and never mention them as facts. Details marked as unconfirmed may belong to another company, and company-level details do not necessarily apply to this specific workplace.
 - The sender's reason for reaching out is an assumption: phrase it as a question or possibility, never as a fact.
 - Keep verified facts and possible needs apart: anything not stated above is at most a possible need and must be phrased as a question or possibility, never as a fact about the prospect.
+- Possible needs are hypotheses, everywhere (customer analysis, all 3 emails, LinkedIn message and follow-up): phrase them with "kan", "kanske", "skulle kunna" / "may", "might", "could", or as a question. Acceptable: "ni kan ha behov av löpande lönehantering". Not acceptable: "ni behöver hjälp med lönehantering", "företaget behöver…", "you need…".
 - Never assume operational problems or shortcomings ("ni har säkert svårt att…", "you probably struggle with…"). Describe value positively and let the prospect judge whether it applies.
 - When information is missing, stay general rather than guessing. Use a neutral greeting (no invented contact name) and sign with the sender company name only.
 
@@ -89,7 +92,7 @@ ${EMAIL_ANGLES.map((a, i) => `  ${i + 1}. ${a.instruction}`).join('\n')}
 Return ONLY valid JSON — no markdown, no backticks, no explanation — with exactly this structure:
 
 {
-  "customerAnalysis": "Three short parts on separate lines. '${en ? 'Verified:' : 'Verifierat:'}' only facts stated above about the prospect (write that little is known if so). '${en ? 'Possible needs:' : 'Möjliga behov:'}' 1-2 plausible needs, clearly framed as assumptions. '${en ? 'Selling points:' : 'Säljargument:'}' 1-2 reasons why the sender's offer could fit, based only on the sender's description",
+  "customerAnalysis": "Three short parts on separate lines. '${en ? 'Verified:' : 'Verifierat:'}' only facts stated above about the prospect (write that little is known if so). '${en ? 'Possible needs:' : 'Möjliga behov:'}' 1-2 plausible needs, phrased as hypotheses (${en ? '"may need…"' : '"kan ha behov av…"'}), never as facts. '${en ? 'Selling points:' : 'Säljargument:'}' 1-2 reasons why the sender's offer could fit, based only on the sender's description (no invented experience, customers or results)",
   "emails": [
     { "subject": "Subject line 1", "body": "Email 1" },
     { "subject": "Subject line 2", "body": "Email 2" },

@@ -11,6 +11,17 @@ export function findSelectedLead(leads: LeadResult[], selectedId: string | null,
   return lead && lead.name === prospectName ? lead : undefined
 }
 
+/**
+ * Branschfältet i mejlgeneratorn när ett lead väljs: i första hand det valda företagets bransch enligt SCB.
+ * Saknas den används sökningens bransch bara om den är ett enda sökord – inte hela målgruppen
+ * ("byggföretag, elektriker"), som kan beskriva andra företag än det valda. Fältet kan redigeras efteråt.
+ */
+export function prospectIndustryFor(lead: LeadResult, searchIndustry: string): string {
+  if (lead.sourceId === 'scb' && lead.industry?.trim()) return lead.industry.trim()
+  const terms = searchIndustry.split(/,| och | eller | & |\/|;/i).map(t => t.trim()).filter(Boolean)
+  return terms.length === 1 ? terms[0] : ''
+}
+
 type ContactMeta = { source?: 'scb' | 'website'; status?: string; scope?: 'workplace' | 'company' }
 
 /** Källa och säkerhet för en kontaktuppgift, så att AI:n inte behandlar osäkra uppgifter som fakta om arbetsstället. */

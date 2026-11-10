@@ -19,7 +19,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import LeadCard from '@/components/LeadCard'
 import BranchPreview, { unresolvedTerms } from '@/components/BranchPreview'
-import { findSelectedLead, buildLeadContext, enrichedAfterSave } from '@/lib/leads/selection'
+import { findSelectedLead, buildLeadContext, enrichedAfterSave, prospectIndustryFor } from '@/lib/leads/selection'
 import type * as ScbSearch from '@/lib/leads/scbSearch'
 import type { LeadResult } from '@/lib/types'
 import { websiteFromEmail, pageMatchesCompany, extractPhone, verifiedWebsite, websitesFromName, robotsAllows, clearRobotsCache, scbAttributeMatch, websiteWithinBudget } from '@/lib/leads/websiteContact'
@@ -910,6 +910,19 @@ test('valt lead identifieras med id: två arbetsställen med samma namn ger rät
   assert.equal(findSelectedLead(leads, 'scb:2002', 'Ett annat företag AB'), undefined)
   assert.equal(findSelectedLead(leads, null, 'Pizzeria Kedjan AB'), undefined)
   assert.equal(buildLeadContext(undefined), '')
+})
+
+test('valt lead: branschfältet får företagets SCB-bransch, inte hela sökningens målgrupp', () => {
+  const base = { phone: '', website: '', email: null, rating: null, reviewCount: null, googleMapsUrl: '', source: 'SCB:s företagsregister', sourceId: 'scb' as const, distanceKm: null, isBestMatch: false, matchReason: null, address: '' }
+  const bygg: LeadResult = { ...base, id: 'scb:3001', name: 'Thomas Claesson Bygg AB', industry: 'Byggande av bostadshus och andra byggnader' }
+  assert.equal(prospectIndustryFor(bygg, 'byggföretag, elektriker'), 'Byggande av bostadshus och andra byggnader')
+  // Utan SCB-bransch: ett enda sökord används, en bred målgrupp med flera branscher används inte
+  const utan: LeadResult = { ...bygg, industry: null }
+  assert.equal(prospectIndustryFor(utan, 'byggföretag'), 'byggföretag')
+  assert.equal(prospectIndustryFor(utan, 'byggföretag, elektriker'), '')
+  assert.equal(prospectIndustryFor(utan, 'bageri och kafé'), '')
+  const google: LeadResult = { ...base, id: 'g:1', name: 'Kafé X', sourceId: 'google_places', source: 'Google Places' }
+  assert.equal(prospectIndustryFor(google, ' kafé '), 'kafé')
 })
 
 test('SCB-resultat: ingen "Bästa matchningen" och sorteringstexten beskriver faktisk sortering', () => {

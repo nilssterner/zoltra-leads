@@ -213,22 +213,10 @@ test('/api/quota visar krediter från databasen och ignorerar förfalskad kvotco
   assert.equal(res.cookies.get('zoltra_quota')?.value, '')
 })
 
-test('/api/quota visar bara för inloggade om AI-nyckeln finns, aldrig värdet', async () => {
-  const saved = process.env.ANTHROPIC_API_KEY
-  try {
-    const res = await quotaRoute.GET(request('/api/quota', { cookie: cookies.annan }))
-    const text = await res.clone().text()
-    assert.equal((await res.json()).aiConfigured, true)
-    assert.ok(saved && !text.includes(saved), 'nyckeln visas inte')
-    process.env.ANTHROPIC_API_KEY = ' '
-    assert.equal((await (await quotaRoute.GET(request('/api/quota', { cookie: cookies.annan }))).json()).aiConfigured, false)
-    delete process.env.ANTHROPIC_API_KEY
-    assert.equal((await (await quotaRoute.GET(request('/api/quota', { cookie: cookies.annan }))).json()).aiConfigured, false)
-    // Utloggad: inget besked om konfigurationen
-    assert.ok(!('aiConfigured' in await (await quotaRoute.GET(request('/api/quota'))).json()))
-  } finally {
-    process.env.ANTHROPIC_API_KEY = saved
-  }
+test('/api/quota visar ingen AI-konfiguration (den tillfälliga diagnostiken är borttagen)', async () => {
+  const body = await (await quotaRoute.GET(request('/api/quota', { cookie: cookies.annan }))).json()
+  assert.ok(!('aiConfigured' in body))
+  assert.deepEqual(Object.keys(body), ['quota'])
 })
 
 test('Free-krediter ges en gång per normaliserad e-postadress, även efter att kontot raderats', async () => {

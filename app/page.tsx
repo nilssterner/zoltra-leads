@@ -4,7 +4,7 @@ import LeadForm from '@/components/LeadForm'
 import ResultCards from '@/components/ResultCards'
 import LeadCard from '@/components/LeadCard'
 import { sourcePolicy } from '@/lib/leads/sources'
-import { findSelectedLead, buildLeadContext, savedLeadPayload, enrichedAfterSave, applyContact, restoreSearchLeads, withoutSavedLead } from '@/lib/leads/selection'
+import { findSelectedLead, buildLeadContext, savedLeadPayload, enrichedAfterSave, applyContact, restoreSearchLeads, withoutSavedLead, prospectIndustryFor } from '@/lib/leads/selection'
 import SearchHistory, { searchLabel } from '@/components/SearchHistory'
 import ConfirmDeleteSearchDialog from '@/components/ConfirmDeleteSearchDialog'
 import { deleteSavedSearch } from '@/lib/leads/searchDeletion'
@@ -490,7 +490,7 @@ export default function Home() {
       prospectName: lead.name,
       prospectEmail: lead.email ?? '',
       prospectWebsite: lead.website,
-      prospectIndustry: formData.leadIndustry,
+      prospectIndustry: prospectIndustryFor(lead, formData.leadIndustry),
       // AI-rankningens motivering är en bedömning, inte ett verifierat faktum – den används inte i mejlen
       prospectProblem: formData.prospectProblem,
     })
