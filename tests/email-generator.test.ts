@@ -68,6 +68,31 @@ async function setGenerationsUsed(value: number) {
 
 const post = (body: Record<string, unknown>) => generate(request('/api/generate-email', { body, cookie: session }))
 
+// ─── Saknad AI-nyckel ──────────────────────────────────────────────────────
+
+test('saknad eller tom ANTHROPIC_API_KEY ger 503 utan AI-anrop och utan att krediter dras', async () => {
+  const saved = process.env.ANTHROPIC_API_KEY
+  claude.respond(() => ({ status: 200, text: aiResult() }))
+  const before = await generationsUsed()
+  try {
+    for (const value of [undefined, '', '   ']) {
+      if (value === undefined) delete process.env.ANTHROPIC_API_KEY
+      else process.env.ANTHROPIC_API_KEY = value
+      const res = await post(BODY)
+      assert.equal(res.status, 503)
+      const body = await res.json()
+      assert.match(body.error, /inte konfigurerad/)
+      assert.ok(!JSON.stringify(body).includes('test-dummy'))
+    }
+  } finally {
+    process.env.ANTHROPIC_API_KEY = saved
+  }
+  assert.equal(claude.prompts.length, 0, 'inget AI-anrop')
+  assert.equal(await generationsUsed(), before, 'inga krediter dras')
+  // Med nyckeln på plats fungerar genereringen igen (klienten läser nyckeln vid anropet)
+  assert.equal((await post(BODY)).status, 200)
+})
+
 // ─── Inställningar och prompt ──────────────────────────────────────────────
 
 test('ton, längd och språk styr prompten', async () => {

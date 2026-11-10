@@ -13,6 +13,7 @@ import { logApiCosts } from '@/lib/apiCosts'
 import { sourcePolicy } from '@/lib/leads/sources'
 import { mockEmailResult } from '@/lib/mock/external'
 import { reserveUsage, refundUsage, serviceUnavailable, QuotaResult } from '@/lib/usage'
+import { anthropicKeyConfigured } from '@/lib/anthropicKey'
 
 interface GenerateRequestBody extends FormData {
   leadContext?: string
@@ -21,9 +22,6 @@ interface GenerateRequestBody extends FormData {
   /** Källan för leadkontexten (lib/leads/sources.ts) */
   leadSource?: unknown
 }
-
-// Inga automatiska omförsök: varje anrop ska räknas mot krediter och kostnadstak
-const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, maxRetries: 0, timeout: 60_000 })
 
 // Max antal AI-genereringar per IP och tidsfönster
 const RATE_LIMIT = 20
@@ -76,6 +74,9 @@ const EMAIL_MODEL = 'claude-sonnet-4-6'
 
 async function generateWithClaude(prompt: string, userId: string): Promise<string> {
   const context = { requestId: randomUUID(), userId }
+  // Skapas vid anropet så att nyckeln läses från den körande miljön.
+  // Inga automatiska omförsök: varje anrop ska räknas mot krediter och kostnadstak
+  const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, maxRetries: 0, timeout: 60_000 })
   const message = await client.messages.create({
     model: EMAIL_MODEL,
     max_tokens: 3000,
@@ -130,6 +131,12 @@ async function generate(req: NextRequest, userId: string) {
   const validationError = validateInput(body)
   if (validationError) {
     return NextResponse.json({ error: validationError }, { status: 400 })
+  }
+
+  // Saknad AI-nyckel: tydligt fel innan kostnadstak och krediter reserveras (värdet loggas aldrig)
+  if (!isMockMode() && !anthropicKeyConfigured()) {
+    console.error('[zoltra] ANTHROPIC_API_KEY saknas eller är tom i denna driftsättning')
+    return NextResponse.json({ error: 'AI-tjänsten är inte konfigurerad just nu. Inga krediter har dragits.' }, { status: 503 })
   }
 
   // ── Kostnadstak: reserveras atomärt före AI-anropet ──
