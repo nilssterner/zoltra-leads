@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
-import { checkAvailable, reserveUsage, refundUsage, serviceUnavailable } from '@/lib/usage'
+import type { Reservation } from '@/lib/usage'
+import { checkAvailable, reserveUsage, refundUsage, getUserQuota, serviceUnavailable } from '@/lib/usage'
 import { suggestIndustries } from '@/lib/searchSuggestions'
 import { randomUUID } from 'crypto'
 import { findKommun, findNaringsgrenar, resolveNaringsgrenar, registerUpdatedAt, searchScbWorkplaces, ScbError, scbUsesMock } from '@/lib/leads/scb'
@@ -57,6 +58,28 @@ function scbUnavailable(err: unknown) {
   if (err instanceof ScbError) console.error('[zoltra] SCB-fel:', { status: err.status, message: err.message, path: err.path, detail: err.detail })
   else console.error('[zoltra] SCB-sökning misslyckades:', err)
   return fail('SCB:s företagsregister svarar inte just nu. Försök igen om en stund.', 503)
+}
+
+/**
+ * 0 resultat: krediterna och leadsökningen återförs (exakt en gång – anroparen har redan markerat sökningen som klar).
+ * Ingen sökhistorik och ingen behörighet för kontaktuppslag. Återföringen nämns bara om databasen bekräftat den.
+ */
+async function emptyResult(userId: string, reservation: Reservation, message: string, extra: Record<string, unknown>): Promise<NextResponse> {
+  const refunded = await refundUsage(reservation)
+  if (!refunded) {
+    console.error('[zoltra] Tom SCB-sökning: krediterna kunde inte återföras', { userId })
+    return NextResponse.json({
+      leads: [], isMock: false, source: 'scb', ...extra, refunded: false, searchId: null, contactGrant: null,
+      message: `${message} Krediterna för sökningen kunde inte återföras automatiskt. Kontakta oss så rättar vi det.`,
+    })
+  }
+  // Saldot efter återföringen; kan det inte läsas skickas inget saldo (gränssnittet behåller det tidigare, som är oförändrat)
+  const quota = await getUserQuota(userId).catch(() => null)
+  return NextResponse.json({
+    leads: [], isMock: false, source: 'scb', ...extra, refunded: true, searchId: null, contactGrant: null,
+    ...(quota ? { quota } : {}),
+    message: `${message} Inga krediter eller leadsökningar har förbrukats.`,
+  })
 }
 
 export async function searchLeadsScb(userId: string, body: Body): Promise<NextResponse> {
@@ -126,8 +149,10 @@ async function search(userId: string, body: Body): Promise<NextResponse> {
     )
     const others = kommuner.slice(1).map(k => k.namn)
     const area = others.length ? `${kommun.namn} och närliggande kommuner (${others.join(', ')})` : `${kommun.namn} kommun`
+    // Sökningen är klar: finally återför inget efter detta, så högst en återföring görs per anrop
     succeeded = true
     const message = searchMessage(leads.length, area, size, truncated)
+    if (!leads.length) return await emptyResult(userId, reserved.reservation, message, { sourceUpdatedAt: updatedAt, branches: sni, sizeClass: size, truncated })
     // Sökhistorik (om källans policy tillåter lagring) – ett fel här påverkar inte sökningen
     const searchId = await saveLeadSearch(userId, 'scb', {
       leadIndustry: terms.join(', '), searchCity: city, searchRadiusKm: radius, branches: sni.map(({ kod, namn }) => ({ kod, namn })),

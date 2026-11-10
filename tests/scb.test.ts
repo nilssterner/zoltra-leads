@@ -146,21 +146,21 @@ test('SCB-sökning: bransch och kommun, paginering, dubbletter, spärrar och sak
   assert.ok(!JSON.stringify(data).includes('test-scb-nyckel'), 'nyckeln lämnar aldrig servern')
 })
 
-test('SCB-sökning: tomt resultat är en genomförd sökning; okänd kommun eller bransch kostar inget', async () => {
+test('SCB-sökning: tomt resultat återförs; okänd kommun eller bransch kostar inget', async () => {
   const cookie = await createVerifiedUser(authRoute, 'scb-tom@example.se')
   const empty = await findLeads(request('/api/find-leads', { body: { ...SEARCH, searchCity: 'Stockholm' }, cookie }))
   assert.equal(empty.status, 200)
   const data = await empty.json()
   assert.deepEqual(data.leads, [])
   assert.match(data.message, /Inga arbetsställen hittades i Stockholm kommun/)
-  assert.equal(await creditsUsed('scb-tom@example.se'), 10)
+  assert.equal(await creditsUsed('scb-tom@example.se'), 0, '0 resultat: krediterna återförs')
 
   const city = await findLeads(request('/api/find-leads', { body: { ...SEARCH, searchCity: 'Atlantis' }, cookie }))
   assert.equal(city.status, 400)
   assert.match((await city.json()).error, /Kunde inte hitta kommunen "Atlantis"/)
   const industry = await findLeads(request('/api/find-leads', { body: { ...SEARCH, leadIndustry: 'rymdfärjor' }, cookie }))
   assert.equal(industry.status, 400)
-  assert.equal(await creditsUsed('scb-tom@example.se'), 10)
+  assert.equal(await creditsUsed('scb-tom@example.se'), 0)
 })
 
 test('SCB-fel (429, 401, 500, saknad nyckel) ger 503 och krediterna återförs', async () => {
