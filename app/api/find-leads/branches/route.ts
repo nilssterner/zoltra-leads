@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getUserId } from '@/lib/db/session'
 import { enforceRateLimit } from '@/lib/rateLimit'
-import { activeLeadSource } from '@/lib/leads/sources'
+import { activeLeadSource, LEAD_SOURCE_NOT_CONFIGURED, logLeadSourceNotConfigured } from '@/lib/leads/sources'
 import { interpretNaringsgrenar, ScbError } from '@/lib/leads/scb'
 import { suggestIndustries } from '@/lib/searchSuggestions'
 import { safeError } from '@/lib/log'
@@ -13,7 +13,12 @@ export const dynamic = 'force-dynamic'
 export async function GET(req: NextRequest) {
   const userId = await getUserId(req)
   if (!userId) return NextResponse.json({ error: 'Logga in.' }, { status: 401 })
-  if (activeLeadSource() !== 'scb') return NextResponse.json({ source: 'google_places', branches: [] })
+  const source = activeLeadSource()
+  if (!source) {
+    logLeadSourceNotConfigured()
+    return NextResponse.json({ error: LEAD_SOURCE_NOT_CONFIGURED }, { status: 503 })
+  }
+  if (source !== 'scb') return NextResponse.json({ source: 'google_places', branches: [] })
   const limited = await enforceRateLimit([`branches:${userId}`], 30, 60 * 1000)
   if (limited) return limited
 

@@ -67,7 +67,18 @@ export function sourcePolicy(id: unknown): SourcePolicy {
   return SOURCE_POLICIES[isLeadSourceId(id) ? id : 'google_places']
 }
 
-/** Primär källa för leadsökning (endast server). Standard: Google Places som i dag. */
-export function activeLeadSource(): LeadSourceId {
-  return process.env.ZOLTRA_LEAD_SOURCE === 'scb' ? 'scb' : 'google_places'
+/**
+ * Primär källa för leadsökning (endast server): ZOLTRA_LEAD_SOURCE=scb eller google_places.
+ * Saknas värdet eller är det ogiltigt returneras null – ingen källa väljs automatiskt.
+ */
+export function activeLeadSource(): LeadSourceId | null {
+  const value = process.env.ZOLTRA_LEAD_SOURCE?.trim()
+  return isLeadSourceId(value) ? value : null
+}
+
+/** Besked till användaren när leadkällan inte är konfigurerad (ingen intern information). */
+export const LEAD_SOURCE_NOT_CONFIGURED = 'Leadsökningen är inte konfigurerad just nu. Inga krediter har dragits. Försök igen senare eller kontakta oss.'
+
+export function logLeadSourceNotConfigured() {
+  console.error('[zoltra] ZOLTRA_LEAD_SOURCE saknas eller är ogiltig i denna driftsättning (tillåtet: scb, google_places)')
 }

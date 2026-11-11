@@ -95,6 +95,6 @@ Reklamspärr, spärrade kontaktuppgifter och uteslutning av enskilda näringsidk
    - att spärrade uppgifter inte visas
    - att inga enskilda firmor finns med
    - att 10 krediter dras
-6. Återställ efteråt: `ZOLTRA_LEAD_SOURCE=`, `ZOLTRA_LIVE_TEST=`, `ZOLTRA_MOCK_EXTERNAL=1` och töm nyckeln.
+6. Återställ efteråt: `ZOLTRA_LIVE_TEST=`, `ZOLTRA_MOCK_EXTERNAL=1` och töm nyckeln. Behåll `ZOLTRA_LEAD_SOURCE=scb` (eller `google_places`): utan giltigt värde ger leadsökningen ett konfigurationsfel.
 
 **Utan nyckel**, med `ZOLTRA_LEAD_SOURCE=scb` och mockläge, visar `npm run dev` SCB-testdata för Göteborg.

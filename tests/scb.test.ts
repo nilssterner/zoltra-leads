@@ -102,16 +102,84 @@ async function creditsUsed(email: string): Promise<number> {
   return rows[0].c
 }
 
-test('standard är Google Places; SCB väljs bara med ZOLTRA_LEAD_SOURCE=scb', () => {
-  delete process.env.ZOLTRA_LEAD_SOURCE
-  assert.equal(sources.activeLeadSource(), 'google_places')
-  process.env.ZOLTRA_LEAD_SOURCE = 'okänd'
-  assert.equal(sources.activeLeadSource(), 'google_places')
-  process.env.ZOLTRA_LEAD_SOURCE = 'scb'
-  assert.equal(sources.activeLeadSource(), 'scb')
+test('leadkällan måste anges uttryckligen: scb eller google_places, annars ingen källa', () => {
+  try {
+    for (const value of [undefined, '', '   ', 'okänd', 'Google', 'SCB']) {
+      if (value === undefined) delete process.env.ZOLTRA_LEAD_SOURCE
+      else process.env.ZOLTRA_LEAD_SOURCE = value
+      assert.equal(sources.activeLeadSource(), null, `värdet ${JSON.stringify(value)} ska inte välja någon källa`)
+    }
+    process.env.ZOLTRA_LEAD_SOURCE = 'scb'
+    assert.equal(sources.activeLeadSource(), 'scb')
+    process.env.ZOLTRA_LEAD_SOURCE = ' scb '
+    assert.equal(sources.activeLeadSource(), 'scb')
+    process.env.ZOLTRA_LEAD_SOURCE = 'google_places'
+    assert.equal(sources.activeLeadSource(), 'google_places')
+  } finally {
+    process.env.ZOLTRA_LEAD_SOURCE = 'scb'
+  }
   // Äldre sparade leads utan källa räknas som Google Places
   assert.equal(sources.sourcePolicy(null).id, 'google_places')
   assert.equal(sources.SOURCE_POLICIES.scb.licenseStatus, 'muntligt_godkand', 'muntligt godkännande enligt ägaren – inte bekräftat')
+})
+
+test('saknad eller ogiltig leadkälla: tydligt 503 före kreditreservation, inga externa anrop och ingen intern information', async () => {
+  const email = 'scb-ingen-kalla@example.se'
+  const cookie = await createVerifiedUser(authRoute, email)
+  const branches = load<typeof BranchesRoute>('@/app/api/find-leads/branches/route').GET
+  const original = console.error
+  const logged: unknown[][] = []
+  console.error = (...args: unknown[]) => { logged.push(args) }
+  try {
+    for (const value of [undefined, '', 'google', 'okänd']) {
+      if (value === undefined) delete process.env.ZOLTRA_LEAD_SOURCE
+      else process.env.ZOLTRA_LEAD_SOURCE = value
+      resetFetchCalls()
+      const res = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
+      assert.equal(res.status, 503)
+      const data = await res.json()
+      assert.equal(data.error, sources.LEAD_SOURCE_NOT_CONFIGURED)
+      assert.deepEqual(data.leads, [])
+      assert.equal(data.quota, undefined)
+      const pre = await branches(request('/api/find-leads/branches?q=restaurang', { cookie }))
+      assert.equal(pre.status, 503)
+      const preData = await pre.json()
+      assert.equal(preData.error, sources.LEAD_SOURCE_NOT_CONFIGURED)
+      assert.equal(preData.source, undefined, 'ingen källa ska antas i förhandsvisningen')
+      // Inget anrop till SCB, Google eller AI
+      assert.deepEqual(fetchCalls, [])
+      // Beskedet avslöjar varken variabelnamn, nycklar eller källor
+      for (const body of [JSON.stringify(data), JSON.stringify(preData)]) {
+        for (const secret of ['ZOLTRA_LEAD_SOURCE', 'SCB_API_KEY', 'test-scb-nyckel', 'GOOGLE', 'google_places']) {
+          assert.ok(!body.includes(secret), `svaret innehåller ${secret}`)
+        }
+      }
+    }
+  } finally {
+    console.error = original
+    process.env.ZOLTRA_LEAD_SOURCE = 'scb'
+  }
+  // Inga krediter eller leadsökningar reserverade
+  assert.deepEqual(await usageOf(email), { credits: 0, searches: 0 })
+  // Serverloggen anger orsaken, utan värden
+  assert.ok(logged.some(args => String(args[0]).includes('ZOLTRA_LEAD_SOURCE saknas eller är ogiltig')))
+  // Med källan på plats fungerar sökningen och debiteras som vanligt
+  const ok = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
+  assert.equal(ok.status, 200)
+  assert.equal((await usageOf(email)).credits, 10)
+})
+
+test('uttryckligen konfigurerad Google Places används fortfarande', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'scb-google-kalla@example.se')
+  const branches = load<typeof BranchesRoute>('@/app/api/find-leads/branches/route').GET
+  try {
+    process.env.ZOLTRA_LEAD_SOURCE = 'google_places'
+    const pre = await branches(request('/api/find-leads/branches?q=restaurang', { cookie }))
+    assert.equal(pre.status, 200)
+    assert.deepEqual(await pre.json(), { source: 'google_places', branches: [] })
+  } finally {
+    process.env.ZOLTRA_LEAD_SOURCE = 'scb'
+  }
 })
 
 test('SCB-sökning: bransch och kommun, paginering, dubbletter, spärrar och saknade fält – 10 krediter', async () => {
