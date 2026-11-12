@@ -1,4 +1,5 @@
 import { FormData } from './types'
+import { firstPlace, hasMultiplePlaces, MULTIPLE_CITIES_ERROR } from './searchSuggestions'
 
 export const DEFAULT_SEARCH_RADIUS_KM = 25
 
@@ -31,11 +32,20 @@ export function branchPreviewQuery(form: Pick<FormData, 'leadIndustry' | 'target
   return { q: form.leadIndustry.trim(), audience: cleared ? '' : form.targetAudience.trim() }
 }
 
-/** Felmeddelande om sökningen saknar bransch eller ort. Efter "Ny sökning" används inte profilens målgrupp som reserv. */
-export function missingSearchInput(form: Pick<FormData, 'leadIndustry' | 'targetAudience' | 'searchCity'>, cleared: boolean): string | null {
+/**
+ * Felmeddelande om sökningen saknar bransch eller ort. Efter "Ny sökning" används inte profilens målgrupp som reserv.
+ * SCB-sökningen (scb) gäller en kommun, så flera orter i sökfältet stoppas före anropet.
+ */
+export function missingSearchInput(form: Pick<FormData, 'leadIndustry' | 'targetAudience' | 'searchCity'>, cleared: boolean, scb = false): string | null {
   if (!form.leadIndustry.trim() && (cleared || !form.targetAudience.trim())) {
     return cleared ? 'Ange vilka branscher du vill söka efter.' : 'Ange vilka kunder du vill nå eller vilka branscher du vill söka efter.'
   }
   if (!form.searchCity.trim()) return 'Ange i vilken stad du vill hitta kunder.'
+  if (scb && hasMultiplePlaces(form.searchCity)) return MULTIPLE_CITIES_ERROR
   return null
+}
+
+/** Sökorten till steg 2: en egen sökort behålls, annars föreslås den första orten i företagsprofilen. */
+export function suggestedSearchCity(searchCity: string, companyCity: string): string {
+  return searchCity.trim() ? searchCity : firstPlace(companyCity)
 }

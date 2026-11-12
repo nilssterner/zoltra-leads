@@ -4,7 +4,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'fs'
 import path from 'path'
 import { PROJECT_ROOT } from './helpers'
-import { newSearchForm, defaultExcludedSni, branchPreviewQuery, missingSearchInput, DEFAULT_SEARCH_RADIUS_KM } from '@/lib/newSearch'
+import { newSearchForm, defaultExcludedSni, branchPreviewQuery, missingSearchInput, suggestedSearchCity, DEFAULT_SEARCH_RADIUS_KM } from '@/lib/newSearch'
+import { firstPlace, hasMultiplePlaces, MULTIPLE_CITIES_ERROR } from '@/lib/searchSuggestions'
 import type { FormData } from '@/lib/types'
 
 // "Ny sökning": profilen behålls, sökningen och det valda leadet töms helt och fylls inte i igen från profilen,
@@ -62,9 +63,9 @@ test('efter ny sökning fylls formuläret inte i igen: ingen förhandsvisning el
   assert.equal((page.match(/setSearchCleared\(false\)/g) ?? []).length, 1)
   assert.match(between('const goToLeads', "setActiveTab('leads')"), /setSearchCleared\(false\)[\s\S]*suggestIndustries\(prev\.targetAudience\)/)
   assert.match(between('// Förhandsvisa SCB-branscher', 'const loadSearchHistory'), /branchPreviewQuery\(formData, searchCleared\)[\s\S]*searchCleared, user\?\.id\]/)
-  assert.match(between('const handleFindLeads', 'setLoading(true)'), /missingSearchInput\(formData, searchCleared\)/)
+  assert.match(between('const handleFindLeads', 'setLoading(true)'), /missingSearchInput\(formData, searchCleared, scbMode\)/)
   // Platshållarna visar inte profilens värden efter tömningen (de såg ut som ifyllda värden)
-  assert.match(page, /placeholder=\{\(!searchCleared && formData\.companyCity\) \|\| 't\.ex\. Göteborg'\}/)
+  assert.match(page, /placeholder=\{\(!searchCleared && firstPlace\(formData\.companyCity\)\) \|\| 't\.ex\. Göteborg'\}/)
   assert.match(page, /placeholder=\{\(!searchCleared && suggestIndustries\(formData\.targetAudience\)\) \|\| 't\.ex\. restaurang/)
 })
 
@@ -110,4 +111,30 @@ test('knappen ligger under stegnavigeringen, nås från alla steg och visas äve
   assert.equal((page.match(/onClick=\{handleNewSearch\}/g) ?? []).length, 1, 'bara en knapp (inte kvar i sökformuläret)')
   // Länken till steg 1 finns kvar i steg 2
   assert.match(page, /onClick=\{\(\) => setActiveTab\('company'\)\}[^>]*>Ändra företagsprofil</)
+})
+
+test('sökort: profilens första ort föreslås, en egen sökort skrivs aldrig över, flera kommuner stoppas i SCB-läget', () => {
+  // Flera verksamhetsorter får anges i profilen; bara den första föreslås som sökort
+  assert.equal(suggestedSearchCity('', 'Falköping och Kungälv'), 'Falköping')
+  for (const city of ['Falköping, Kungälv', 'Falköping/Kungälv', 'Falköping & Kungälv', 'Falköping eller Kungälv']) {
+    assert.equal(suggestedSearchCity('  ', city), 'Falköping', city)
+  }
+  assert.equal(suggestedSearchCity('', 'Borås'), 'Borås')
+  assert.equal(suggestedSearchCity('', ''), '')
+  // Manuellt vald sökort bevaras
+  assert.equal(suggestedSearchCity('Skövde', 'Falköping och Kungälv'), 'Skövde')
+  assert.equal(suggestedSearchCity('Kungälv', 'Falköping och Kungälv'), 'Kungälv')
+  assert.match(between('const goToLeads', "setActiveTab('leads')"), /searchCity: suggestedSearchCity\(prev\.searchCity, prev\.companyCity\)/)
+
+  assert.equal(firstPlace(' Falköping och Kungälv '), 'Falköping')
+  assert.ok(hasMultiplePlaces('Falköping och Kungälv'))
+  for (const one of ['Falköping', 'Upplands Väsby', 'Upplands-Bro', 'Lilla Edet', 'Malung-Sälen', 'Göteborgs kommun']) assert.ok(!hasMultiplePlaces(one), one)
+
+  const form = { leadIndustry: 'restaurang', targetAudience: '', searchCity: 'Falköping och Kungälv' }
+  assert.equal(missingSearchInput(form, false, true), MULTIPLE_CITIES_ERROR)
+  assert.equal(missingSearchInput(form, false, false), null, 'Google-läget tar emot adresser med komma')
+  assert.equal(missingSearchInput({ ...form, searchCity: 'Falköping' }, false, true), null)
+  // Hjälptexterna: flera orter i profilen, sökområdet väljs separat och en sökning utgår från en kommun
+  assert.match(page, /Du kan ange flera orter\. Sökområdet väljer du separat i nästa steg/)
+  assert.match(page, /En sökning utgår från en kommun\./)
 })

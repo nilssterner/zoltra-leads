@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import type { Reservation } from '@/lib/usage'
 import { checkAvailable, reserveUsage, refundUsage, getUserQuota, serviceUnavailable } from '@/lib/usage'
-import { suggestIndustries } from '@/lib/searchSuggestions'
+import { suggestIndustries, hasMultiplePlaces, MULTIPLE_CITIES_ERROR } from '@/lib/searchSuggestions'
 import { randomUUID } from 'crypto'
 import { findKommun, findNaringsgrenar, resolveNaringsgrenar, registerUpdatedAt, searchScbWorkplaces, ScbError, scbUsesMock } from '@/lib/leads/scb'
 import { callCounter, logApiCosts, costMode } from '@/lib/apiCosts'
@@ -104,6 +104,7 @@ async function search(userId: string, body: Body): Promise<NextResponse> {
   const size = parseSizeFilter(body.sizeClass)
   if (!terms.length) return fail('Ange vilka kunder du vill nå eller vilka branscher du vill söka efter.', 400)
   if (!city) return fail('Ange i vilken stad du vill hitta kunder.', 400)
+  if (hasMultiplePlaces(city)) return fail(MULTIPLE_CITIES_ERROR, 400)
 
   try {
     const available = await checkAvailable(userId, 'leadSearch')

@@ -235,6 +235,14 @@ test('SCB-sökning: tomt resultat återförs; okänd kommun eller bransch kostar
   assert.match((await city.json()).error, /Kunde inte hitta kommunen "Atlantis"/)
   const industry = await findLeads(request('/api/find-leads', { body: { ...SEARCH, leadIndustry: 'rymdfärjor' }, cookie }))
   assert.equal(industry.status, 400)
+  // Flera kommuner i sökfältet: begripligt fel före debitering och före SCB-anropet
+  const calls = fetchCalls.length
+  for (const searchCity of ['Falköping och Kungälv', 'Falköping, Kungälv']) {
+    const many = await findLeads(request('/api/find-leads', { body: { ...SEARCH, searchCity }, cookie }))
+    assert.equal(many.status, 400, searchCity)
+    assert.match((await many.json()).error, /en kommun i taget/, searchCity)
+  }
+  assert.equal(fetchCalls.length, calls, 'inga SCB-anrop för flera kommuner')
   assert.equal(await creditsUsed('scb-tom@example.se'), 0)
 })
 
@@ -544,6 +552,28 @@ test('SNI-matchning: synonymer i längre beskrivningar, pluralformer och nya ver
     ['bostadsrättsföreningar', ['68204']],
     ['advokatbyråer', ['69101', '69102']],
     ['IT-konsulter', []], // 62100/62201 finns inte i testtabellen: bara koder som finns i SCB:s tabell används
+    // Synonymer och böjningsformer från testpersonens feedback
+    ['restaurang', ['56110', '56120']],
+    ['restaurangerna', ['56110', '56120']],
+    ['restaurang-', ['56110', '56120']], // "restaurang- och caféföretag" delas till "restaurang-"
+    ['restaurant', ['56110', '56120']],
+    ['restauranter', ['56110', '56120']],
+    ['krog', ['56110', '56120']],
+    ['krogar', ['56110', '56120']],
+    ['pizzerian', ['56110']],
+    ['pizzeriorna', ['56110']],
+    ['café', ['56110']],
+    ['kafé', ['56110']],
+    ['kaféet', ['56110']],
+    ['Caféet', ['56110']],
+    ['kaféerna', ['56110']],
+    ['bar', ['56300']],
+    ['bygg-', ['41000', '43320', '43999']],
+    // Inga nya delordsträffar eller fritextträffar
+    ['restaurangkedja', []],
+    ['krogshow', []],
+    ['pizza', []],
+    ['catering', []], // väntar på verifierade koder
   ]
   for (const [term, expected] of cases) assert.deepEqual(await codes([term]), expected, term)
   // Fritext som tidigare: fastighetsförvaltning hittas i klartexten (förvald, inga synonymer i sökningen)

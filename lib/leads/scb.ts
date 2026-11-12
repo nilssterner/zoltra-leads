@@ -205,8 +205,11 @@ export async function findKommun(city: string): Promise<{ kod: string; namn: str
 // (t.ex. "bageri", "kafé"); övriga ord matchas mot klartexten. Nycklar med två ord matchas före enstaka ord.
 const SNI_SYNONYMS: Record<string, string[]> = {
   restaurang: ['56110', '56120'],
+  restaurant: ['56110', '56120'],
+  krog: ['56110', '56120'],
   cafe: ['56110'], // kaféer ingår i restaurangverksamhet
   cafes: ['56110'],
+  cafeet: ['56110'], // "kaféet"
   cafeteria: ['56110'],
   cafeteri: ['56110'], // "kafeterior"
   caffebar: ['56110'], // "kaffebar(er)"
@@ -214,6 +217,7 @@ const SNI_SYNONYMS: Record<string, string[]> = {
   fik: ['56110'], // "fik", "fikor"
   pizzeria: ['56110'],
   pizzeri: ['56110'], // "pizzerior"
+  pizzerian: ['56110'],
   bar: ['56300'],
   bageri: ['10710', '47241'],
   konditori: ['10710', '47241'],
@@ -277,8 +281,12 @@ const SPECIAL_TERMS: Record<string, SpecialTerm> = {
   hantverkare: { kind: 'broad', note: 'För brett. Ange vilket hantverk, t.ex. elektriker, rörmokare, målare eller snickare.' },
 }
 
-// Ordformer som jämförs med nycklarna: grundform, enkel stamning och "-städer" → "-stad" ("bilverkstäder")
-const wordForms = (w: string) => Array.from(new Set([w, stem(w), w.replace(/städer$/, 'stad')]))
+// Ordformer som jämförs med nycklarna: grundform, enkel stamning och "-städer" → "-stad" ("bilverkstäder").
+// Ett avslutande bindestreck tas bort ("restaurang- och caféföretag" delas till "restaurang-").
+const wordForms = (word: string) => {
+  const w = word.replace(/-+$/, '')
+  return Array.from(new Set([word, w, stem(w), w.replace(/städer$/, 'stad')]))
+}
 
 /** Nycklar (ett eller två ord) som förekommer som hela ord i sökordet. Längre nycklar först; ett ord används en gång. */
 function phraseHits<T>(term: string, table: Record<string, T>): { key: string; value: T }[] {

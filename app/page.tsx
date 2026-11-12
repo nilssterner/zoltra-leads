@@ -5,7 +5,7 @@ import ResultCards from '@/components/ResultCards'
 import LeadCard from '@/components/LeadCard'
 import { sourcePolicy } from '@/lib/leads/sources'
 import { SIZE_FILTERS, DEFAULT_SIZE_FILTER, type SizeFilter } from '@/lib/leads/scbSize'
-import { newSearchForm, defaultExcludedSni, branchPreviewQuery, missingSearchInput, DEFAULT_SEARCH_RADIUS_KM } from '@/lib/newSearch'
+import { newSearchForm, defaultExcludedSni, branchPreviewQuery, missingSearchInput, suggestedSearchCity, DEFAULT_SEARCH_RADIUS_KM } from '@/lib/newSearch'
 import { findSelectedLead, buildLeadContext, savedLeadPayload, enrichedAfterSave, applyContact, restoreSearchLeads, withoutSavedLead, prospectIndustryFor } from '@/lib/leads/selection'
 import SearchHistory, { searchLabel } from '@/components/SearchHistory'
 import ConfirmDeleteSearchDialog from '@/components/ConfirmDeleteSearchDialog'
@@ -34,7 +34,7 @@ import { EXAMPLE_DATA } from '@/lib/exampleData'
 import { UserQuota, DEFAULT_QUOTA, creditsLeft, leadSearchesLeft } from '@/lib/quota'
 import { CREDIT_COSTS } from '@/lib/plans'
 import { contactRetryDelayMs } from '@/lib/leads/contactRetry'
-import { suggestIndustries } from '@/lib/searchSuggestions'
+import { suggestIndustries, firstPlace } from '@/lib/searchSuggestions'
 import BranchPreview, { unresolvedTerms } from '@/components/BranchPreview'
 import type { TermInterpretation } from '@/lib/leads/scb'
 import { authClient } from '@/lib/authClient'
@@ -205,7 +205,7 @@ export default function Home() {
     setSearchCleared(false)
     setFormData(prev => ({
       ...prev,
-      searchCity: prev.searchCity.trim() ? prev.searchCity : prev.companyCity,
+      searchCity: suggestedSearchCity(prev.searchCity, prev.companyCity),
       leadIndustry: industryEdited && prev.leadIndustry.trim() ? prev.leadIndustry : suggestIndustries(prev.targetAudience),
     }))
     if (user) {
@@ -472,7 +472,7 @@ export default function Home() {
     setSampleLimited(false)
     setResult(null)
 
-    const missing = missingSearchInput(formData, searchCleared)
+    const missing = missingSearchInput(formData, searchCleared, scbMode)
     if (missing) { setError(missing); return }
     const sniCodes = branchPreview?.filter(b => !excludedSni.has(b.kod)).map(b => b.kod)
     if (branchPreview && branchPreview.length > 0 && !sniCodes?.length) { setError('Välj minst en bransch att söka efter.'); return }
@@ -865,7 +865,7 @@ export default function Home() {
                   <Field id="company-target" label="Vilka kunder vill du nå?" hint="Separera med kommatecken. Vi föreslår sökbranscher utifrån svaret.">
                     <input id="company-target" aria-describedby="company-target-hint" className={inputClass} value={formData.targetAudience} onChange={e => setFormData({ ...formData, targetAudience: e.target.value })} placeholder="t.ex. restauranger, fastighetsbolag, kontor…" />
                   </Field>
-                  <Field id="company-city" label="Var finns ditt företag? (valfritt)" hint="Föreslås som sökort i nästa steg">
+                  <Field id="company-city" label="Var finns ditt företag? (valfritt)" hint="Du kan ange flera orter. Sökområdet väljer du separat i nästa steg – den första orten föreslås.">
                     <input id="company-city" aria-describedby="company-city-hint" className={inputClass} value={formData.companyCity} onChange={e => setFormData({ ...formData, companyCity: e.target.value })} placeholder="t.ex. Göteborg" />
                   </Field>
                 </div>
@@ -912,11 +912,11 @@ export default function Home() {
                     <Field
                       id="search-city"
                       label="I vilken stad vill du hitta kunder?"
-                      hint={formData.companyCity.trim() && formData.searchCity.trim() === formData.companyCity.trim()
-                        ? 'Förslaget är ditt företags ort. Du kan välja vilken ort som helst.'
-                        : 'Du kan välja vilken ort som helst'}
+                      hint={firstPlace(formData.companyCity) && formData.searchCity.trim() === firstPlace(formData.companyCity)
+                        ? 'En sökning utgår från en kommun. Förslaget är den första orten i din företagsprofil – du kan välja vilken kommun som helst.'
+                        : 'En sökning utgår från en kommun. Du kan välja vilken kommun som helst.'}
                     >
-                      <input id="search-city" aria-describedby="search-city-hint" className={inputClass} value={formData.searchCity} onChange={e => setFormData({ ...formData, searchCity: e.target.value })} placeholder={(!searchCleared && formData.companyCity) || 't.ex. Göteborg'} />
+                      <input id="search-city" aria-describedby="search-city-hint" className={inputClass} value={formData.searchCity} onChange={e => setFormData({ ...formData, searchCity: e.target.value })} placeholder={(!searchCleared && firstPlace(formData.companyCity)) || 't.ex. Göteborg'} />
                     </Field>
                     <Field id="search-industry" label="Branscher att söka efter" hint="Föreslås utifrån vilka kunder du vill nå. Separera med kommatecken, högst 5.">
                       <input
