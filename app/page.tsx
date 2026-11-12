@@ -5,7 +5,7 @@ import ResultCards from '@/components/ResultCards'
 import LeadCard from '@/components/LeadCard'
 import { sourcePolicy } from '@/lib/leads/sources'
 import { SIZE_FILTERS, DEFAULT_SIZE_FILTER, type SizeFilter } from '@/lib/leads/scbSize'
-import { newSearchForm, defaultExcludedSni, branchPreviewQuery, missingSearchInput, suggestedSearchCity, DEFAULT_SEARCH_RADIUS_KM } from '@/lib/newSearch'
+import { newSearchForm, defaultExcludedSni, branchPreviewQuery, missingSearchInput, suggestedSearchCity, replaceTerm, DEFAULT_SEARCH_RADIUS_KM } from '@/lib/newSearch'
 import { findSelectedLead, buildLeadContext, savedLeadPayload, enrichedAfterSave, applyContact, restoreSearchLeads, withoutSavedLead, prospectIndustryFor } from '@/lib/leads/selection'
 import SearchHistory, { searchLabel } from '@/components/SearchHistory'
 import ConfirmDeleteSearchDialog from '@/components/ConfirmDeleteSearchDialog'
@@ -932,6 +932,7 @@ export default function Home() {
                           branches={branchPreview} terms={branchTerms} excluded={excludedSni}
                           onToggle={(kod, checked) => setExcludedSni(prev => { const next = new Set(prev); if (checked) next.delete(kod); else next.add(kod); return next })}
                           confirmPartial={confirmPartial} onConfirmPartial={setConfirmPartial}
+                          onAcceptSuggestion={(term, suggestion) => { setIndustryEdited(true); setFormData(prev => ({ ...prev, leadIndustry: replaceTerm(branchTerms, term, suggestion) })) }}
                         />
                       )}
                     </Field>

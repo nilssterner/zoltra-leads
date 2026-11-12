@@ -3,7 +3,7 @@ import type { Reservation } from '@/lib/usage'
 import { checkAvailable, reserveUsage, refundUsage, getUserQuota, serviceUnavailable } from '@/lib/usage'
 import { suggestIndustries, hasMultiplePlaces, MULTIPLE_CITIES_ERROR } from '@/lib/searchSuggestions'
 import { randomUUID } from 'crypto'
-import { findKommun, findNaringsgrenar, resolveNaringsgrenar, registerUpdatedAt, searchScbWorkplaces, ScbError, scbUsesMock } from '@/lib/leads/scb'
+import { findKommun, findNaringsgrenar, interpretNaringsgrenar, resolveNaringsgrenar, registerUpdatedAt, searchScbWorkplaces, ScbError, scbUsesMock } from '@/lib/leads/scb'
 import { callCounter, logApiCosts, costMode } from '@/lib/apiCosts'
 import { saveLeadSearch } from '@/lib/leadSearches'
 import { issueContactGrant } from '@/lib/leads/contactGrant'
@@ -123,10 +123,15 @@ async function search(userId: string, body: Body): Promise<NextResponse> {
     // Användarens valda branscher (kontrollerade mot SCB:s kodtabell) går före matchningen av sökorden
     const chosen = await resolveNaringsgrenar(body.sniCodes)
     // Utan eget val används bara de förvalda koderna, inte fritextförslagen
-    sni = Array.isArray(body.sniCodes) && body.sniCodes.length
-      ? chosen
-      : (await findNaringsgrenar(terms)).filter(b => !b.optional).map(({ kod, namn }) => ({ kod, namn }))
-    if (!sni.length) return fail('Hittade ingen bransch i SCB:s register som matchar. Prova ett annat ord, t.ex. "restaurang".', 400)
+    const interpreted = Array.isArray(body.sniCodes) && body.sniCodes.length ? null : await interpretNaringsgrenar(terms)
+    sni = interpreted ? interpreted.branches.filter(b => !b.optional).map(({ kod, namn }) => ({ kod, namn })) : chosen
+    if (!sni.length) {
+      // Stavningsförslag används aldrig automatiskt, bara som tips
+      const typo = interpreted?.terms.find(t => t.suggestions?.length)
+      return fail(typo
+        ? `Hittade ingen bransch i SCB:s register som matchar. Menade du "${typo.suggestions!.join('" eller "')}"? Ändra sökordet och försök igen.`
+        : 'Hittade ingen bransch i SCB:s register som matchar. Prova ett annat ord, t.ex. "restaurang".', 400)
+    }
   } catch (err) {
     return scbUnavailable(err)
   }

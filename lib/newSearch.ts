@@ -1,4 +1,5 @@
 import { FormData } from './types'
+import type { TermInterpretation } from './leads/scb'
 import { firstPlace, hasMultiplePlaces, MULTIPLE_CITIES_ERROR } from './searchSuggestions'
 
 export const DEFAULT_SEARCH_RADIUS_KM = 25
@@ -48,4 +49,9 @@ export function missingSearchInput(form: Pick<FormData, 'leadIndustry' | 'target
 /** Sökorten till steg 2: en egen sökort behålls, annars föreslås den första orten i företagsprofilen. */
 export function suggestedSearchCity(searchCity: string, companyCity: string): string {
   return searchCity.trim() ? searchCity : firstPlace(companyCity)
+}
+
+/** Sökorden med ett bekräftat stavningsförslag, i samma ordning och form som branschfältet tar emot */
+export function replaceTerm(terms: Pick<TermInterpretation, 'term'>[], term: string, suggestion: string): string {
+  return terms.map(t => (t.term === term ? suggestion : t.term)).join(', ')
 }

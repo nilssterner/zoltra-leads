@@ -308,8 +308,55 @@ function phraseHits<T>(term: string, table: Record<string, T>): { key: string; v
 }
 
 /** Hur ett sökord tolkades, för återkopplingen i förhandsvisningen */
-export type TermStatus = 'matched' | 'text' | 'ambiguous' | 'workplace' | 'broad' | 'unmatched'
-export interface TermInterpretation { term: string; status: TermStatus; codes: string[]; note?: string }
+export type TermStatus = 'matched' | 'text' | 'ambiguous' | 'workplace' | 'broad' | 'typo' | 'unmatched'
+export interface TermInterpretation { term: string; status: TermStatus; codes: string[]; note?: string; suggestions?: string[] }
+
+// Stavningsförslag ("resturang" → "restaurang") görs bara mot de kontrollerade synonymerna, aldrig mot fri text, och
+// används aldrig automatiskt: användaren bekräftar förslaget, som då söks som ett vanligt sökord. Interna ordformer
+// och korta nycklar (där ett stavfel lätt blir ett annat ord, t.ex. "fiska" → "fika") föreslås inte.
+const TYPO_EXCLUDED = new Set(['cafes', 'cafeet', 'cafeteri', 'caffebar', 'pizzeri', 'pizzerian'])
+const TYPO_DISPLAY: Record<string, string> = { cafeteria: 'kafeteria' }
+const MIN_TYPO_LENGTH = 5
+const MAX_TYPO_SUGGESTIONS = 3
+
+/** Redigeringsavstånd med byte av två intilliggande tecken ("restarnag"), avbrutet över max. */
+function editDistance(a: string, b: string, max: number): number {
+  if (Math.abs(a.length - b.length) > max) return max + 1
+  const d = Array.from({ length: a.length + 1 }, (_, i) => Array.from({ length: b.length + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)))
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1)
+    }
+  }
+  return d[a.length][b.length]
+}
+
+/**
+ * Troliga stavningar av en kontrollerad synonym: samma första bokstav och högst ett fel (två för ord på minst 8
+ * tecken). Synonymer med samma koder räknas som ett förslag. Ger flera olika branscher lika nära träff visas alla
+ * som alternativ (högst tre); är ingen tillräckligt nära blir det inget förslag.
+ */
+function typoSuggestions(term: string, byCode: Map<string, string>): string[] {
+  const words = term.split(/[^a-zåäö0-9-]+/).filter(Boolean)
+  const best = new Map<string, { key: string; dist: number }>() // per kodgrupp
+  for (const word of words) {
+    const forms = wordForms(word).filter(f => f.length >= MIN_TYPO_LENGTH)
+    for (const [key, codes] of Object.entries(SNI_SYNONYMS)) {
+      if (key.length < MIN_TYPO_LENGTH || key.includes(' ') || TYPO_EXCLUDED.has(key) || !codes.some(kod => byCode.has(kod))) continue
+      const max = key.length >= 8 ? 2 : 1
+      const dist = Math.min(...forms.filter(f => f[0] === key[0]).map(f => editDistance(f, key, max)))
+      if (dist === 0 || dist > max) continue
+      const group = codes.join(',')
+      const prev = best.get(group)
+      if (!prev || dist < prev.dist) best.set(group, { key, dist })
+    }
+  }
+  const all = Array.from(best.values())
+  const nearest = Math.min(...all.map(s => s.dist))
+  return all.filter(s => s.dist === nearest).slice(0, MAX_TYPO_SUGGESTIONS).map(s => TYPO_DISPLAY[s.key] ?? s.key)
+}
 
 /**
  * Näringsgrenskoder (SNI) för sökorden. Kontrollerade synonymer samlas först för alla sökord och har alltid
@@ -367,7 +414,12 @@ export async function interpretNaringsgrenar(terms: string[]): Promise<{
     }
     if (out.codes.length) out.status = 'text'
   }
-  for (const out of result) if (out.status === 'unmatched' && !out.note) out.note = 'Kunde inte kopplas till någon bransch i SCB:s register.'
+  result.forEach((out, i) => {
+    if (out.status !== 'unmatched' || out.note) return
+    const suggestions = typoSuggestions(words[i].n, byCode)
+    if (suggestions.length) Object.assign(out, { status: 'typo', suggestions, note: `Menade du: ${suggestions.join(' eller ')}?` })
+    else out.note = 'Kunde inte kopplas till någon bransch i SCB:s register.'
+  })
   const optional = controlled.size > 0
   const free = Array.from(freeText, ([kod, namn]) => (optional ? { kod, namn, optional: true as const } : { kod, namn }))
   const used = new Set(Array.from(controlled.keys()).concat(Array.from(freeText.keys())))

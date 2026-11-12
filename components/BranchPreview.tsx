@@ -17,10 +17,12 @@ interface Props {
   onToggle: (kod: string, checked: boolean) => void
   confirmPartial: boolean
   onConfirmPartial: (checked: boolean) => void
+  /** Användaren bekräftar ett stavningsförslag: sökordet byts mot förslaget */
+  onAcceptSuggestion?: (term: string, suggestion: string) => void
 }
 
 // Förhandsvisning av SCB-branscherna före sökningen (kostar inga krediter)
-export default function BranchPreview({ branches, terms, excluded, onToggle, confirmPartial, onConfirmPartial }: Props) {
+export default function BranchPreview({ branches, terms, excluded, onToggle, confirmPartial, onConfirmPartial, onAcceptSuggestion }: Props) {
   const unresolved = unresolvedTerms(terms, excluded)
   const anySelected = branches.some(b => !excluded.has(b.kod))
   return (
@@ -53,6 +55,14 @@ export default function BranchPreview({ branches, terms, excluded, onToggle, con
             {unresolved.map(t => (
               <li key={t.term} className="text-xs text-slate-700">
                 <span className="font-medium">&quot;{t.term}&quot;</span> – {t.note}
+                {onAcceptSuggestion && t.suggestions?.map(s => (
+                  <button
+                    key={s} type="button" onClick={() => onAcceptSuggestion(t.term, s)}
+                    className="ml-2 rounded-md border border-slate-300 bg-white px-2 py-0.5 font-medium text-slate-800 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  >
+                    Ja, sök på {s}
+                  </button>
+                ))}
               </li>
             ))}
           </ul>

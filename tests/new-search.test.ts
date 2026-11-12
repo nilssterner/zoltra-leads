@@ -138,3 +138,10 @@ test('sökort: profilens första ort föreslås, en egen sökort skrivs aldrig �
   assert.match(page, /Du kan ange flera orter\. Sökområdet väljer du separat i nästa steg/)
   assert.match(page, /En sökning utgår från en kommun\./)
 })
+
+test('stavningsförslag: bekräftas med en knapp som byter sökordet, aldrig automatiskt', () => {
+  const preview = readFileSync(path.join(PROJECT_ROOT, 'components/BranchPreview.tsx'), 'utf8')
+  assert.match(preview, /onClick=\{\(\) => onAcceptSuggestion\(t\.term, s\)\}/)
+  assert.match(preview, /Ja, sök på \{s\}/)
+  assert.match(page, /onAcceptSuggestion=\{\(term, suggestion\) => \{ setIndustryEdited\(true\); setFormData\(prev => \(\{ \.\.\.prev, leadIndustry: replaceTerm\(branchTerms, term, suggestion\) \}\)\) \}\}/)
+})

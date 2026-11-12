@@ -1,4 +1,5 @@
 import { fetchCalls, mockFetch, resetFetchCalls } from './setup'
+import { replaceTerm } from '@/lib/newSearch'
 import { test, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { request, startTestDatabase, startMockClaude, load, createVerifiedUser, PROJECT_ROOT, type TestDb } from './helpers'
@@ -578,6 +579,66 @@ test('SNI-matchning: synonymer i längre beskrivningar, pluralformer och nya ver
   for (const [term, expected] of cases) assert.deepEqual(await codes([term]), expected, term)
   // Fritext som tidigare: fastighetsförvaltning hittas i klartexten (förvald, inga synonymer i sökningen)
   assert.deepEqual(await codes(['fastighetsförvaltning']), ['68320'])
+})
+
+// Alla koder i synonymlistan (övriga med neutral klartext), så att stavningsförslagen prövas mot alla synonymer
+const ALL_SYNONYM_CODES = ['10710', '47241', '96210', '96220', '95311', '95312', '25530', '86230', '81210', '81221', '81230',
+  '41000', '43320', '43999', '69201', '68310', '68201', '68202', '68203', '68204', '69101', '69102', '55101', '55103', '93130',
+  '43210', '43229', '43341', '47111', '47112', '47761', '62100', '62201', '73111', '49410', '56110', '56120', '56300']
+const SNI_ALL = [...SNI_2025, ...ALL_SYNONYM_CODES.filter(kod => !SNI_2025.some(r => r.kod === kod)).map(kod => ({ kod, klartext: `Testbransch ${kod}` }))]
+
+test('SNI-matchning: stavfel ger "Menade du" men aldrig en bransch utan bekräftelse', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_ALL)) : undefined)
+  const interpret = (terms: string[]) => scb.interpretNaringsgrenar(terms)
+
+  // Troliga stavfel: ett förslag, inga branscher och ingen automatisk korrigering
+  for (const [term, suggestion] of [['resturang', 'restaurang'], ['restarang', 'restaurang'], ['Resturanger', 'restaurang'],
+    ['restuarang', 'restaurang'], ['lokala resturanger', 'restaurang'], ['pizzzeria', 'pizzeria'], ['frisörsallong', 'frisörsalong'],
+    ['elektiker', 'elektriker'], ['redovisningsbyra', 'redovisningsbyrå'], ['rörmockare', 'rörmokare'], ['tandläkre', 'tandläkare']]) {
+    const r = await interpret([term])
+    assert.deepEqual(r.branches, [], term)
+    assert.deepEqual([r.terms[0].status, r.terms[0].suggestions, r.terms[0].note], ['typo', [suggestion], `Menade du: ${suggestion}?`], term)
+  }
+  // Korrekta ord fungerar som tidigare, utan förslag
+  for (const term of ['restaurang', 'restauranger', 'pizzeria', 'kafé', 'bageri', 'frisör', 'elektriker']) {
+    const r = await interpret([term])
+    assert.equal(r.terms[0].status, 'matched', term)
+    assert.equal(r.terms[0].suggestions, undefined, term)
+  }
+  // Flera branscher: de korrekta används, stavfelet föreslås men används inte
+  const multi = await interpret(['bageri', 'resturang', 'frisör'])
+  assert.deepEqual(multi.branches.map(b => b.kod), ['10710', '47241', '96210'])
+  assert.deepEqual(multi.terms.map(t => [t.status, t.suggestions]), [['matched', undefined], ['typo', ['restaurang']], ['matched', undefined]])
+
+  // Lika nära två olika branscher: båda visas som alternativ, ingen väljs
+  const two = await interpret(['mälare'])
+  assert.deepEqual([two.branches, two.terms[0].suggestions, two.terms[0].note], [[], ['mäklare', 'målare'], 'Menade du: mäklare eller målare?'])
+
+  // Osäkra ord, korta ord och ord som ligger nära en annan bransch ger inget förslag (ingen gissning)
+  for (const term of ['rest', 'resto', 'restaurangkedja', 'fiska', 'hotel', 'bagare', 'målning', 'mäklarfirma', 'städning',
+    'bilar', 'kafferosteri', 'xyzabc', 'gymnasium', 'florister', 'byggare', 'redovisare', 'konsult', 'ekonomi', 'it-support']) {
+    const r = await interpret([term])
+    assert.ok(!r.terms[0].suggestions, `${term}: ${r.terms[0].suggestions}`)
+    assert.ok(!r.branches.some(b => !b.optional && r.terms[0].status === 'typo'), term)
+  }
+  // Förslaget bekräftas genom att sökordet byts ut och tolkas på nytt som ett vanligt sökord
+  const fixed = replaceTerm(multi.terms, 'resturang', 'restaurang')
+  assert.equal(fixed, 'bageri, restaurang, frisör')
+  assert.deepEqual((await interpret(fixed.split(', '))).branches.map(b => b.kod), ['10710', '47241', '56110', '56120', '96210'])
+})
+
+test('SCB-sökning: ett stavfel ger "Menade du" och kostar inget', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_ALL)) : undefined)
+  scb.clearScbCache()
+  const cookie = await createVerifiedUser(authRoute, 'scb-stavfel@example.se')
+  const branches = load<typeof BranchesRoute>('@/app/api/find-leads/branches/route').GET
+  const res = await findLeads(request('/api/find-leads', { body: { ...SEARCH, leadIndustry: 'resturang' }, cookie }))
+  assert.equal(res.status, 400)
+  assert.match((await res.json()).error, /Menade du "restaurang"\? Ändra sökordet/)
+  assert.equal(await creditsUsed('scb-stavfel@example.se'), 0)
+  const preview = await (await branches(request('/api/find-leads/branches?q=resturang', { cookie }))).json()
+  assert.deepEqual([preview.branches, preview.terms[0].status, preview.terms[0].suggestions], [[], 'typo', ['restaurang']])
+  scb.clearScbCache()
 })
 
 test('SNI-matchning: kontor, tvetydiga och breda ord blir ingen förvald bransch och förklaras', async () => {
