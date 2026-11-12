@@ -1127,7 +1127,7 @@ export default function Home() {
       <Footer />
 
       {checkoutPlan && user && (
-        <CheckoutPanel planId={checkoutPlan} intro={billing.introOffer?.eligible} onClose={() => setCheckoutPlan(null)} />
+        <CheckoutPanel planId={checkoutPlan} intro={billing.introOffer?.eligible} onOfferChange={() => { fetchBillingStatus().then(setBilling) }} onClose={() => setCheckoutPlan(null)} />
       )}
 
       {accountOpen && user && (

@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import LegalLayout, { Section } from '@/components/LegalLayout'
 import { PLANS, CREDIT_COSTS } from '@/lib/plans'
-import { priceExclVat, formatSek, introPrice, INTRO_OFFER } from '@/lib/pricing'
+import { priceExclVat, formatSek, introPrice, INTRO_OFFER, INTRO_OFFER_LAST_DAY } from '@/lib/pricing'
 
 export const metadata: Metadata = { title: 'Abonnemangsvillkor | Zoltra Leads' }
 
@@ -44,6 +44,12 @@ export default function AbonnemangsvillkorPage() {
             Erbjudandet ger {INTRO_OFFER.percentOff} % rabatt på ordinarie pris under de {INTRO_OFFER.months} första kalendermånaderna från
             abonnemangsstart: {pro.name} {formatSek(introPrice(pro.price))} kr/mån och {premium.name} {formatSek(introPrice(premium.price))} kr/mån.
             Därefter gäller ordinarie pris automatiskt.
+          </li>
+          <li>
+            Erbjudandet gäller abonnemang som tecknas senast den {INTRO_OFFER_LAST_DAY} (svensk tid), det vill säga där betalningen
+            i Stripes betalningsformulär är genomförd före den 1 mars 2027 kl. 00.00. Under den sista halvtimmen före gränsen kan en ny
+            betalning bara startas till ordinarie pris. Abonnemang som tecknas från och med den 1 mars 2027 kostar ordinarie pris.
+            Kunder som redan har fått introduktionspriset behåller det under sina {INTRO_OFFER.months} månader.
           </li>
           <li>Erbjudandet gäller endast nya betalande kunder och en gång per kund. Det gäller inte om du tidigare har haft en betald plan eller om erbjudandet redan har använts för samma e-postadress, även med ett konto som har raderats.</li>
           <li>Krediter och sökgränser är desamma som till ordinarie pris.</li>

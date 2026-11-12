@@ -92,9 +92,15 @@ Erbjudandet är avstängt tills `STRIPE_INTRO_COUPON` är satt. Utan variabeln v
 - **Kontoradering:** en utnyttjad rad sparas med `user_id = 'raderat-konto'`. En reservation som inte ledde till ett köp tas bort.
 - **Planbyte:** rabatten ligger på abonnemanget i Stripe och följer med vid byte Pro → Premium under återstående tid. Zoltras bytesflöde (`subscription_update_confirm`) skickar inga rabatter, så den varken förlängs eller startar om.
 - **Krediter:** påverkas inte. Krediter och sökgränser följer planen som tidigare.
+- **Kampanjens slut** (`INTRO_OFFER_ENDS_AT` i `lib/pricing.ts`): nya kunder kan få erbjudandet till och med 28 februari 2027. Gränsen är 1 mars 2027 kl. 00.00 svensk tid (`2027-02-28T23:00:00Z`) och styrs av Zoltra, inte av kupongens `redeem_by`. En ogiltig kupong skulle annars stoppa Checkout för alla nya kunder.
+  - **Sista dygnet:** en rabatterad session får `expires_at` = kampanjens slut och kan inte slutföras efter den.
+  - **Sista 32 minuterna:** Stripe kräver minst 30 minuter, och två minuter är marginal. Under den tiden visas inte erbjudandet längre och Checkout skapas med ordinarie pris.
+  - **Efter gränsen:** inget erbjudande visas och vanlig Checkout skapas utan att kupongen hämtas.
+  - **Befintliga kunder** behåller rabatten i Stripe till sitt slutdatum.
+  - **Köprutan skickar vilket pris den visade** (`expectIntro`). Om priset har ändrats svarar servern 409 (`price_changed`) och köprutan visar det nya priset innan kunden kan fortsätta.
 
 **Inställningar i Stripe Sandbox (manuellt, inte gjort)**
-1. Skapa en kupong: Percent off 20 %, Duration *Multiple months* = 2, ingen produktbegränsning, valuta behövs inte. Ge den ett tydligt namn, till exempel "Introduktionspris 20 % i 2 månader", eftersom namnet visas i Checkout och på fakturor.
+1. Skapa en kupong: Percent off 20 %, Duration *Multiple months* = 2, ingen produktbegränsning, valuta behövs inte. Sätt **inte** `redeem_by` till kampanjens slut. Ange i så fall en tidpunkt minst två dagar senare, som extra säkring. Ge den ett tydligt namn, till exempel "Introduktionspris 20 % i 2 månader", eftersom namnet visas i Checkout och på fakturor.
 2. Sätt kupongens id i `STRIPE_INTRO_COUPON` för Preview (Sandbox). Sätt den **inte** i Production förrän erbjudandet är godkänt för riktiga kunder.
 3. **Kundportalen:** stäng av att kunder själva anger kampanjkoder. Låt planbyte ske via Zoltras flöde.
 4. Kontrollera i Sandbox:

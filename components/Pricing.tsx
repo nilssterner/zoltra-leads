@@ -1,5 +1,5 @@
 import { PLANS } from '@/lib/plans'
-import { priceExclVat, formatSek, introPrice, INTRO_OFFER } from '@/lib/pricing'
+import { priceExclVat, formatSek, introPrice, INTRO_OFFER, INTRO_OFFER_LAST_DAY } from '@/lib/pricing'
 
 function CheckIcon() {
   return (
@@ -150,7 +150,7 @@ export default function Pricing({ available, onChoose, introOffer }: PricingProp
         {introOffer && (
           <p className="text-center text-xs text-slate-500 mt-2">
             Introduktionspriset ({INTRO_OFFER.percentOff} % rabatt) gäller nya betalande kunder under de {INTRO_OFFER.months} första kalendermånaderna från abonnemangsstart.
-            Därefter gäller ordinarie pris automatiskt. Erbjudandet gäller en gång per kund.
+            Därefter gäller ordinarie pris automatiskt. Erbjudandet gäller en gång per kund och för abonnemang som tecknas senast {INTRO_OFFER_LAST_DAY}.
           </p>
         )}
       </div>

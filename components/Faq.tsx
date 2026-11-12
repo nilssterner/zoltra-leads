@@ -1,5 +1,5 @@
 import { PLANS, CREDIT_COSTS } from '@/lib/plans'
-import { priceExclVat, formatSek, introPrice, INTRO_OFFER } from '@/lib/pricing'
+import { priceExclVat, formatSek, introPrice, INTRO_OFFER, INTRO_OFFER_LAST_DAY } from '@/lib/pricing'
 
 // Vanliga frågor. Endast svar som stämmer med hur tjänsten fungerar i dag.
 // Siffrorna hämtas från konfigurationen så att de alltid stämmer med prisplanerna.
@@ -37,7 +37,7 @@ const QUESTIONS = [
 // Visas bara när introduktionserbjudandet är aktivt
 const INTRO_QUESTION = {
   q: 'Finns det ett introduktionspris?',
-  a: `Ja, för nya betalande kunder. De ${INTRO_OFFER.months} första kalendermånaderna från abonnemangsstart får du ${INTRO_OFFER.percentOff} % rabatt: Pro kostar då ${formatSek(introPrice(pro.price))} kr/mån och Premium ${formatSek(introPrice(premium.price))} kr/mån. Därefter gäller ordinarie pris, ${sv(pro.price)} respektive ${sv(premium.price)} kr/mån, automatiskt. Krediterna och sökgränserna är desamma som till ordinarie pris. Erbjudandet gäller en gång per kund och börjar inte om om du byter plan, säger upp eller tecknar ett nytt abonnemang.`,
+  a: `Ja, för nya betalande kunder som tecknar ett abonnemang senast ${INTRO_OFFER_LAST_DAY}. De ${INTRO_OFFER.months} första kalendermånaderna från abonnemangsstart får du ${INTRO_OFFER.percentOff} % rabatt: Pro kostar då ${formatSek(introPrice(pro.price))} kr/mån och Premium ${formatSek(introPrice(premium.price))} kr/mån. Därefter gäller ordinarie pris, ${sv(pro.price)} respektive ${sv(premium.price)} kr/mån, automatiskt. Krediterna och sökgränserna är desamma som till ordinarie pris. Erbjudandet gäller en gång per kund och börjar inte om om du byter plan, säger upp eller tecknar ett nytt abonnemang.`,
 }
 
 export default function Faq({ introOffer }: { introOffer?: boolean } = {}) {

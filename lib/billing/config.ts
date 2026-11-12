@@ -1,6 +1,7 @@
 import Stripe from 'stripe'
 import { PLANS, type PlanId } from '@/lib/plans'
-import { priceExclVat, INTRO_OFFER } from '@/lib/pricing'
+import { priceExclVat, INTRO_OFFER, introOfferOpen } from '@/lib/pricing'
+import { nowMs } from '@/lib/clock'
 
 // Stripe-konfiguration (endast server). Nycklar läses från miljön och skickas aldrig till klienten.
 //   STRIPE_SECRET_KEY        sk_test_… (lokalt och i test: ENDAST testnycklar)
@@ -94,9 +95,12 @@ export function introCouponId(): string | null {
   return process.env.STRIPE_INTRO_COUPON?.trim() || null
 }
 
-/** Visas och används erbjudandet? Kräver Stripe och ett kupong-id. Kupongen kontrolleras före varje Checkout. */
-export function introOfferConfigured(): boolean {
-  return stripeConfigured() && Boolean(introCouponId())
+/**
+ * Visas och används erbjudandet? Kräver Stripe, ett kupong-id och att kampanjen pågår (Zoltras slutdatum, inte
+ * kupongens redeem_by). Kupongen kontrolleras före varje Checkout.
+ */
+export function introOfferConfigured(now = nowMs()): boolean {
+  return stripeConfigured() && Boolean(introCouponId()) && introOfferOpen(now)
 }
 
 /**

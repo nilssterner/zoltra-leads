@@ -22,6 +22,21 @@ export function vatIncluded(priceInclVat: number): number {
  */
 export const INTRO_OFFER = { percentOff: 20, months: 2 } as const
 
+/** Nya kunder kan få erbjudandet till och med 28 februari 2027: gränsen är 1 mars 2027 kl. 00.00 svensk tid (CET, UTC+1). */
+export const INTRO_OFFER_ENDS_AT = new Date('2027-03-01T00:00:00+01:00')
+export const INTRO_OFFER_LAST_DAY = '28 februari 2027'
+
+/**
+ * En rabatterad Checkout gäller till kampanjens slut och kan inte slutföras efter den. Stripe kräver att en session
+ * gäller i minst 30 minuter; två minuters marginal för svarstider. Därefter visas och skapas bara ordinarie pris.
+ */
+export const INTRO_CHECKOUT_MIN_MS = 32 * 60 * 1000
+
+/** Kan en ny kund starta en rabatterad Checkout vid tidpunkten? */
+export function introOfferOpen(now: number): boolean {
+  return now <= INTRO_OFFER_ENDS_AT.getTime() - INTRO_CHECKOUT_MIN_MS
+}
+
 /** 899 → 719,20 */
 export function introPrice(price: number): number {
   return round2(price * (100 - INTRO_OFFER.percentOff) / 100)

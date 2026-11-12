@@ -2,7 +2,7 @@
 import { useRef, useState } from 'react'
 import { useDialogFocus } from '@/components/useDialogFocus'
 import { PLANS } from '@/lib/plans'
-import { priceExclVat, vatIncluded, formatSek, introPrice, INTRO_OFFER } from '@/lib/pricing'
+import { priceExclVat, vatIncluded, formatSek, introPrice, INTRO_OFFER, INTRO_OFFER_LAST_DAY } from '@/lib/pricing'
 
 // Val före Stripe Checkout: bekräftelse att köpet görs för ett företag (endast B2B), abonnemangsvillkor och
 // samtycke till att tjänsten börjar direkt. Servern kräver samma bekräftelse.
@@ -11,11 +11,16 @@ interface CheckoutPanelProps {
   planId: 'pro' | 'pro_max'
   /** Kontot får introduktionspriset (servern avgör slutligt när Checkout skapas) */
   intro?: boolean
+  /** Servern meddelade att priset har ändrats (t.ex. kampanjen tog slut medan rutan var öppen) */
+  onOfferChange?: () => void
   onClose: () => void
 }
 
-export default function CheckoutPanel({ planId, intro, onClose }: CheckoutPanelProps) {
+export default function CheckoutPanel({ planId, intro: introOffered, onOfferChange, onClose }: CheckoutPanelProps) {
   const plan = PLANS[planId]
+  // Priset som visas och skickas till servern; uppdateras om servern meddelar att det har ändrats
+  const [intro, setIntro] = useState(Boolean(introOffered))
+  const [notice, setNotice] = useState('')
   const [isBusiness, setIsBusiness] = useState(false)
   const [acceptTerms, setAcceptTerms] = useState(false)
   const [immediateStart, setImmediateStart] = useState(false)
@@ -28,11 +33,20 @@ export default function CheckoutPanel({ planId, intro, onClose }: CheckoutPanelP
     e.preventDefault()
     if (state.loading || state.redirecting) return // inga dubbla klick
     setState({ loading: true, error: '' })
+    setNotice('')
     const res = await fetch('/api/billing/checkout', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ planId, customerType: isBusiness ? 'foretag' : null, acceptTerms, immediateStartConsent: immediateStart }),
+      body: JSON.stringify({ planId, customerType: isBusiness ? 'foretag' : null, acceptTerms, immediateStartConsent: immediateStart, expectIntro: intro }),
     }).catch(() => null)
     const data = await res?.json().catch(() => ({})) ?? {}
+    // Priset har ändrats: visa det nya priset och låt kunden bekräfta igen innan Checkout öppnas
+    if (res?.status === 409 && data.code === 'price_changed') {
+      setIntro(Boolean(data.introOffer))
+      setNotice(data.error ?? 'Priset har ändrats. Kontrollera priset och fortsätt.')
+      setState({ loading: false, error: '' })
+      onOfferChange?.()
+      return
+    }
     if (!res?.ok || !data.url) {
       setState({ loading: false, error: data.error ?? 'Kunde inte starta betalningen. Försök igen om en stund.' })
       return
@@ -61,7 +75,7 @@ export default function CheckoutPanel({ planId, intro, onClose }: CheckoutPanelP
           </dl>
           {intro && (
             <p className="text-xs text-slate-600 mt-2">
-              Du betalar {introTotal}/mån de {INTRO_OFFER.months} första kalendermånaderna från abonnemangsstart. Därefter betalar du ordinarie pris, {total}/mån, automatiskt. Rabatten visas också i Stripes betalningsformulär.
+              Du betalar {introTotal}/mån de {INTRO_OFFER.months} första kalendermånaderna från abonnemangsstart. Därefter betalar du ordinarie pris, {total}/mån, automatiskt. Rabatten visas också i Stripes betalningsformulär. Erbjudandet gäller köp som slutförs senast {INTRO_OFFER_LAST_DAY}.
             </p>
           )}
           <p className="text-xs text-slate-500 mt-2">
@@ -83,6 +97,7 @@ export default function CheckoutPanel({ planId, intro, onClose }: CheckoutPanelP
           <span>Jag vill att abonnemanget och krediterna börjar gälla direkt när betalningen är genomförd.</span>
         </label>
 
+        {notice && <p role="status" className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">{notice}</p>}
         {state.error && <p role="alert" className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{state.error}</p>}
         <div className="flex gap-2">
           <button type="button" onClick={onClose} className="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-semibold text-sm hover:bg-slate-50 transition-colors">Avbryt</button>
