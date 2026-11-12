@@ -50,7 +50,7 @@ export default function BillingSection() {
       )}
       {sub.introEndsAt && PLANS[sub.stripePlanId as PlanId] && sub.status !== 'canceled' && (
         <p className="text-xs text-slate-600">
-          Introduktionspris {formatSek(introPrice(PLANS[sub.stripePlanId as PlanId].price))} kr/mån till {date(sub.introEndsAt)}, därefter {formatSek(PLANS[sub.stripePlanId as PlanId].price)} kr/mån.
+          Introduktionspris {formatSek(introPrice(PLANS[sub.stripePlanId as PlanId].price))} kr/mån inkl. moms till {date(sub.introEndsAt)}, därefter ordinarie pris {formatSek(PLANS[sub.stripePlanId as PlanId].price)} kr/mån inkl. moms automatiskt.
         </p>
       )}
       {sub.paymentFailed && <p className="text-xs text-red-600">Den senaste betalningen misslyckades.</p>}

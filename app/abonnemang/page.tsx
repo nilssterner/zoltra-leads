@@ -129,7 +129,7 @@ export default function AbonnemangPage() {
                       </p>
                       {sub!.introEndsAt && (
                         <p className="text-sm text-accent-700 mt-1">
-                          Introduktionspris {formatSek(introPrice(stripePlan!.price))} kr/mån till {date(sub!.introEndsAt)}. Därefter {formatSek(stripePlan!.price)} kr/mån.
+                          Introduktionspris {formatSek(introPrice(stripePlan!.price))} kr/mån inkl. moms till {date(sub!.introEndsAt)}. Därefter ordinarie pris, {formatSek(stripePlan!.price)} kr/mån inkl. moms, automatiskt.
                         </p>
                       )}
                     </>
@@ -177,7 +177,7 @@ export default function AbonnemangPage() {
                     </button>
                     <p className="text-xs text-slate-500 text-center -mt-0.5">
                       Till {otherPlan.name}, {formatSek(otherPlan.price)} kr/mån · {otherPlan.limits.credits.toLocaleString('sv-SE')} krediter
-                      {sub!.introEndsAt ? ` (${formatSek(introPrice(otherPlan.price))} kr/mån till ${date(sub!.introEndsAt)})` : ''}
+                      {sub!.introEndsAt ? ` (introduktionspris ${formatSek(introPrice(otherPlan.price))} kr/mån inkl. moms till ${date(sub!.introEndsAt)})` : ''}
                     </p>
                     <button
                       type="button" onClick={() => open('manage')} disabled={busy !== null}

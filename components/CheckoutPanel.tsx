@@ -65,18 +65,23 @@ export default function CheckoutPanel({ planId, intro: introOffered, onOfferChan
       <form ref={dialogRef} role="dialog" aria-modal="true" tabIndex={-1} aria-labelledby="checkout-title" onSubmit={handleSubmit} className="focus:outline-none w-full max-w-md max-h-[90vh] overflow-y-auto bg-white rounded-2xl shadow-lg px-6 py-6 space-y-4">
         <div>
           <h2 id="checkout-title" className="text-lg font-bold text-slate-900">Teckna {plan.name}</h2>
-          <dl className="mt-3 text-sm text-slate-700 space-y-1">
-            <div className="flex justify-between"><dt>Pris exkl. moms</dt><dd>{excl}/mån</dd></div>
-            <div className="flex justify-between"><dt>Moms 25 %</dt><dd>{vat}/mån</dd></div>
-            <div className="flex justify-between font-semibold text-slate-900 border-t border-slate-100 pt-1"><dt>{intro ? 'Ordinarie pris per månad' : 'Att betala per månad'}</dt><dd>{total}</dd></div>
-            {intro && (
-              <div className="flex justify-between font-semibold text-accent-700"><dt>Introduktionspris de {INTRO_OFFER.months} första månaderna (−{INTRO_OFFER.percentOff} %)</dt><dd className="whitespace-nowrap pl-2">{introTotal}/mån</dd></div>
-            )}
-          </dl>
-          {intro && (
-            <p className="text-xs text-slate-600 mt-2">
-              Du betalar {introTotal}/mån de {INTRO_OFFER.months} första kalendermånaderna från abonnemangsstart. Därefter betalar du ordinarie pris, {total}/mån, automatiskt. Rabatten visas också i Stripes betalningsformulär. Erbjudandet gäller köp som slutförs senast {INTRO_OFFER_LAST_DAY}.
-            </p>
+          {intro ? (
+            // Introduktionspris: bara priser inklusive moms (nuvarande, preliminära prismodellen), ingen exklusive-uppdelning
+            <>
+              <dl className="mt-3 text-sm text-slate-700 space-y-1">
+                <div className="flex justify-between font-semibold text-accent-700"><dt>Introduktionspris, de {INTRO_OFFER.months} första månaderna (−{INTRO_OFFER.percentOff} %)</dt><dd className="whitespace-nowrap pl-2">{introTotal}/mån</dd></div>
+                <div className="flex justify-between border-t border-slate-100 pt-1"><dt>Ordinarie pris därefter</dt><dd className="whitespace-nowrap pl-2">{total}/mån</dd></div>
+              </dl>
+              <p className="text-xs text-slate-600 mt-2">
+                Priserna är inklusive 25 % moms. Du betalar {introTotal}/mån de {INTRO_OFFER.months} första kalendermånaderna från abonnemangsstart. Därefter gäller ordinarie pris, {total}/mån, automatiskt. Rabatten visas också i Stripes betalningsformulär. Erbjudandet gäller köp som slutförs senast {INTRO_OFFER_LAST_DAY}.
+              </p>
+            </>
+          ) : (
+            <dl className="mt-3 text-sm text-slate-700 space-y-1">
+              <div className="flex justify-between"><dt>Pris exkl. moms</dt><dd>{excl}/mån</dd></div>
+              <div className="flex justify-between"><dt>Moms 25 %</dt><dd>{vat}/mån</dd></div>
+              <div className="flex justify-between font-semibold text-slate-900 border-t border-slate-100 pt-1"><dt>Att betala per månad</dt><dd>{total}</dd></div>
+            </dl>
           )}
           <p className="text-xs text-slate-500 mt-2">
             Abonnemanget börjar gälla och {plan.limits.credits.toLocaleString('sv-SE')} krediter blir tillgängliga när betalningen är bekräftad. Det förnyas automatiskt varje månad tills du säger upp det, och du kan säga upp det när som helst under Konto.
