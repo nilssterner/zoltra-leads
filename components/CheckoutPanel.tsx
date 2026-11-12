@@ -2,17 +2,19 @@
 import { useRef, useState } from 'react'
 import { useDialogFocus } from '@/components/useDialogFocus'
 import { PLANS } from '@/lib/plans'
-import { priceExclVat, vatIncluded, formatSek } from '@/lib/pricing'
+import { priceExclVat, vatIncluded, formatSek, introPrice, INTRO_OFFER } from '@/lib/pricing'
 
 // Val före Stripe Checkout: bekräftelse att köpet görs för ett företag (endast B2B), abonnemangsvillkor och
 // samtycke till att tjänsten börjar direkt. Servern kräver samma bekräftelse.
 
 interface CheckoutPanelProps {
   planId: 'pro' | 'pro_max'
+  /** Kontot får introduktionspriset (servern avgör slutligt när Checkout skapas) */
+  intro?: boolean
   onClose: () => void
 }
 
-export default function CheckoutPanel({ planId, onClose }: CheckoutPanelProps) {
+export default function CheckoutPanel({ planId, intro, onClose }: CheckoutPanelProps) {
   const plan = PLANS[planId]
   const [isBusiness, setIsBusiness] = useState(false)
   const [acceptTerms, setAcceptTerms] = useState(false)
@@ -42,6 +44,7 @@ export default function CheckoutPanel({ planId, onClose }: CheckoutPanelProps) {
   const total = `${formatSek(plan.price)} kr`
   const excl = `${formatSek(priceExclVat(plan.price))} kr`
   const vat = `${formatSek(vatIncluded(plan.price))} kr`
+  const introTotal = `${formatSek(introPrice(plan.price))} kr`
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40" onClick={e => { if (e.target === e.currentTarget) onClose() }}>
@@ -51,8 +54,16 @@ export default function CheckoutPanel({ planId, onClose }: CheckoutPanelProps) {
           <dl className="mt-3 text-sm text-slate-700 space-y-1">
             <div className="flex justify-between"><dt>Pris exkl. moms</dt><dd>{excl}/mån</dd></div>
             <div className="flex justify-between"><dt>Moms 25 %</dt><dd>{vat}/mån</dd></div>
-            <div className="flex justify-between font-semibold text-slate-900 border-t border-slate-100 pt-1"><dt>Att betala per månad</dt><dd>{total}</dd></div>
+            <div className="flex justify-between font-semibold text-slate-900 border-t border-slate-100 pt-1"><dt>{intro ? 'Ordinarie pris per månad' : 'Att betala per månad'}</dt><dd>{total}</dd></div>
+            {intro && (
+              <div className="flex justify-between font-semibold text-accent-700"><dt>Introduktionspris de {INTRO_OFFER.months} första månaderna (−{INTRO_OFFER.percentOff} %)</dt><dd className="whitespace-nowrap pl-2">{introTotal}/mån</dd></div>
+            )}
           </dl>
+          {intro && (
+            <p className="text-xs text-slate-600 mt-2">
+              Du betalar {introTotal}/mån de {INTRO_OFFER.months} första kalendermånaderna från abonnemangsstart. Därefter betalar du ordinarie pris, {total}/mån, automatiskt. Rabatten visas också i Stripes betalningsformulär.
+            </p>
+          )}
           <p className="text-xs text-slate-500 mt-2">
             Abonnemanget börjar gälla och {plan.limits.credits.toLocaleString('sv-SE')} krediter blir tillgängliga när betalningen är bekräftad. Det förnyas automatiskt varje månad tills du säger upp det, och du kan säga upp det när som helst under Konto.
           </p>
@@ -76,7 +87,7 @@ export default function CheckoutPanel({ planId, onClose }: CheckoutPanelProps) {
         <div className="flex gap-2">
           <button type="button" onClick={onClose} className="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-semibold text-sm hover:bg-slate-50 transition-colors">Avbryt</button>
           <button type="submit" disabled={state.loading || state.redirecting} className="flex-1 py-2.5 rounded-xl bg-slate-900 text-white font-semibold text-sm hover:bg-slate-800 disabled:opacity-60 transition-colors">
-            {state.loading || state.redirecting ? 'Öppnar betalning…' : `Gå till betalning – ${total}/mån`}
+            {state.loading || state.redirecting ? 'Öppnar betalning…' : `Gå till betalning – ${intro ? introTotal : total}/mån`}
           </button>
         </div>
         <p className="text-xs text-slate-500">Betalningen sker hos Stripe. Planen aktiveras när betalningen är bekräftad.</p>

@@ -1,5 +1,5 @@
 import { PLANS, CREDIT_COSTS } from '@/lib/plans'
-import { priceExclVat, formatSek } from '@/lib/pricing'
+import { priceExclVat, formatSek, introPrice, INTRO_OFFER } from '@/lib/pricing'
 
 // Vanliga frågor. Endast svar som stämmer med hur tjänsten fungerar i dag.
 // Siffrorna hämtas från konfigurationen så att de alltid stämmer med prisplanerna.
@@ -34,7 +34,14 @@ const QUESTIONS = [
   },
 ]
 
-export default function Faq() {
+// Visas bara när introduktionserbjudandet är aktivt
+const INTRO_QUESTION = {
+  q: 'Finns det ett introduktionspris?',
+  a: `Ja, för nya betalande kunder. De ${INTRO_OFFER.months} första kalendermånaderna från abonnemangsstart får du ${INTRO_OFFER.percentOff} % rabatt: Pro kostar då ${formatSek(introPrice(pro.price))} kr/mån och Premium ${formatSek(introPrice(premium.price))} kr/mån. Därefter gäller ordinarie pris, ${sv(pro.price)} respektive ${sv(premium.price)} kr/mån, automatiskt. Krediterna och sökgränserna är desamma som till ordinarie pris. Erbjudandet gäller en gång per kund och börjar inte om om du byter plan, säger upp eller tecknar ett nytt abonnemang.`,
+}
+
+export default function Faq({ introOffer }: { introOffer?: boolean } = {}) {
+  const questions = introOffer ? [QUESTIONS[0], INTRO_QUESTION, ...QUESTIONS.slice(1)] : QUESTIONS
   return (
     <section id="faq" className="py-16 sm:py-24 bg-white border-b border-slate-200 scroll-mt-16">
       <div className="max-w-3xl mx-auto px-4 sm:px-6">
@@ -43,7 +50,7 @@ export default function Faq() {
           <h2 className="text-3xl sm:text-4xl font-bold text-slate-900 tracking-tight">Vanliga frågor</h2>
         </div>
         <div className="space-y-3">
-          {QUESTIONS.map(({ q, a }) => (
+          {questions.map(({ q, a }) => (
             <details key={q} className="group rounded-xl border border-slate-200 bg-white shadow-card transition-colors hover:border-slate-300 open:border-slate-300">
               <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden flex items-center justify-between gap-4 px-5 py-4 font-semibold text-slate-900 text-sm sm:text-base rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
                 {q}

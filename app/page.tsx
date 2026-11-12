@@ -749,8 +749,8 @@ export default function Home() {
           <p className="text-sm text-slate-800 bg-blue-50 border border-blue-200 rounded-xl px-4 py-3">{paymentNotice}</p>
         </div>
       )}
-      <Pricing available={billing.available} onChoose={handleChoosePlan} />
-      <Faq />
+      <Pricing available={billing.available} onChoose={handleChoosePlan} introOffer={billing.introOffer?.eligible} />
+      <Faq introOffer={billing.introOffer?.active} />
 
       {/* App section */}
       <section id="app" className="py-16 sm:py-24 bg-slate-100/70 border-b border-slate-200 scroll-mt-16">
@@ -1127,7 +1127,7 @@ export default function Home() {
       <Footer />
 
       {checkoutPlan && user && (
-        <CheckoutPanel planId={checkoutPlan} onClose={() => setCheckoutPlan(null)} />
+        <CheckoutPanel planId={checkoutPlan} intro={billing.introOffer?.eligible} onClose={() => setCheckoutPlan(null)} />
       )}
 
       {accountOpen && user && (

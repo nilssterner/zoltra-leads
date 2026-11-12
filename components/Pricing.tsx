@@ -1,5 +1,5 @@
 import { PLANS } from '@/lib/plans'
-import { priceExclVat, formatSek } from '@/lib/pricing'
+import { priceExclVat, formatSek, introPrice, INTRO_OFFER } from '@/lib/pricing'
 
 function CheckIcon() {
   return (
@@ -16,9 +16,11 @@ interface PricingProps {
   /** Köpbara planer enligt servern (Stripe konfigurerat). Saknas: inget går att köpa. */
   available?: { pro: boolean; pro_max: boolean }
   onChoose?: (planId: 'pro' | 'pro_max') => void
+  /** Introduktionserbjudandet är aktivt (servern har en kupong konfigurerad) */
+  introOffer?: boolean
 }
 
-export default function Pricing({ available, onChoose }: PricingProps = {}) {
+export default function Pricing({ available, onChoose, introOffer }: PricingProps = {}) {
   const anyAvailable = Boolean(available?.pro || available?.pro_max)
   return (
     <section id="pris" className="py-16 sm:py-24 bg-slate-50 border-b border-slate-200 scroll-mt-16">
@@ -73,6 +75,11 @@ export default function Pricing({ available, onChoose }: PricingProps = {}) {
                       <p className={`text-sm mt-1 ${muted}`}>
                         {formatSek(priceExclVat(plan.price))} kr/mån exkl. moms · förnyas varje månad
                       </p>
+                      {introOffer && (
+                        <p className={`text-sm mt-2 font-semibold ${isHighlighted ? 'text-accent-200' : 'text-accent-700'}`}>
+                          Nya kunder: {formatSek(introPrice(plan.price))} kr/mån de {INTRO_OFFER.months} första månaderna, därefter {formatSek(plan.price)} kr/mån
+                        </p>
+                      )}
                     </>
                   )}
                   <p className={`text-xs mt-2 ${muted}`}>
@@ -140,6 +147,12 @@ export default function Pricing({ available, onChoose }: PricingProps = {}) {
         <p className="text-center text-xs text-slate-500 mt-8">
           Priserna är inklusive 25 % moms. Priset exklusive moms visas under. Läs mer i <a href="/abonnemangsvillkor" className="underline underline-offset-2 hover:text-slate-800">abonnemangsvillkoren</a>.
         </p>
+        {introOffer && (
+          <p className="text-center text-xs text-slate-500 mt-2">
+            Introduktionspriset ({INTRO_OFFER.percentOff} % rabatt) gäller nya betalande kunder under de {INTRO_OFFER.months} första kalendermånaderna från abonnemangsstart.
+            Därefter gäller ordinarie pris automatiskt. Erbjudandet gäller en gång per kund.
+          </p>
+        )}
       </div>
     </section>
   )

@@ -4,7 +4,8 @@ import { queryOne } from '@/lib/db'
 import { enforceRateLimit } from '@/lib/rateLimit'
 import { serviceUnavailable } from '@/lib/usage'
 import { LEGAL_VERSIONS } from '@/lib/legal'
-import { getStripe, isPaidPlanId, paidPlanAvailable, priceIdFor, appBaseUrl, assertPriceMatches, PriceMismatchError, logStripeError } from '@/lib/billing/config'
+import { getStripe, isPaidPlanId, paidPlanAvailable, priceIdFor, appBaseUrl, assertPriceMatches, PriceMismatchError, logStripeError, introCouponId, introOfferConfigured, assertIntroCoupon, IntroCouponError } from '@/lib/billing/config'
+import { introOfferEligible, reserveIntroOffer } from '@/lib/billing/introOffer'
 import { acquireInflight, releaseInflight } from '@/lib/costCaps'
 
 // Startar Stripe Checkout (testläge) för ett personligt månadsabonnemang.
@@ -76,6 +77,25 @@ async function createCheckout(
       return NextResponse.json({ error: 'Du har redan ett abonnemang. Ändra det under Hantera abonnemang.' }, { status: 409 })
     }
 
+    // Introduktionserbjudandet: bara för behöriga konton och bara med en kontrollerad kupong. Kan kupongen inte
+    // bekräftas startas ingen Checkout alls (kunden har fått erbjudandet visat och ska inte betala ett annat pris).
+    const couponId = introOfferConfigured() ? introCouponId() : null
+    let intro = false
+    if (couponId && await introOfferEligible(userId, sub.email)) {
+      try {
+        await assertIntroCoupon(stripe, couponId)
+      } catch (err) {
+        if (err instanceof IntroCouponError) console.error('[zoltra] Introduktionskupongen stämmer inte med erbjudandet:', err.message)
+        else logStripeError('Introduktionskupongen kunde inte hämtas', err)
+        return NextResponse.json({ error: 'Betalningen kan inte startas just nu eftersom introduktionspriset inte kunde bekräftas. Försök igen senare eller kontakta kontakt@zoltra.se.' }, { status: 503 })
+      }
+      if (!await reserveIntroOffer(userId, sub.email)) {
+        return NextResponse.json({ error: 'Introduktionspriset gäller inte längre för ditt konto. Ladda om sidan för att se aktuellt pris.' }, { status: 409 })
+      }
+      intro = true
+    }
+    const introFlag = intro ? '1' : '0'
+
     // En Stripe-kund per konto (idempotensnyckeln skyddar mot samtidiga förfrågningar)
     let customerId = sub.stripe_customer_id
     if (!customerId) {
@@ -95,21 +115,25 @@ async function createCheckout(
     // andra avslutas innan en ny skapas. Kan en inte avslutas (t.ex. betalas den just nu) skapas ingen ny.
     const open = await stripe.checkout.sessions.list({ customer: customerId, status: 'open', limit: 10 })
     for (const s of open.data) {
-      if (s.metadata?.planId === planId && s.metadata?.customerType === customerType && s.url) return NextResponse.json({ url: s.url })
+      if (s.metadata?.planId === planId && s.metadata?.customerType === customerType && (s.metadata?.introOffer ?? '0') === introFlag && s.url) {
+        return NextResponse.json({ url: s.url })
+      }
       await stripe.checkout.sessions.expire(s.id)
     }
 
     const automaticTax = process.env.STRIPE_AUTOMATIC_TAX === '1'
     const base = appBaseUrl()
     // Samma val inom samma minut ger samma Checkout-session (skydd mot dubbla anrop)
-    const idempotencyKey = `zoltra-checkout-${userId}-${planId}-${customerType}-${Math.floor(Date.now() / 60_000)}`
+    const idempotencyKey = `zoltra-checkout-${userId}-${planId}-${customerType}-${introFlag}-${Math.floor(Date.now() / 60_000)}`
     const session = await stripe.checkout.sessions.create({
       mode: 'subscription',
       customer: customerId,
       client_reference_id: userId,
       line_items: [{ price: priceId, quantity: 1 }],
-      metadata: { userId, planId, customerType },
-      subscription_data: { metadata: { userId, planId } },
+      metadata: { userId, planId, customerType, introOffer: introFlag },
+      subscription_data: { metadata: { userId, planId, introOffer: introFlag } },
+      // Rabatten läggs på av servern; kunden kan inte ange egna rabattkoder
+      ...(intro && couponId ? { discounts: [{ coupon: couponId }] } : {}),
       locale: 'sv',
       success_url: `${base}/?betalning=klar`,
       cancel_url: `${base}/?betalning=avbruten#pris`,

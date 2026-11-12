@@ -15,6 +15,29 @@ export function vatIncluded(priceInclVat: number): number {
   return round2(priceInclVat - priceExclVat(priceInclVat))
 }
 
+/**
+ * Introduktionserbjudandet: procentuell rabatt på ordinarie pris under de första kalendermånaderna från
+ * abonnemangsstart (Stripe-kupong med duration "repeating"). Rabatten räknas på samma pris som visas, så
+ * erbjudandet förutsätter inget om momsen.
+ */
+export const INTRO_OFFER = { percentOff: 20, months: 3 } as const
+
+/** 899 → 719,20 */
+export function introPrice(price: number): number {
+  return round2(price * (100 - INTRO_OFFER.percentOff) / 100)
+}
+
+/** Datum då introduktionspriset upphör: abonnemangsstart + erbjudandets månader (månadens sista dag vid behov). */
+export function introOfferEndsAt(start: Date): Date {
+  const end = new Date(start)
+  const day = end.getUTCDate()
+  end.setUTCDate(1)
+  end.setUTCMonth(end.getUTCMonth() + INTRO_OFFER.months)
+  const lastDay = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() + 1, 0)).getUTCDate()
+  end.setUTCDate(Math.min(day, lastDay))
+  return end
+}
+
 /** "719,20" eller "899" – öre visas bara när de behövs */
 export function formatSek(amount: number): string {
   return amount.toLocaleString('sv-SE', { minimumFractionDigits: Number.isInteger(amount) ? 0 : 2, maximumFractionDigits: 2 })

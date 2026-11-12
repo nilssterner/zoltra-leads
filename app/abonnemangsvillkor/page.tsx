@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import LegalLayout, { Section } from '@/components/LegalLayout'
 import { PLANS, CREDIT_COSTS } from '@/lib/plans'
-import { priceExclVat, formatSek } from '@/lib/pricing'
+import { priceExclVat, formatSek, introPrice, INTRO_OFFER } from '@/lib/pricing'
 
 export const metadata: Metadata = { title: 'Abonnemangsvillkor | Zoltra Leads' }
 
@@ -35,6 +35,21 @@ export default function AbonnemangsvillkorPage() {
           </li>
         </ul>
         <p>Varje abonnemang gäller en användare. Läs mer om personlig licens i <Link href="/villkor">användarvillkoren</Link>.</p>
+      </Section>
+
+      <Section title="Introduktionserbjudande">
+        <p>När Zoltra erbjuder ett introduktionspris visas det på prissidan, före betalningen och i Stripes betalningsformulär. Då gäller följande:</p>
+        <ul>
+          <li>
+            Erbjudandet ger {INTRO_OFFER.percentOff} % rabatt på ordinarie pris under de {INTRO_OFFER.months} första kalendermånaderna från
+            abonnemangsstart: {pro.name} {formatSek(introPrice(pro.price))} kr/mån och {premium.name} {formatSek(introPrice(premium.price))} kr/mån.
+            Därefter gäller ordinarie pris automatiskt.
+          </li>
+          <li>Erbjudandet gäller endast nya betalande kunder och en gång per kund. Det gäller inte om du tidigare har haft en betald plan eller om erbjudandet redan har använts för samma e-postadress, även med ett konto som har raderats.</li>
+          <li>Krediter och sökgränser är desamma som till ordinarie pris.</li>
+          <li>Byter du från {pro.name} till {premium.name} under rabattperioden gäller rabatten för den nya planen under den tid som återstår. Rabattperioden förlängs inte och börjar inte om vid planbyte, uppsägning, återaktivering eller nytt abonnemang.</li>
+          <li>Erbjudandet kan inte kombineras med andra rabatter.</li>
+        </ul>
       </Section>
 
       <Section title="Krediter">

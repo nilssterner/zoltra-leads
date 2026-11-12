@@ -6,6 +6,10 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { NextRequest } from 'next/server'
 import { BASE, request, startTestDatabase, load, createVerifiedUser, type TestDb } from './helpers'
 import Pricing from '@/components/Pricing'
+import CheckoutPanel from '@/components/CheckoutPanel'
+import Faq from '@/components/Faq'
+import Abonnemangsvillkor from '@/app/abonnemangsvillkor/page'
+import { introPrice, introOfferEndsAt } from '@/lib/pricing'
 import { LEGAL_VERSIONS } from '@/lib/legal'
 import type * as AuthRoute from '@/app/api/auth/[...all]/route'
 import type * as WebhookRoute from '@/app/api/stripe/webhook/route'
@@ -36,7 +40,7 @@ let eventCounter = 0
 const STRIPE_SUBSCRIPTIONS: Record<string, unknown> = {}
 const STRIPE_EVENTS: unknown[] = []
 // Checkout-sessioner i den mockade Stripe-kontot (skapade, listade och avslutade)
-type MockSession = { id: string; status: string; customer: string | null; metadata: Record<string, string | null>; url: string; failExpire?: boolean }
+type MockSession = { id: string; status: string; customer: string | null; metadata: Record<string, string | null>; url: string; failExpire?: boolean; coupon?: string | null }
 const CHECKOUT_SESSIONS: MockSession[] = []
 // Prisobjekt i Stripe, uppsatta som i testkontot: 899 / 1 499 kr inklusive moms
 const PRICES: Record<string, { unit_amount: number; tax_behavior: string }> = {
@@ -44,6 +48,17 @@ const PRICES: Record<string, { unit_amount: number; tax_behavior: string }> = {
   price_premium_test: { unit_amount: 149900, tax_behavior: 'inclusive' },
   price_pro_moms_tva_ganger: { unit_amount: 112375, tax_behavior: 'inclusive' }, // 25 % pålagt en gång till – fel
   price_pro_exklusive_utan_skatt: { unit_amount: 71920, tax_behavior: 'exclusive' }, // ingen moms skulle läggas på
+}
+// Kuponger i Stripe för introduktionserbjudandet: en korrekt och flera som avviker
+const INTRO_COUPON = { object: 'coupon', valid: true, percent_off: 20, amount_off: null, duration: 'repeating', duration_in_months: 3, applies_to: null }
+const COUPONS: Record<string, Record<string, unknown>> = {
+  intro_ok: INTRO_COUPON,
+  intro_25: { ...INTRO_COUPON, percent_off: 25 },
+  intro_once: { ...INTRO_COUPON, duration: 'once', duration_in_months: null },
+  intro_2man: { ...INTRO_COUPON, duration_in_months: 2 },
+  intro_ogiltig: { ...INTRO_COUPON, valid: false },
+  intro_belopp: { ...INTRO_COUPON, percent_off: null, amount_off: 17980, currency: 'sek' },
+  intro_produkt: { ...INTRO_COUPON, applies_to: { products: ['prod_pro'] } },
 }
 const now = Math.floor(Date.now() / 1000)
 const DAY = 86400
@@ -65,6 +80,7 @@ after(async () => {
 })
 beforeEach(() => {
   Object.assign(process.env, ENV)
+  delete process.env.STRIPE_INTRO_COUPON
   resetFetchCalls()
   stripeRequests.length = 0
   CHECKOUT_SESSIONS.length = 0
@@ -77,7 +93,8 @@ beforeEach(() => {
     if (url.endsWith('/v1/checkout/sessions')) {
       const p = new URLSearchParams(body)
       const session = { id: `cs_test_${stripeRequests.length}`, object: 'checkout.session', status: 'open', customer: p.get('customer'),
-        metadata: { planId: p.get('metadata[planId]'), customerType: p.get('metadata[customerType]') }, url: 'https://checkout.stripe.com/c/pay/cs_test' }
+        metadata: { planId: p.get('metadata[planId]'), customerType: p.get('metadata[customerType]'), introOffer: p.get('metadata[introOffer]') },
+        coupon: p.get('discounts[0][coupon]'), url: 'https://checkout.stripe.com/c/pay/cs_test' }
       CHECKOUT_SESSIONS.push(session)
       return json(session)
     }
@@ -105,6 +122,11 @@ beforeEach(() => {
     }
     const price = url.match(/\/v1\/prices\/([^/?]+)/)?.[1]
     if (price && PRICES[price]) return json({ id: price, object: 'price', active: true, currency: 'sek', type: 'recurring', recurring: { interval: 'month', interval_count: 1 }, ...PRICES[price] })
+    const couponId = url.match(/\/v1\/coupons\/([^/?]+)/)?.[1]
+    if (couponId) {
+      return COUPONS[couponId] ? json({ id: couponId, ...COUPONS[couponId] })
+        : new Response(JSON.stringify({ error: { type: 'invalid_request_error', code: 'resource_missing', message: 'No such coupon' } }), { status: 404, headers: { 'content-type': 'application/json', 'request-id': 'req_test' } })
+    }
     if (url.endsWith('/v1/billing_portal/sessions')) return json({ id: 'bps_test', object: 'billing_portal.session', url: 'https://billing.stripe.com/p/session/test' })
     return undefined
   })
@@ -890,4 +912,237 @@ test('synkronisering i liveläge: livehändelser tillämpas bara i produktion me
     env.NODE_ENV = originalNodeEnv
     delete env.ZOLTRA_STRIPE_LIVE
   }
+})
+
+// ─── Introduktionserbjudande ───────────────────────────────────────────────
+
+const billingStatus = async (cookie?: string) =>
+  (await load<typeof StatusRoute>('@/app/api/billing/status/route').GET(request('/api/billing/status', { cookie }))).json()
+const sessionCreates = () => stripeRequests.filter(r => r.url.endsWith('/v1/checkout/sessions'))
+const lastSession = () => new URLSearchParams(sessionCreates().at(-1)!.body)
+const claimsFor = async (uid: string) => (await db.query<{ user_id: string; reserved_at: Date; redeemed_at: Date | null }>(
+  'SELECT user_id, reserved_at, redeemed_at FROM intro_offer_claims WHERE user_id = $1', [uid])).rows
+const text = (html: string) => html.replace(/ /g, ' ')
+
+/** Checkout med introduktionsrabatt slutförd (Zoltras metadata), abonnemang och betald första faktura (719,20 kr). */
+async function subscribeWithIntro(email: string, customer: string, subId: string, at = now) {
+  const uid = await userId(email)
+  const completed = event('checkout.session.completed', {
+    id: `cs_${subId}`, object: 'checkout.session', mode: 'subscription', customer, subscription: subId, client_reference_id: uid,
+    metadata: { userId: uid, planId: 'pro', customerType: 'foretag', introOffer: '1' },
+  }, at)
+  await send(completed)
+  await send(event('customer.subscription.created', subscription({ id: subId, customer, userId: uid }), at))
+  await send(event('invoice.paid', invoice(subId, customer, now + 29 * DAY, [line(ENV.STRIPE_PRICE_PRO, 71920, now + 29 * DAY)]), at))
+  return { uid, completed }
+}
+
+async function silenced<T>(fn: () => Promise<T>): Promise<T> {
+  const original = console.error
+  console.error = () => {}
+  try { return await fn() } finally { console.error = original }
+}
+
+test('introduktionspris: 20 % av ordinarie pris, tre kalendermånader från start', () => {
+  assert.equal(introPrice(899), 719.2)
+  assert.equal(introPrice(1499), 1199.2)
+  const end = (iso: string) => introOfferEndsAt(new Date(iso)).toISOString().slice(0, 10)
+  assert.equal(end('2026-11-12T10:00:00Z'), '2027-02-12')
+  assert.equal(end('2026-11-30T10:00:00Z'), '2027-02-28', 'månadens sista dag när dagen saknas')
+  assert.equal(end('2027-11-30T10:00:00Z'), '2028-02-29', 'skottår')
+  assert.equal(end('2027-01-31T10:00:00Z'), '2027-04-30')
+})
+
+test('introduktionserbjudande avstängt utan kupong: inget introduktionspris visas och Checkout får ingen rabatt', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'intro-av@example.se')
+  assert.deepEqual((await billingStatus(cookie)).introOffer, { active: false, eligible: false })
+  assert.deepEqual((await billingStatus()).introOffer, { active: false, eligible: false })
+  assert.equal((await checkout(cookie, VALID_CHECKOUT)).status, 200)
+  assert.equal(lastSession().get('discounts[0][coupon]'), null)
+  assert.equal(lastSession().get('metadata[introOffer]'), '0')
+  assert.ok(!stripeRequests.some(r => r.url.includes('/v1/coupons/')), 'ingen kupong hämtas')
+  assert.equal((await db.query('SELECT 1 FROM intro_offer_claims WHERE user_id = $1', [await userId('intro-av@example.se')])).rows.length, 0)
+
+  // Visningen följer servern
+  const off = text(renderToStaticMarkup(Pricing({ available: { pro: true, pro_max: true }, onChoose: () => {} })))
+  assert.ok(!off.includes('Nya kunder') && !off.includes('719,20 kr/mån de'))
+  const on = text(renderToStaticMarkup(Pricing({ available: { pro: true, pro_max: true }, onChoose: () => {}, introOffer: true })))
+  assert.ok(on.includes('Nya kunder: 719,20 kr/mån de 3 första månaderna, därefter 899 kr/mån'))
+  assert.ok(on.includes('Nya kunder: 1 199,20 kr/mån de 3 första månaderna, därefter 1 499 kr/mån'))
+  assert.ok(on.includes('Därefter gäller ordinarie pris automatiskt'))
+  const panel = text(renderToStaticMarkup(createElement(CheckoutPanel, { planId: 'pro', intro: true, onClose: () => {} })))
+  assert.ok(panel.includes('719,20 kr/mån') && panel.includes('Ordinarie pris per månad') && panel.includes('Därefter betalar du ordinarie pris, 899 kr/mån'))
+  assert.ok(text(renderToStaticMarkup(createElement(CheckoutPanel, { planId: 'pro', onClose: () => {} }))).includes('Att betala per månad'))
+  assert.ok(!text(renderToStaticMarkup(createElement(Faq))).includes('introduktionspris'))
+  assert.ok(text(renderToStaticMarkup(Faq({ introOffer: true }))).includes('Finns det ett introduktionspris?'))
+  const terms = text(renderToStaticMarkup(createElement(Abonnemangsvillkor)))
+  assert.ok(terms.includes('Introduktionserbjudande') && terms.includes('Pro 719,20 kr/mån och Premium 1 199,20 kr/mån'))
+  assert.ok(terms.includes('Rabattperioden förlängs inte och börjar inte om'))
+})
+
+test('introduktionserbjudande: nytt konto får kontrollerad kupong i Checkout; inga egna rabattkoder', async () => {
+  process.env.STRIPE_INTRO_COUPON = 'intro_ok'
+  const cookie = await createVerifiedUser(authRoute, 'intro-ny@example.se')
+  const uid = await userId('intro-ny@example.se')
+  assert.deepEqual((await billingStatus(cookie)).introOffer, { active: true, eligible: true })
+  assert.deepEqual((await billingStatus()).introOffer, { active: true, eligible: true }, 'besökare ser erbjudandet')
+
+  assert.equal((await checkout(cookie, VALID_CHECKOUT)).status, 200)
+  const couponAt = stripeRequests.findIndex(r => r.url.includes('/v1/coupons/intro_ok'))
+  const sessionAt = stripeRequests.findIndex(r => r.url.endsWith('/v1/checkout/sessions'))
+  assert.ok(couponAt >= 0 && couponAt < sessionAt, 'kupongen kontrolleras före Checkout')
+  const session = lastSession()
+  assert.equal(session.get('discounts[0][coupon]'), 'intro_ok')
+  assert.equal(session.get('metadata[introOffer]'), '1')
+  assert.equal(session.get('subscription_data[metadata][introOffer]'), '1')
+  assert.equal(session.get('allow_promotion_codes'), null)
+  assert.equal(session.get('line_items[0][price]'), ENV.STRIPE_PRICE_PRO, 'ordinarie pris; rabatten ligger i kupongen')
+  const [claim] = await claimsFor(uid)
+  assert.ok(claim.reserved_at && claim.redeemed_at === null, 'reserverad men inte utnyttjad')
+
+  // Samma val igen: samma rabatterade session; utan betalning gäller Free
+  assert.equal((await checkout(cookie, VALID_CHECKOUT)).status, 200)
+  assert.equal(sessionCreates().length, 1)
+  assert.equal((await plan('intro-ny@example.se')).planId, 'free')
+})
+
+test('felaktig eller saknad kupong: ingen rabatterad Checkout startas; konton utan rätt till rabatten påverkas inte', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'intro-felkupong@example.se')
+  for (const coupon of ['intro_25', 'intro_once', 'intro_2man', 'intro_ogiltig', 'intro_belopp', 'intro_produkt', 'intro_saknas']) {
+    process.env.STRIPE_INTRO_COUPON = coupon
+    stripeRequests.length = 0
+    const res = await silenced(() => checkout(cookie, VALID_CHECKOUT))
+    assert.equal(res.status, 503, coupon)
+    assert.match((await res.json()).error, /introduktionspriset inte kunde bekräftas/)
+    assert.equal(sessionCreates().length, 0, `${coupon}: ingen Checkout`)
+  }
+  assert.equal((await claimsFor(await userId('intro-felkupong@example.se'))).length, 0, 'ingen reservation')
+
+  // Ett konto som redan har betalat får vanlig Checkout utan kupongkontroll
+  const paidCookie = await createVerifiedUser(authRoute, 'intro-betalat@example.se')
+  const uid = await subscribe('intro-betalat@example.se', 'cus_ib', 'sub_ib')
+  await send(event('customer.subscription.deleted', subscription({ id: 'sub_ib', customer: 'cus_ib', userId: uid, status: 'canceled' }), now + 5))
+  assert.deepEqual((await billingStatus(paidCookie)).introOffer, { active: true, eligible: false })
+  stripeRequests.length = 0
+  assert.equal((await checkout(paidCookie, VALID_CHECKOUT)).status, 200)
+  assert.equal(lastSession().get('discounts[0][coupon]'), null)
+  assert.ok(!stripeRequests.some(r => r.url.includes('/v1/coupons/')))
+})
+
+test('webhook: utnyttjad rabatt registreras en gång från köpets tidpunkt; dubbla och försenade händelser startar inte om; krediterna som ordinarie', async () => {
+  process.env.STRIPE_INTRO_COUPON = 'intro_ok'
+  const cookie = await createVerifiedUser(authRoute, 'intro-webhook@example.se')
+  const uid = await userId('intro-webhook@example.se')
+  assert.equal((await checkout(cookie, VALID_CHECKOUT)).status, 200)
+
+  // Försenad leverans: abonnemang och faktura först, Checkout-händelsen (skapad tidigare) sist
+  const boughtAt = now - 10 * DAY
+  await send(event('customer.subscription.created', subscription({ id: 'sub_iw', customer: `cus_${uid.slice(0, 8)}`, userId: uid }), boughtAt + 1))
+  await send(event('invoice.paid', invoice('sub_iw', `cus_${uid.slice(0, 8)}`, now + 29 * DAY, [line(ENV.STRIPE_PRICE_PRO, 71920, now + 29 * DAY)]), boughtAt + 2))
+  const completed = event('checkout.session.completed', {
+    id: 'cs_iw', object: 'checkout.session', mode: 'subscription', customer: `cus_${uid.slice(0, 8)}`, subscription: 'sub_iw', client_reference_id: uid,
+    metadata: { userId: uid, planId: 'pro', customerType: 'foretag', introOffer: '1' },
+  }, boughtAt)
+  assert.equal((await send(completed)).body.result, 'processed')
+  const redeemed = (await claimsFor(uid))[0].redeemed_at!
+  assert.equal(new Date(redeemed).getTime(), boughtAt * 1000)
+
+  // Samma händelse igen, och en senare kopia med nytt id (t.ex. via synkroniseringen): tidpunkten ändras inte
+  assert.equal((await send(completed)).body.result, 'duplicate')
+  await send(event('checkout.session.completed', { ...completed.data.object }, now))
+  assert.equal(new Date((await claimsFor(uid))[0].redeemed_at!).getTime(), boughtAt * 1000)
+  assert.equal((await db.query('SELECT 1 FROM intro_offer_claims WHERE user_id = $1', [uid])).rows.length, 1)
+
+  // Krediter och sökgränser som till ordinarie pris
+  const quota = await usage.getUserQuota(uid)
+  assert.deepEqual({ planId: quota.planId, creditsLimit: quota.creditsLimit, leadSearchesLimit: quota.leadSearchesLimit }, { planId: 'pro', creditsLimit: 1300, leadSearchesLimit: 100 })
+
+  const status = await billingStatus(cookie)
+  assert.equal(status.subscription.introEndsAt, introOfferEndsAt(new Date(boughtAt * 1000)).toISOString())
+  assert.deepEqual(status.introOffer, { active: true, eligible: false })
+})
+
+test('uppgradering under rabattperioden: rabatten fortsätter till samma slutdatum och startar aldrig om', async () => {
+  process.env.STRIPE_INTRO_COUPON = 'intro_ok'
+  const cookie = await createVerifiedUser(authRoute, 'intro-upp@example.se')
+  const { uid } = await subscribeWithIntro('intro-upp@example.se', 'cus_iu', 'sub_iu', now - 5 * DAY)
+  const before = (await billingStatus(cookie)).subscription.introEndsAt
+  assert.ok(before)
+
+  // Zoltras bytesflöde skickar inga rabatter till Stripe (rabatten ligger kvar på abonnemanget)
+  STRIPE_SUBSCRIPTIONS.sub_iu = { id: 'sub_iu', object: 'subscription', customer: 'cus_iu', items: { data: [{ id: 'si_iu', price: { id: ENV.STRIPE_PRICE_PRO } }] } }
+  stripeRequests.length = 0
+  assert.equal((await load<typeof PortalRoute>('@/app/api/billing/portal/route').POST(request('/api/billing/portal', { body: { action: 'change' }, cookie }))).status, 200)
+  const portalBody = stripeRequests.find(r => r.url.endsWith('/v1/billing_portal/sessions'))!.body
+  assert.ok(!portalBody.includes('discount') && !portalBody.includes('coupon') && !portalBody.includes('promotion'))
+
+  // Stripe genomför bytet: Premium-krediter när mellanskillnaden är betald, samma rabattslut
+  await send(event('customer.subscription.updated', subscription({ id: 'sub_iu', customer: 'cus_iu', price: ENV.STRIPE_PRICE_PREMIUM }), now + 1))
+  await send(event('invoice.paid', invoice('sub_iu', 'cus_iu', now + 29 * DAY, [line(ENV.STRIPE_PRICE_PREMIUM, 41600, now + 29 * DAY), line(ENV.STRIPE_PRICE_PRO, -24800, now + 29 * DAY)]), now + 1))
+  assert.deepEqual(await plan('intro-upp@example.se'), { planId: 'pro_max', creditsLimit: 3000, creditsUsed: 0 })
+  assert.equal((await billingStatus(cookie)).subscription.introEndsAt, before)
+
+  // Uppsägning och nytt köp: ingen ny rabatt
+  await send(event('customer.subscription.deleted', subscription({ id: 'sub_iu', customer: 'cus_iu', userId: uid, status: 'canceled', price: ENV.STRIPE_PRICE_PREMIUM }), now + 2))
+  stripeRequests.length = 0
+  assert.equal((await checkout(cookie, VALID_CHECKOUT)).status, 200)
+  assert.equal(lastSession().get('discounts[0][coupon]'), null)
+})
+
+test('kontoradering: utnyttjad rabatt spärras även för nytt konto med samma adress; outnyttjad reservation tas bort', async () => {
+  process.env.STRIPE_INTRO_COUPON = 'intro_ok'
+  const del = (cookie: string) => load<typeof DeleteRoute>('@/app/api/account/delete/route').POST(
+    request('/api/account/delete', { body: { password: 'säkert-lösenord-123', confirmation: 'RADERA' }, cookie })
+  )
+
+  // Utnyttjad rabatt, uppsagt abonnemang, raderat konto
+  const first = await createVerifiedUser(authRoute, 'intro.radera@gmail.com')
+  const { uid } = await subscribeWithIntro('intro.radera@gmail.com', 'cus_ir', 'sub_ir', now - 40 * DAY)
+  await send(event('customer.subscription.deleted', subscription({ id: 'sub_ir', customer: 'cus_ir', userId: uid, status: 'canceled' }), now))
+  assert.equal((await del(first)).status, 200)
+  const { rows: kept } = await db.query<{ user_id: string; redeemed_at: Date | null }>(`SELECT user_id, redeemed_at FROM intro_offer_claims WHERE user_id = 'raderat-konto'`)
+  assert.equal(kept.length, 1)
+  assert.ok(kept[0].redeemed_at)
+
+  // Ny registrering med samma (normaliserade) adress: ordinarie pris
+  const again = await createVerifiedUser(authRoute, 'introradera+ny@gmail.com')
+  assert.deepEqual((await billingStatus(again)).introOffer, { active: true, eligible: false })
+  stripeRequests.length = 0
+  assert.equal((await checkout(again, VALID_CHECKOUT)).status, 200)
+  assert.equal(lastSession().get('discounts[0][coupon]'), null)
+
+  // Bara reserverad (betalningen slutfördes aldrig): reservationen tas bort med kontot och adressen får erbjudandet igen
+  const reserved = await createVerifiedUser(authRoute, 'intro-reserverad@example.se')
+  assert.equal((await checkout(reserved, VALID_CHECKOUT)).status, 200)
+  const reservedUid = await userId('intro-reserverad@example.se')
+  assert.equal((await claimsFor(reservedUid)).length, 1)
+  assert.equal((await del(reserved)).status, 200)
+  assert.equal((await claimsFor(reservedUid)).length, 0)
+  const fresh = await createVerifiedUser(authRoute, 'intro-reserverad@example.se')
+  assert.deepEqual((await billingStatus(fresh)).introOffer, { active: true, eligible: true })
+})
+
+test('två konton med samma adress: reservationen spärrar det andra kontot; en konflikt i webhooken sparas för granskning', async () => {
+  process.env.STRIPE_INTRO_COUPON = 'intro_ok'
+  const first = await createVerifiedUser(authRoute, 'intro.dubbel@gmail.com')
+  assert.equal((await checkout(first, VALID_CHECKOUT)).status, 200)
+  assert.equal(lastSession().get('discounts[0][coupon]'), 'intro_ok')
+
+  const second = await createVerifiedUser(authRoute, 'introdubbel@gmail.com')
+  assert.deepEqual((await billingStatus(second)).introOffer, { active: true, eligible: false })
+  stripeRequests.length = 0
+  assert.equal((await checkout(second, VALID_CHECKOUT)).status, 200)
+  assert.equal(lastSession().get('discounts[0][coupon]'), null)
+
+  // Skulle det andra kontot ändå slutföra ett rabatterat köp (t.ex. en äldre session) registreras det för manuell åtgärd
+  const secondUid = await userId('introdubbel@gmail.com')
+  const conflict = event('checkout.session.completed', {
+    id: 'cs_idk', object: 'checkout.session', mode: 'subscription', customer: `cus_${secondUid.slice(0, 8)}`, subscription: 'sub_idk', client_reference_id: secondUid,
+    metadata: { userId: secondUid, planId: 'pro', customerType: 'foretag', introOffer: '1' },
+  })
+  assert.equal((await silenced(() => send(conflict))).body.result, 'processed')
+  const { rows } = await db.query<{ type: string }>('SELECT type FROM billing_reviews WHERE stripe_event_id = $1', [conflict.id])
+  assert.deepEqual(rows.map(r => r.type), ['intro_offer_conflict'])
+  assert.equal((await claimsFor(await userId('intro.dubbel@gmail.com'))).length, 1, 'adressen tillhör fortfarande det första kontot')
+  assert.equal((await claimsFor(secondUid)).length, 0)
 })

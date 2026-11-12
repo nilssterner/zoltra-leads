@@ -42,6 +42,7 @@ export async function exportUserData(userId: string) {
     leadSearches: await exportLeadSearches(userId),
     sessions: await all(`SELECT "createdAt" AS created_at, "expiresAt" AS expires_at, "ipAddress" AS ip_address, "userAgent" AS user_agent FROM sessions WHERE "userId" = $1 ORDER BY "createdAt" DESC`),
     acceptedTerms: await all(`SELECT document, version, accepted_at FROM terms_acceptances WHERE user_id = $1 ORDER BY accepted_at`),
+    introOffer: await all(`SELECT reserved_at, redeemed_at FROM intro_offer_claims WHERE user_id = $1`),
     connectedMailAccounts: await all(`SELECT provider, email, created_at FROM connected_accounts WHERE user_id = $1`),
     sentEmails: await all(`SELECT lead_email, lead_name, subject, body, status, sent_at FROM outbox WHERE user_id = $1 ORDER BY created_at`),
     followUpSequences: await all(`SELECT name, steps, created_at FROM sequences WHERE user_id = $1`),
@@ -50,7 +51,8 @@ export async function exportUserData(userId: string) {
 
 /**
  * Raderar kontot och allt som är kopplat till det i en transaktion (främmande nycklar med ON DELETE CASCADE).
- * Undantag: hashvärdet i free_credit_claims sparas för att hindra att gratiskrediter tas ut igen.
+ * Undantag: hashvärdet i free_credit_claims sparas för att hindra att gratiskrediter tas ut igen, och hashvärdet i
+ * intro_offer_claims för ett utnyttjat introduktionserbjudande (en reservation som inte utnyttjats tas bort).
  */
 export async function deleteUserAccount(userId: string): Promise<void> {
   if (!pool) throw new Error('Databas ej konfigurerad')
@@ -63,6 +65,8 @@ export async function deleteUserAccount(userId: string): Promise<void> {
     }
     // Hashen sparas för att hindra nya gratiskrediter, men utan koppling till det raderade kontot
     await client.query(`UPDATE free_credit_claims SET user_id = 'raderat-konto' WHERE user_id = $1`, [userId])
+    await client.query('DELETE FROM intro_offer_claims WHERE user_id = $1 AND redeemed_at IS NULL', [userId])
+    await client.query(`UPDATE intro_offer_claims SET user_id = 'raderat-konto' WHERE user_id = $1`, [userId])
     await client.query('DELETE FROM users WHERE id = $1', [userId])
     await client.query('COMMIT')
   } catch (err) {
