@@ -76,7 +76,7 @@ Officiella priser (beslut 28 oktober 2026): **Pro 899 kr/mån och Premium 1 499 
 5. Valfritt: Stripe Tax (`STRIPE_AUTOMATIC_TAX=1`), kvittomejl, Smart Retries och dunning-inställningar för misslyckade betalningar.
 6. Testkort: `4242 4242 4242 4242` (lyckas) och `4000 0000 0000 0341` (misslyckas vid förnyelse).
 
-## Introduktionserbjudande (20 % de tre första månaderna)
+## Introduktionserbjudande (20 % de två första månaderna)
 
 Erbjudandet är avstängt tills `STRIPE_INTRO_COUPON` är satt. Utan variabeln visas inget introduktionspris och Checkout skapas utan rabatt.
 
@@ -85,7 +85,7 @@ Erbjudandet är avstängt tills `STRIPE_INTRO_COUPON` är satt. Utan variabeln v
 - **Behörighet** (`lib/billing/introOffer.ts`):
   - kontot har aldrig haft en betald period (`paid_plan_id` och `paid_through` saknas);
   - e-postadressens hash (samma HMAC som gratiskrediterna) finns inte i `intro_offer_claims` för ett annat konto, och har inte redan utnyttjats.
-- **Före Checkout:** kupongen hämtas och kontrolleras: giltig, 20 %, `duration: repeating`, exakt 3 månader och inte begränsad till vissa produkter. Avviker den, eller kan den inte hämtas, startas **ingen** Checkout för behöriga konton (503). Konton som inte är behöriga påverkas inte.
+- **Före Checkout:** kupongen hämtas och kontrolleras: giltig, 20 %, `duration: repeating`, exakt 2 månader och inte begränsad till vissa produkter. Avviker den, eller kan den inte hämtas, startas **ingen** Checkout för behöriga konton (503). Konton som inte är behöriga påverkas inte.
 - **Reservation:** när en rabatterad Checkout skapas reserveras adressen för kontot, så att ett annat konto med samma adress inte kan få rabatten samtidigt.
 - **Rabatten** läggs på av servern med `discounts` i Checkout. Kunden kan inte ange egna rabattkoder (`allow_promotion_codes` används inte).
 - **Utnyttjad:** webhooken för `checkout.session.completed` med Zoltras metadata `introOffer=1` sätter `redeemed_at` till händelsens tidpunkt. Den skrivs aldrig över, så dubbla, försenade eller synkroniserade händelser ger ingen ny rabattperiod. Har adressen redan utnyttjat erbjudandet via ett annat konto sparas ett ärende i `billing_reviews` (`intro_offer_conflict`) för manuell åtgärd.
@@ -94,14 +94,14 @@ Erbjudandet är avstängt tills `STRIPE_INTRO_COUPON` är satt. Utan variabeln v
 - **Krediter:** påverkas inte. Krediter och sökgränser följer planen som tidigare.
 
 **Inställningar i Stripe Sandbox (manuellt, inte gjort)**
-1. Skapa en kupong: Percent off 20 %, Duration *Multiple months* = 3, ingen produktbegränsning, valuta behövs inte. Ge den ett tydligt namn, till exempel "Introduktionspris 20 % i 3 månader", eftersom namnet visas i Checkout och på fakturor.
+1. Skapa en kupong: Percent off 20 %, Duration *Multiple months* = 2, ingen produktbegränsning, valuta behövs inte. Ge den ett tydligt namn, till exempel "Introduktionspris 20 % i 2 månader", eftersom namnet visas i Checkout och på fakturor.
 2. Sätt kupongens id i `STRIPE_INTRO_COUPON` för Preview (Sandbox). Sätt den **inte** i Production förrän erbjudandet är godkänt för riktiga kunder.
 3. **Kundportalen:** stäng av att kunder själva anger kampanjkoder. Låt planbyte ske via Zoltras flöde.
 4. Kontrollera i Sandbox:
-   - Checkout visar rabatten och ordinarie pris efter tre månader.
+   - Checkout visar rabatten och ordinarie pris efter två månader.
    - Den första fakturan är 719,20 kr. En uppgradering behåller rabattens slutdatum.
    - Ett andra köp med samma adress (efter uppsägning eller ny registrering) får ordinarie pris.
-   - Använd Stripes test clocks för att se att den fjärde fakturan har ordinarie pris.
+   - Använd Stripes test clocks för att se att den tredje fakturan har ordinarie pris.
 
 **Kampanjgräns på 50 kunder (inte implementerad – kräver separat beslut)**
 - **I Stripe:** sätt `max_redemptions = 50` på kupongen. Stripe nekar då fler inlösningar, men först när kunden försöker betala. Kupongkontrollen bör därför också kräva att `times_redeemed < max_redemptions`.

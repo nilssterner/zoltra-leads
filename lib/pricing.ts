@@ -20,7 +20,7 @@ export function vatIncluded(priceInclVat: number): number {
  * abonnemangsstart (Stripe-kupong med duration "repeating"). Rabatten räknas på samma pris som visas, så
  * erbjudandet förutsätter inget om momsen.
  */
-export const INTRO_OFFER = { percentOff: 20, months: 3 } as const
+export const INTRO_OFFER = { percentOff: 20, months: 2 } as const
 
 /** 899 → 719,20 */
 export function introPrice(price: number): number {

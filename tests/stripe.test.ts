@@ -50,12 +50,13 @@ const PRICES: Record<string, { unit_amount: number; tax_behavior: string }> = {
   price_pro_exklusive_utan_skatt: { unit_amount: 71920, tax_behavior: 'exclusive' }, // ingen moms skulle läggas på
 }
 // Kuponger i Stripe för introduktionserbjudandet: en korrekt och flera som avviker
-const INTRO_COUPON = { object: 'coupon', valid: true, percent_off: 20, amount_off: null, duration: 'repeating', duration_in_months: 3, applies_to: null }
+const INTRO_COUPON = { object: 'coupon', valid: true, percent_off: 20, amount_off: null, duration: 'repeating', duration_in_months: 2, applies_to: null }
 const COUPONS: Record<string, Record<string, unknown>> = {
   intro_ok: INTRO_COUPON,
   intro_25: { ...INTRO_COUPON, percent_off: 25 },
   intro_once: { ...INTRO_COUPON, duration: 'once', duration_in_months: null },
-  intro_2man: { ...INTRO_COUPON, duration_in_months: 2 },
+  intro_3man: { ...INTRO_COUPON, duration_in_months: 3 },
+  intro_1man: { ...INTRO_COUPON, duration_in_months: 1 },
   intro_ogiltig: { ...INTRO_COUPON, valid: false },
   intro_belopp: { ...INTRO_COUPON, percent_off: null, amount_off: 17980, currency: 'sek' },
   intro_produkt: { ...INTRO_COUPON, applies_to: { products: ['prod_pro'] } },
@@ -943,14 +944,15 @@ async function silenced<T>(fn: () => Promise<T>): Promise<T> {
   try { return await fn() } finally { console.error = original }
 }
 
-test('introduktionspris: 20 % av ordinarie pris, tre kalendermånader från start', () => {
+test('introduktionspris: 20 % av ordinarie pris, två kalendermånader från start', () => {
   assert.equal(introPrice(899), 719.2)
   assert.equal(introPrice(1499), 1199.2)
   const end = (iso: string) => introOfferEndsAt(new Date(iso)).toISOString().slice(0, 10)
-  assert.equal(end('2026-11-12T10:00:00Z'), '2027-02-12')
-  assert.equal(end('2026-11-30T10:00:00Z'), '2027-02-28', 'månadens sista dag när dagen saknas')
-  assert.equal(end('2027-11-30T10:00:00Z'), '2028-02-29', 'skottår')
-  assert.equal(end('2027-01-31T10:00:00Z'), '2027-04-30')
+  assert.equal(end('2026-11-12T10:00:00Z'), '2027-01-12')
+  assert.equal(end('2026-12-31T10:00:00Z'), '2027-02-28', 'månadens sista dag när dagen saknas')
+  assert.equal(end('2027-12-31T10:00:00Z'), '2028-02-29', 'skottår')
+  assert.equal(end('2027-07-31T10:00:00Z'), '2027-09-30')
+  assert.equal(end('2027-01-31T10:00:00Z'), '2027-03-31')
 })
 
 test('introduktionserbjudande avstängt utan kupong: inget introduktionspris visas och Checkout får ingen rabatt', async () => {
@@ -967,17 +969,22 @@ test('introduktionserbjudande avstängt utan kupong: inget introduktionspris vis
   const off = text(renderToStaticMarkup(Pricing({ available: { pro: true, pro_max: true }, onChoose: () => {} })))
   assert.ok(!off.includes('Nya kunder') && !off.includes('719,20 kr/mån de'))
   const on = text(renderToStaticMarkup(Pricing({ available: { pro: true, pro_max: true }, onChoose: () => {}, introOffer: true })))
-  assert.ok(on.includes('Nya kunder: 719,20 kr/mån de 3 första månaderna, därefter 899 kr/mån'))
-  assert.ok(on.includes('Nya kunder: 1 199,20 kr/mån de 3 första månaderna, därefter 1 499 kr/mån'))
+  assert.ok(on.includes('Nya kunder: 719,20 kr/mån de 2 första månaderna, därefter 899 kr/mån'))
+  assert.ok(on.includes('Nya kunder: 1 199,20 kr/mån de 2 första månaderna, därefter 1 499 kr/mån'))
+  assert.ok(!on.includes('3 första'))
   assert.ok(on.includes('Därefter gäller ordinarie pris automatiskt'))
   const panel = text(renderToStaticMarkup(createElement(CheckoutPanel, { planId: 'pro', intro: true, onClose: () => {} })))
   assert.ok(panel.includes('719,20 kr/mån') && panel.includes('Ordinarie pris per månad') && panel.includes('Därefter betalar du ordinarie pris, 899 kr/mån'))
+  assert.ok(panel.includes('de 2 första kalendermånaderna från abonnemangsstart') && !panel.includes('3 första'))
   assert.ok(text(renderToStaticMarkup(createElement(CheckoutPanel, { planId: 'pro', onClose: () => {} }))).includes('Att betala per månad'))
   assert.ok(!text(renderToStaticMarkup(createElement(Faq))).includes('introduktionspris'))
-  assert.ok(text(renderToStaticMarkup(Faq({ introOffer: true }))).includes('Finns det ett introduktionspris?'))
+  const faq = text(renderToStaticMarkup(Faq({ introOffer: true })))
+  assert.ok(faq.includes('Finns det ett introduktionspris?') && faq.includes('De 2 första kalendermånaderna') && !faq.includes('3 första'))
   const terms = text(renderToStaticMarkup(createElement(Abonnemangsvillkor)))
   assert.ok(terms.includes('Introduktionserbjudande') && terms.includes('Pro 719,20 kr/mån och Premium 1 199,20 kr/mån'))
   assert.ok(terms.includes('Rabattperioden förlängs inte och börjar inte om'))
+  assert.ok(terms.includes('under de 2 första kalendermånaderna') && !terms.includes('3 första'))
+  assert.ok(on.includes('under de 2 första kalendermånaderna från abonnemangsstart'))
 })
 
 test('introduktionserbjudande: nytt konto får kontrollerad kupong i Checkout; inga egna rabattkoder', async () => {
@@ -1008,7 +1015,7 @@ test('introduktionserbjudande: nytt konto får kontrollerad kupong i Checkout; i
 
 test('felaktig eller saknad kupong: ingen rabatterad Checkout startas; konton utan rätt till rabatten påverkas inte', async () => {
   const cookie = await createVerifiedUser(authRoute, 'intro-felkupong@example.se')
-  for (const coupon of ['intro_25', 'intro_once', 'intro_2man', 'intro_ogiltig', 'intro_belopp', 'intro_produkt', 'intro_saknas']) {
+  for (const coupon of ['intro_25', 'intro_once', 'intro_3man', 'intro_1man', 'intro_ogiltig', 'intro_belopp', 'intro_produkt', 'intro_saknas']) {
     process.env.STRIPE_INTRO_COUPON = coupon
     stripeRequests.length = 0
     const res = await silenced(() => checkout(cookie, VALID_CHECKOUT))
