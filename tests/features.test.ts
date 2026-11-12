@@ -15,6 +15,7 @@ import path from 'path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ConfirmDeleteDialog from '@/components/ConfirmDeleteDialog'
+import ConfirmSignOutDialog from '@/components/ConfirmSignOutDialog'
 import { deleteSavedLead } from '@/lib/leads/leadDeletion'
 import { withoutSavedLead } from '@/lib/leads/selection'
 import LeadCard from '@/components/LeadCard'
@@ -334,4 +335,32 @@ test('personlig licens: högst 2 samtidiga inloggningar – den äldsta loggas u
     `SELECT COUNT(*)::int AS n FROM sessions s JOIN users u ON u.id = s."userId" WHERE u.email = 'licens@example.se'`
   )
   assert.equal(rows[0].n, 2)
+})
+
+test('utloggning kräver bekräftelse: dialog med Avbryt och Logga ut, neutral knapp, fokus på Avbryt', () => {
+  const props = { busy: false, error: null, onConfirm: () => {}, onCancel: () => {} }
+  const html = renderToStaticMarkup(createElement(ConfirmSignOutDialog, props))
+  assert.match(html, /role="alertdialog"/)
+  assert.match(html, /aria-modal="true"/)
+  assert.match(html, /aria-labelledby="sign-out-title"/)
+  assert.match(html, /id="sign-out-title"[^>]*>Vill du logga ut\?</)
+  assert.match(html, /id="sign-out-desc"[^>]*>Du kommer att behöva logga in igen för att fortsätta använda Zoltra Leads\.</)
+  // Avbryt först (och får fokus via autoFocus), sedan Logga ut
+  assert.match(html, /<button[^>]*>Avbryt<\/button><button[^>]*>Logga ut<\/button>/)
+  assert.ok(!/bg-red-600/.test(html), 'utloggning är inte en radering')
+  assert.match(html, /bg-slate-900/)
+  const busy = renderToStaticMarkup(createElement(ConfirmSignOutDialog, { ...props, busy: true }))
+  assert.equal((busy.match(/<button[^>]*disabled/g) ?? []).length, 2)
+  assert.match(busy, /Loggar ut…/)
+  assert.match(renderToStaticMarkup(createElement(ConfirmSignOutDialog, { ...props, error: 'Utloggningen misslyckades. Försök igen.' })), /role="alert"[^>]*>Utloggningen misslyckades/)
+  // Raderingsdialogerna behåller sin röda knapp
+  assert.match(renderToStaticMarkup(createElement(ConfirmDeleteDialog, { idPrefix: 'x', title: 'Radera?', message: 'm', confirmLabel: 'Radera', busyLabel: 'Raderar…', ...props })), /bg-red-600/)
+
+  // Båda "Logga ut"-knapparna (dator och mobil) öppnar bara dialogen; utloggningen sker via bekräftelsen
+  const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
+  assert.doesNotMatch(page, /onClick=\{handleSignOut\}/, 'ingen direkt utloggning')
+  assert.equal((page.match(/onClick=\{\(\) => \{ setSignOutError\(null\); setSignOutOpen\(true\) \}\}/g) ?? []).length, 2)
+  assert.match(page, /<ConfirmSignOutDialog busy=\{signingOut\}/)
+  assert.match(page, /onConfirm=\{\(\) => void confirmSignOut\(\)\} onCancel=\{\(\) => setSignOutOpen\(false\)\}/)
+  assert.match(page, /const confirmSignOut = async \(\) => \{[\s\S]*?await handleSignOut\(\)/)
 })

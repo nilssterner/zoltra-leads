@@ -9,6 +9,7 @@ import { newSearchForm, defaultExcludedSni, branchPreviewQuery, missingSearchInp
 import { findSelectedLead, buildLeadContext, savedLeadPayload, enrichedAfterSave, applyContact, restoreSearchLeads, withoutSavedLead, prospectIndustryFor } from '@/lib/leads/selection'
 import SearchHistory, { searchLabel } from '@/components/SearchHistory'
 import ConfirmDeleteSearchDialog from '@/components/ConfirmDeleteSearchDialog'
+import ConfirmSignOutDialog from '@/components/ConfirmSignOutDialog'
 import { deleteSavedSearch } from '@/lib/leads/searchDeletion'
 import type { LeadSearchSummary } from '@/lib/leadSearches'
 import HistoryPanel from '@/components/HistoryPanel'
@@ -151,6 +152,22 @@ export default function Home() {
 
   const handleSignOut = async () => {
     await authClient.signOut()
+  }
+  // "Logga ut" öppnar först en bekräftelse; utloggningen görs av handleSignOut
+  const [signOutOpen, setSignOutOpen] = useState(false)
+  const [signingOut, setSigningOut] = useState(false)
+  const [signOutError, setSignOutError] = useState<string | null>(null)
+  const confirmSignOut = async () => {
+    setSigningOut(true)
+    setSignOutError(null)
+    try {
+      await handleSignOut()
+      setSignOutOpen(false)
+    } catch {
+      setSignOutError('Utloggningen misslyckades. Försök igen.')
+    } finally {
+      setSigningOut(false)
+    }
   }
 
   const isCompanyComplete = Boolean(
@@ -690,7 +707,7 @@ export default function Home() {
                 </button>
                 <button
                   type="button"
-                  onClick={handleSignOut}
+                  onClick={() => { setSignOutError(null); setSignOutOpen(true) }}
                   className={navLinkClass}
                 >
                   Logga ut
@@ -727,7 +744,7 @@ export default function Home() {
                   </details>
                 )}
                 <button type="button" onClick={() => setAccountOpen(true)} className="rounded-md px-2 py-1.5 text-xs text-slate-700 font-medium">Mitt konto</button>
-                <button type="button" onClick={handleSignOut} className="rounded-md px-2 py-1.5 text-xs text-slate-700 font-medium">Logga ut</button>
+                <button type="button" onClick={() => { setSignOutError(null); setSignOutOpen(true) }} className="rounded-md px-2 py-1.5 text-xs text-slate-700 font-medium">Logga ut</button>
               </>
             ) : (
               <>
@@ -1130,6 +1147,10 @@ export default function Home() {
         <CheckoutPanel planId={checkoutPlan} intro={billing.introOffer?.eligible} onOfferChange={() => { fetchBillingStatus().then(setBilling) }} onClose={() => setCheckoutPlan(null)} />
       )}
 
+      {signOutOpen && user && (
+        <ConfirmSignOutDialog busy={signingOut} error={signOutError}
+          onConfirm={() => void confirmSignOut()} onCancel={() => setSignOutOpen(false)} />
+      )}
       {accountOpen && user && (
         <AccountModal email={user.email} onClose={() => setAccountOpen(false)} />
       )}
