@@ -7,6 +7,10 @@ import { PROJECT_ROOT } from './helpers'
 import { newSearchForm, defaultExcludedSni, branchPreviewQuery, missingSearchInput, suggestedSearchCity, DEFAULT_SEARCH_RADIUS_KM } from '@/lib/newSearch'
 import { firstPlace, hasMultiplePlaces, MULTIPLE_CITIES_ERROR } from '@/lib/searchSuggestions'
 import type { FormData } from '@/lib/types'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import BranchPreview, { type Branch } from '@/components/BranchPreview'
+import type { TermInterpretation } from '@/lib/leads/scb'
 
 // "Ny sökning": profilen behålls, sökningen och det valda leadet töms helt och fylls inte i igen från profilen,
 // inget raderas, inga krediter och inga anrop. Sena svar från en tidigare sökning visas inte.
@@ -139,9 +143,41 @@ test('sökort: profilens första ort föreslås, en egen sökort skrivs aldrig �
   assert.match(page, /En sökning utgår från en kommun\./)
 })
 
-test('stavningsförslag: bekräftas med en knapp som byter sökordet, aldrig automatiskt', () => {
-  const preview = readFileSync(path.join(PROJECT_ROOT, 'components/BranchPreview.tsx'), 'utf8')
-  assert.match(preview, /onClick=\{\(\) => onAcceptSuggestion\(t\.term, s\)\}/)
-  assert.match(preview, /Ja, sök på \{s\}/)
+test('stavningsförslag: neutral fråga med "Använd …", inga felrutor, korrekta branscher visas fortsatt', () => {
+  const noop = () => {}
+  const render = (branches: Branch[], terms: TermInterpretation[]) => renderToStaticMarkup(createElement(BranchPreview, {
+    branches, terms, excluded: new Set<string>(), onToggle: noop, confirmPartial: false, onConfirmPartial: noop, onAcceptSuggestion: noop,
+  }))
+  const typo: TermInterpretation = { term: 'resturang', status: 'typo', codes: [], suggestions: ['restaurang'], note: 'Menade du: restaurang?' }
+
+  // Bara ett stavfel: ingen orange feltext, en neutral fråga och en primärknapp
+  const only = render([], [typo])
+  assert.match(only, /Menade du restaurang\?/)
+  assert.match(only, /<button[^>]*bg-slate-900[^>]*>Använd restaurang<\/button>/)
+  assert.doesNotMatch(only, /Ingen bransch i SCB:s register matchar/)
+  assert.doesNotMatch(only, /Det här ingår inte i sökningen/)
+  assert.doesNotMatch(only, /amber/)
+
+  // Flera förslag: ett val per förslag, inget förvalt
+  const two = render([], [{ ...typo, term: 'mälare', suggestions: ['mäklare', 'målare'] }])
+  assert.match(two, /Menade du mäklare eller målare\?/)
+  assert.match(two, />Använd mäklare<\/button>/)
+  assert.match(two, />Använd målare<\/button>/)
+
+  // Inga förslag: befintliga felmeddelanden
+  const none = render([], [{ term: 'xyzabc', status: 'unmatched', codes: [], note: 'Kunde inte kopplas till någon bransch i SCB:s register.' }])
+  assert.match(none, /Ingen bransch i SCB:s register matchar/)
+  assert.match(none, /Det här ingår inte i sökningen/)
+  assert.doesNotMatch(none, /Använd/)
+
+  // Flera branscher med ett stavfel: de matchade branscherna visas, förslaget separat, och sökningen kräver
+  // fortfarande ett aktivt val (förslaget används aldrig automatiskt)
+  const mixed = render([{ kod: '10710', namn: 'Bagerier' }], [{ term: 'bageri', status: 'matched', codes: ['10710'] }, typo])
+  assert.match(mixed, /Bagerier/)
+  assert.match(mixed, /Menade du restaurang\?/)
+  assert.match(mixed, /Sök ändå, bara på de valda branscherna/)
+  assert.doesNotMatch(mixed, /Det här ingår inte i sökningen/)
+
+  // Knappen byter sökordet i branschfältet
   assert.match(page, /onAcceptSuggestion=\{\(term, suggestion\) => \{ setIndustryEdited\(true\); setFormData\(prev => \(\{ \.\.\.prev, leadIndustry: replaceTerm\(branchTerms, term, suggestion\) \}\)\) \}\}/)
 })

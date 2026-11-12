@@ -24,6 +24,9 @@ interface Props {
 // Förhandsvisning av SCB-branscherna före sökningen (kostar inga krediter)
 export default function BranchPreview({ branches, terms, excluded, onToggle, confirmPartial, onConfirmPartial, onAcceptSuggestion }: Props) {
   const unresolved = unresolvedTerms(terms, excluded)
+  // Stavfel med förslag visas som en neutral fråga, inte som fel; användaren bekräftar med en knapp
+  const typos = onAcceptSuggestion ? unresolved.filter(t => t.suggestions?.length) : []
+  const other = unresolved.filter(t => !typos.includes(t))
   const anySelected = branches.some(b => !excluded.has(b.kod))
   return (
     <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
@@ -45,27 +48,38 @@ export default function BranchPreview({ branches, terms, excluded, onToggle, con
             ))}
           </ul>
         </>
-      ) : (
+      ) : !typos.length && (
         <p className="text-xs text-amber-700">Ingen bransch i SCB:s register matchar. Prova ett annat ord, t.ex. &quot;restaurang&quot; eller &quot;bageri&quot;.</p>
       )}
-      {unresolved.length > 0 && (
-        <div className={branches.length ? 'mt-3 border-t border-slate-200 pt-3' : 'mt-2'}>
-          <p className="text-xs font-medium text-amber-800 mb-1">Det här ingår inte i sökningen:</p>
-          <ul className="space-y-1">
-            {unresolved.map(t => (
-              <li key={t.term} className="text-xs text-slate-700">
-                <span className="font-medium">&quot;{t.term}&quot;</span> – {t.note}
-                {onAcceptSuggestion && t.suggestions?.map(s => (
-                  <button
-                    key={s} type="button" onClick={() => onAcceptSuggestion(t.term, s)}
-                    className="ml-2 rounded-md border border-slate-300 bg-white px-2 py-0.5 font-medium text-slate-800 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-                  >
-                    Ja, sök på {s}
-                  </button>
-                ))}
-              </li>
+      {typos.map((t, i) => (
+        <div key={t.term} className={`${branches.length || i > 0 ? 'mt-3' : ''} rounded-lg border border-slate-200 bg-white p-3`}>
+          <p className="text-xs text-slate-700">Menade du {t.suggestions!.join(' eller ')}?</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {t.suggestions!.map(s => (
+              <button
+                key={s} type="button" onClick={() => onAcceptSuggestion!(t.term, s)}
+                className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+              >
+                Använd {s}
+              </button>
             ))}
-          </ul>
+          </div>
+        </div>
+      ))}
+      {unresolved.length > 0 && (other.length > 0 || anySelected) && (
+        <div className={branches.length || typos.length ? 'mt-3 border-t border-slate-200 pt-3' : 'mt-2'}>
+          {other.length > 0 && (
+            <>
+              <p className="text-xs font-medium text-amber-800 mb-1">Det här ingår inte i sökningen:</p>
+              <ul className="space-y-1">
+                {other.map(t => (
+                  <li key={t.term} className="text-xs text-slate-700">
+                    <span className="font-medium">&quot;{t.term}&quot;</span> – {t.note}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           {anySelected && (
             <label className="mt-2 flex items-start gap-2 text-xs font-medium text-slate-800">
               <input type="checkbox" className="mt-0.5" checked={confirmPartial} onChange={e => onConfirmPartial(e.target.checked)} />
