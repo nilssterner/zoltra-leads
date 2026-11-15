@@ -1,4 +1,5 @@
 import { LeadResult } from '@/lib/types'
+import { isMissingCompanyName } from '@/lib/leads/companyName'
 
 /**
  * Det lead som användaren valde, identifierat med sitt unika id (SCB: arbetsställets CFAR-nummer).
@@ -45,7 +46,8 @@ export function buildLeadContext(lead: LeadResult | undefined): string {
   const emailNote = scb ? contactNote(lead, { source: lead.emailSource, status: lead.emailStatus, scope: lead.emailScope })
     : 'hittad på företagets webbplats, gäller företaget'
   return [
-    [lead.name, lead.address].filter(Boolean).join(' | '),
+    // Reservtexten för saknat namn är inget företagsnamn och skickas inte
+    [isMissingCompanyName(lead.name) ? '' : lead.name, lead.address].filter(Boolean).join(' | '),
     scb && lead.industry ? `Bransch: ${lead.industry} (enligt SCB:s företagsregister)` : '',
     scb && lead.sizeClass ? `Storlek: ${lead.sizeClass} (enligt SCB:s företagsregister)` : '',
     lead.rating && !scb ? `Betyg på Google: ${lead.rating} (${lead.reviewCount ?? 0} omdömen)` : '',

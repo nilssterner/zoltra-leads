@@ -73,6 +73,8 @@ export interface EmailResult {
 export interface LeadResult {
   id: string
   name: string
+  /** SCB: 'workplace' = arbetsställets benämning, 'legal' = juridiskt företagsnamn, 'missing' = inget tillförlitligt namn */
+  nameSource?: 'workplace' | 'legal' | 'missing'
   address: string
   phone: string
   website: string

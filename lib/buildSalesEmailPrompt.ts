@@ -1,4 +1,5 @@
 import { FormData, Tone, Length } from './types'
+import { isMissingCompanyName } from './leads/companyName'
 
 /** De tre förslagens vinklar. Titlarna visas i gränssnittet och sätts av servern, inte av AI:n. */
 export const EMAIL_ANGLES = [
@@ -57,7 +58,9 @@ ${clip(data.productService, 300) ? `- Product/Service: ${clip(data.productServic
 - Based in: ${clip(data.companyCity, 100) || 'Not provided'}
 
 PROSPECT:
-- Company: ${clip(data.prospectName, 200)}
+- Company: ${isMissingCompanyName(data.prospectName)
+  ? 'Unknown – the company name is missing. Never mention, guess or invent a company name; refer to the recipient naturally (e.g. "er verksamhet" / "your business").'
+  : clip(data.prospectName, 200)}
 - Website (entered or pre-filled for the user, not verified): ${clip(data.prospectWebsite, 200) || 'Not provided'}
 - Industry: ${clip(data.prospectIndustry, 200) || 'Not provided'}
 - Sender's own reason for reaching out (an assumption, not a verified fact): ${clip(data.prospectProblem, 500) || 'Not specified'}

@@ -26,6 +26,10 @@ import type { LeadResult } from '@/lib/types'
 import { websiteFromEmail, pageMatchesCompany, extractPhone, verifiedWebsite, websitesFromName, robotsAllows, clearRobotsCache, scbAttributeMatch, websiteWithinBudget } from '@/lib/leads/websiteContact'
 import { setResolverForTests } from '@/lib/safeFetch'
 import { contactRetryDelayMs } from '@/lib/leads/contactRetry'
+import { isPlaceOnlyName, isMissingCompanyName, MISSING_COMPANY_NAME } from '@/lib/leads/companyName'
+import { buildSalesEmailPrompt } from '@/lib/buildSalesEmailPrompt'
+import { EXAMPLE_DATA } from '@/lib/exampleData'
+import { savedLeadPayload } from '@/lib/leads/selection'
 import { issueContactGrant } from '@/lib/leads/contactGrant'
 
 // SCB:s företagsregister som alternativ leadkälla: mockade SCB-svar i API v1-format, inga riktiga anrop.
@@ -1320,4 +1324,106 @@ test('SCB-takt utan databas: inget anrop till SCB (fail closed), tillfälligt fe
     console.error = error
     process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = '0'
   }
+})
+
+// Arbetsställen i Falköping (kommun 1499) vars benämning är orten, en annan ort eller ett riktigt namn med orten i
+const FALKOPING_NAMES = [
+  [1301, '165560001301', 'FALKÖPING'], // juridiskt namn finns
+  [1302, '165560001302', 'falköping'], // juridiskt namn saknas (404)
+  [1303, '165560001303', 'SKÖVDE'],
+  [1304, '165560001304', 'Falköpings Pizzeria'],
+  [1305, '165560001305', 'Restaurang Falköping AB'],
+  [1306, '165560001306', 'Falköping'], // uppslaget av juridiskt namn misslyckas (500)
+] as const
+const falkopingRow = ([cfarNr, peOrgNr, ben]: readonly [number, string, string]) => ({
+  cfarNr, peOrgNr, ben, primarNaringsgren: { rangordning: 1, naringsgren: '56110', andelProcent: 100, avdelningsKod: 'I' },
+  postAdress: { gatuAdress: 'Box 1', postNr: '52101', postOrt: 'FALKÖPING' },
+  belagenhetsadress: { lan: '14', kommun: '1499', bGatuAdress: `Storgatan ${cfarNr % 100}`, bPostNr: '521 41', bPostOrt: 'FALKÖPING' },
+  aeStat: '1', anstKl: '3', reklamSparrTyp: 0, telefonSparrTyp: 0, epostSparrTyp: 0,
+})
+const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+const falkopingOverride = (path: string) => {
+  if (path.startsWith('/arbetsstallen/kommun/1499/count')) return jsonResponse({ count: FALKOPING_NAMES.length })
+  if (path.startsWith('/arbetsstallen/kommun/1499')) return jsonResponse({ pagination: { nextCursorId: null, limit: 5000, hasMore: false }, arbetsstallen: FALKOPING_NAMES.map(falkopingRow) })
+  const full = path.match(/^\/arbetsstallen\/(13\d\d)\/full$/)
+  if (full) {
+    const { primarNaringsgren, aeStat, anstKl, ...rest } = falkopingRow(FALKOPING_NAMES.find(r => r[0] === Number(full[1]))!)
+    return jsonResponse({ ...rest, aeStat: 1, anstKl: 3, naringsgrenar: [primarNaringsgren], tel: '0515-10 00 00' })
+  }
+  if (path === '/juridiskaenheter/165560001301') return jsonResponse({ peOrgNr: '165560001301', namn: 'Exempelrestauranger AB (testdata)' })
+  if (path === '/juridiskaenheter/165560001306') return jsonResponse({ title: 'Fel' }, 500)
+  return undefined
+}
+
+test('företagsnamn: en benämning som bara är orten jämförs efter normalisering, riktiga namn behålls', () => {
+  assert.equal(isPlaceOnlyName('FALKÖPING', ['Falköping']), true)
+  assert.equal(isPlaceOnlyName('falköping', ['FALKÖPING']), true)
+  assert.equal(isPlaceOnlyName(' Falköping ', ['Falköping kommun']), true)
+  assert.equal(isPlaceOnlyName('Falköpings Pizzeria', ['Falköping']), false)
+  assert.equal(isPlaceOnlyName('Restaurang Falköping AB', ['Falköping']), false)
+  assert.equal(isPlaceOnlyName('SKÖVDE', ['FALKÖPING', 'Falköping']), false)
+  assert.equal(isPlaceOnlyName('', ['Falköping']), false)
+  assert.ok(isMissingCompanyName(MISSING_COMPANY_NAME) && isMissingCompanyName('Namn saknas i registret') && isMissingCompanyName(' '))
+  assert.ok(!isMissingCompanyName('Falköpings Pizzeria'))
+})
+
+test('företagsnamn i sökningen: ortsbenämning ger juridiskt namn eller "Företagsnamn saknas", aldrig orten', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'scb-namn@example.se')
+  override = falkopingOverride
+  const data = await (await findLeads(request('/api/find-leads', { body: { leadIndustry: 'restaurang', searchCity: 'Falköping', searchRadiusKm: 10 }, cookie }))).json()
+  const byId = new Map((data.leads as LeadResult[]).map(l => [l.id, l]))
+  const named = (cfar: number) => [byId.get(`scb:${cfar}`)?.name, byId.get(`scb:${cfar}`)?.nameSource]
+  assert.deepEqual(named(1301), ['Exempelrestauranger AB (testdata)', 'legal'])
+  assert.deepEqual(named(1302), [MISSING_COMPANY_NAME, 'missing'])
+  assert.deepEqual(named(1303), ['SKÖVDE', 'workplace'])
+  assert.deepEqual(named(1304), ['Falköpings Pizzeria', 'workplace'])
+  assert.deepEqual(named(1305), ['Restaurang Falköping AB', 'workplace'])
+  assert.deepEqual(named(1306), [MISSING_COMPANY_NAME, 'missing'])
+  // Övriga uppgifter behålls för leads utan namn
+  assert.equal(byId.get('scb:1302')?.address, 'Storgatan 2, 521 41 FALKÖPING')
+  assert.equal(byId.get('scb:1302')?.orgNr, '556000-1302')
+  // Juridiskt namn slås bara upp för ortsbenämningar – inte för riktiga namn
+  const lookups = fetchCalls.filter(u => u.includes('/juridiskaenheter/')).map(u => u.slice(-4)).sort()
+  assert.deepEqual(lookups, ['1301', '1302', '1306'])
+  assert.equal(await creditsUsed('scb-namn@example.se'), 10)
+
+  // Tidsgränsen för detaljuppslag passerad: inget uppslag, ingen ort som namn
+  resetFetchCalls()
+  assert.equal(await scb.workplaceName({ ben: 'FALKÖPING', peOrgNr: '165560001301' }, ['FALKÖPING'], false), null)
+  assert.ok(!fetchCalls.length)
+  assert.deepEqual(await scb.workplaceName({ ben: 'Falköpings Pizzeria' }, ['Falköping'], false), { name: 'Falköpings Pizzeria', nameSource: 'workplace' })
+})
+
+test('företagsnamn i kontaktuppslaget: samma namnval som i sökningen', async () => {
+  override = falkopingOverride
+  assert.equal((await scb.getWorkplaceContact(1301))?.name, 'Exempelrestauranger AB (testdata)')
+  assert.equal((await scb.getWorkplaceContact(1302))?.name, '')
+  assert.equal((await scb.getWorkplaceContact(1306))?.name, '')
+  assert.equal((await scb.getWorkplaceContact(1304))?.name, 'Falköpings Pizzeria')
+  assert.equal((await scb.getWorkplaceContact(1303))?.name, 'SKÖVDE')
+})
+
+test('företagsnamn: märkning i leadkortet, sparat lead och AI-mejl utan påhittat namn', () => {
+  const base = { id: 'scb:1301', address: 'Agnestadsgatan 1, 521 40 Falköping', phone: '0515-10 00 00', website: '', email: null, rating: null, reviewCount: null,
+    googleMapsUrl: '', source: 'SCB:s företagsregister', sourceId: 'scb' as const, distanceKm: null, isBestMatch: false, matchReason: null, industry: 'Restaurangverksamhet' }
+  const text = (lead: object) => renderToStaticMarkup(createElement(LeadCard, { lead: lead as never })).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+  assert.match(text({ ...base, name: 'Exempelrestauranger AB', nameSource: 'legal' }), /Exempelrestauranger AB Juridiskt företagsnamn/)
+  assert.ok(!/Juridiskt företagsnamn/.test(text({ ...base, name: 'Falköpings Pizzeria', nameSource: 'workplace' })))
+  assert.match(text({ ...base, name: MISSING_COMPANY_NAME, nameSource: 'missing' }), /Företagsnamn saknas Agnestadsgatan 1/)
+
+  // Sparade leads får samma namn som sökresultatet
+  assert.equal(savedLeadPayload({ ...base, name: 'Exempelrestauranger AB', nameSource: 'legal' }).name, 'Exempelrestauranger AB')
+
+  // Leadkontext och prompt: reservtexten skickas aldrig som företagsnamn
+  const missing: LeadResult = { ...base, name: MISSING_COMPANY_NAME, nameSource: 'missing' }
+  const context = buildLeadContext(missing)
+  assert.ok(!context.includes(MISSING_COMPANY_NAME))
+  assert.match(context, /^- Agnestadsgatan 1, 521 40 Falköping/)
+  const prompt = buildSalesEmailPrompt({ ...EXAMPLE_DATA, prospectName: MISSING_COMPANY_NAME }, context)
+  assert.ok(!prompt.includes(MISSING_COMPANY_NAME))
+  assert.match(prompt, /- Company: Unknown – the company name is missing\. Never mention, guess or invent a company name/)
+  // Ett riktigt namn skickas som tidigare
+  const named = buildSalesEmailPrompt({ ...EXAMPLE_DATA, prospectName: 'Falköpings Pizzeria' }, buildLeadContext({ ...base, name: 'Falköpings Pizzeria' }))
+  assert.match(named, /- Company: Falköpings Pizzeria\n/)
+  assert.match(named, /- Falköpings Pizzeria \| Agnestadsgatan 1/)
 })

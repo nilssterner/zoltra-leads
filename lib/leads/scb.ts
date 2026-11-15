@@ -5,6 +5,7 @@ import { queryOne } from '@/lib/db'
 // Kommunernas ungefärliga mittpunkt [lat, lon] per kommunkod. Källa: Wikidata (CC0), P525 och P625, hämtad 2026-10-31.
 import KOMMUN_COORDS from '@/lib/leads/kommun-coords.json'
 import type { LeadResult } from '@/lib/types'
+import { isPlaceOnlyName, MISSING_COMPANY_NAME } from '@/lib/leads/companyName'
 import { matchesSizeFilter, sizeGroup, sizeRank, type SizeFilter } from '@/lib/leads/scbSize'
 
 // Adapter för SCB:s allmänna företagsregister (API v1, https://apiafr.scb.se/swagger/v1/swagger.json).
@@ -489,16 +490,37 @@ export async function getWorkplaceContact(cfarNr: number): Promise<{ phone: Cont
       : tel ? { value: tel, status: 'verified', source: 'scb', scope: 'workplace' } : { value: null, status: 'missing' },
     email: isBlocked(full.epostSparrTyp, epost) ? { value: null, status: 'blocked' }
       : mail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail) ? { value: mail, status: 'verified', source: 'scb', scope: 'workplace' } : { value: null, status: 'missing' },
-    // För matchning mot företagets webbplats (skickas inte vidare). Saknas arbetsställets benämning används
-    // den juridiska enhetens namn (samma reserv som i sökningen).
-    name: (full.ben ?? '').trim() || (full.peOrgNr
-      ? ((await scbGet<{ namn?: string }>(`/juridiskaenheter/${encodeURIComponent(full.peOrgNr)}`).catch(() => null))?.namn ?? '').trim()
-      : ''),
+    // För matchning mot företagets webbplats (skickas inte vidare). Samma namnval som i sökningen.
+    name: (await workplaceName(full, await workplacePlaces(full)))?.name ?? '',
     orgNr: full.peOrgNr ?? null,
     place: full.belagenhetsadress?.bPostOrt ?? null,
     street: full.belagenhetsadress?.bGatuAdress ?? null,
     postNr: validPostNr(full.belagenhetsadress?.bPostNr),
   }
+}
+
+/** Det juridiska namnet hos SCB, eller tomt om det saknas eller inte kan hämtas. */
+async function legalName(peOrgNr: string | undefined): Promise<string> {
+  if (!peOrgNr) return ''
+  return ((await scbGet<{ namn?: string }>(`/juridiskaenheter/${encodeURIComponent(peOrgNr)}`).catch(() => null))?.namn ?? '').trim()
+}
+
+/** Arbetsställets postort och kommunnamn (kodtabellen är cachad). */
+async function workplacePlaces(row: { belagenhetsadress?: BelagenhetsadressData }, kommunNamn?: Map<string, string>): Promise<string[]> {
+  const adr = row.belagenhetsadress
+  const names = kommunNamn ?? new Map((await codeTable('kommunkoder').catch(() => [] as KodData[])).map(r => [String(r.kod), r.klartext]))
+  return [adr?.bPostOrt ?? '', names.get(adr?.kommun ?? '') ?? ''].filter(Boolean)
+}
+
+/**
+ * Namnet på ett arbetsställe: benämningen, utom när den saknas eller bara är arbetsställets postort eller kommun
+ * ("FALKÖPING") – då det juridiska namnet, om uppslag tillåts. Null om inget tillförlitligt namn finns.
+ */
+export async function workplaceName(row: { ben?: string; peOrgNr?: string }, places: string[], lookup = true): Promise<{ name: string; nameSource: 'workplace' | 'legal' } | null> {
+  const ben = (row.ben ?? '').trim()
+  if (ben && !isPlaceOnlyName(ben, places)) return { name: ben, nameSource: 'workplace' }
+  const legal = lookup ? await legalName(row.peOrgNr) : ''
+  return legal && !isPlaceOnlyName(legal, places) ? { name: legal, nameSource: 'legal' } : null
 }
 
 /**
@@ -662,13 +684,10 @@ export async function searchScbWorkplaces(kommun: { kod: string; namn: string },
 
   // Telefon och e-post hämtas INTE här (ett anrop per arbetsställe) utan efter att resultatet visats,
   // via getWorkplaceContact – då visas resultatet snabbare och bara för de företag som visas.
+  const kommunNamn = new Map(kommuner.map(k => [k.kod, k.namn]))
   const leads: LeadResult[] = []
   for (const row of top) {
-    let name = (row.ben ?? '').trim()
-    if (!name && row.peOrgNr && Date.now() - started < DETAILS_DEADLINE_MS) {
-      const je = await scbGet<{ namn?: string }>(`/juridiskaenheter/${encodeURIComponent(row.peOrgNr)}`).catch(() => null)
-      name = je?.namn?.trim() ?? ''
-    }
+    const named = await workplaceName(row, await workplacePlaces(row, kommunNamn), Date.now() - started < DETAILS_DEADLINE_MS)
     const adr = row.belagenhetsadress
     const sniKod = row.primarNaringsgren?.naringsgren ?? ''
     const sniMatch = sni.find(s => sniKod.startsWith(s.kod))
@@ -676,7 +695,8 @@ export async function searchScbWorkplaces(kommun: { kod: string; namn: string },
     leads.push({
       id: `scb:${row.cfarNr}`,
       sourceId: 'scb',
-      name: name || 'Namn saknas i registret',
+      name: named?.name ?? MISSING_COMPANY_NAME,
+      nameSource: named?.nameSource ?? 'missing',
       address: workplaceAddress(adr),
       phone: '',
       website: '', // finns inte i SCB:s register

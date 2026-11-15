@@ -1,4 +1,5 @@
 import { LeadResult } from '@/lib/types'
+import { isMissingCompanyName, MISSING_COMPANY_NAME } from '@/lib/leads/companyName'
 
 interface LeadCardProps {
   lead: LeadResult
@@ -47,7 +48,13 @@ export default function LeadCard({ lead, onSelect, onSave, saved = false, onRetr
               Bästa matchningen
             </span>
           )}
-          <p className="text-sm font-semibold text-slate-900 truncate">{lead.name}</p>
+          {isMissingCompanyName(lead.name)
+            ? <p className="text-sm font-semibold italic text-slate-500 truncate">{MISSING_COMPANY_NAME}</p>
+            : <p className="text-sm font-semibold text-slate-900 truncate">{lead.name}</p>}
+          {scb && lead.nameSource === 'legal' && (
+            <span className="inline-block mt-0.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500"
+              title="Arbetsställets benämning i SCB:s register saknas eller är bara orten">Juridiskt företagsnamn</span>
+          )}
           <p className="text-xs text-slate-500 mt-0.5">{lead.address}</p>
           {scb && (lead.industry || lead.sizeClass) && (
             <p className="text-xs text-slate-600 mt-1">
