@@ -70,13 +70,19 @@ export const sizeSortLabel = (sort: SizeSort) => SIZE_SORTS.find(s => s.id === s
 /** Sorteringstexten ovanför resultatet för ett eget val, eller null för Standard (källans egen text gäller). */
 export function sizeSortResultLabel(sort: SizeSort): string | null {
   if (sort === 'standard') return null
-  return `Sorterade efter närmaste kommun, sedan ${sort === 'small' ? 'mindre' : 'större'} arbetsställen först och okänd storlek sist`
+  return sort === 'small'
+    ? 'Sorterade efter närmaste kommun, sedan mindre arbetsställen först, därefter 0 anställda och okänd storlek sist'
+    : 'Sorterade efter närmaste kommun, sedan större arbetsställen först och okänd storlek sist'
 }
 
-/** Storleksordning för "mindre" eller "större först". Okänd storlek hamnar sist i båda. */
+/**
+ * Storleksordning för "mindre" eller "större först". Okänd storlek hamnar sist i båda. I "mindre först" kommer
+ * arbetsställen med minst en anställd (1–4, 5–9 … 50+) före 0 anställda, som visas efter dem men före okänd storlek.
+ */
 export function compareSize(a: unknown, b: unknown, sort: 'small' | 'large'): number {
   const ca = sizeCode(a)
   const cb = sizeCode(b)
   if (ca === null || cb === null) return (ca === null ? 1 : 0) - (cb === null ? 1 : 0)
-  return sort === 'small' ? ca - cb : cb - ca
+  if (sort === 'large') return cb - ca
+  return (ca === 1 ? 1 : 0) - (cb === 1 ? 1 : 0) || ca - cb
 }

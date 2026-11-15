@@ -292,7 +292,7 @@ test('sorteringsval: validering, etiketter och text som inte påstår någon bed
   assert.equal(parseSizeSort('large'), 'large')
   for (const bad of [undefined, null, '', 'SMALL', 'relevans', 1, {}, ['small'], 'standard ']) assert.equal(parseSizeSort(bad), 'standard')
   assert.equal(sizeSortResultLabel('standard'), null)
-  assert.equal(sizeSortResultLabel('small'), 'Sorterade efter närmaste kommun, sedan mindre arbetsställen först och okänd storlek sist')
+  assert.equal(sizeSortResultLabel('small'), 'Sorterade efter närmaste kommun, sedan mindre arbetsställen först, därefter 0 anställda och okänd storlek sist')
   assert.equal(sizeSortResultLabel('large'), 'Sorterade efter närmaste kommun, sedan större arbetsställen först och okänd storlek sist')
   const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
   assert.ok(page.includes('Sorteringen påverkar vilka 20 företag som visas först. Storleken avser arbetsstället, inte hela företaget.'))
@@ -321,7 +321,7 @@ test('sorteringsval: standard oförändrad, mindre och större först med okänd
   const small = await search(other, { sizeSort: 'small' })
   const callsSmall = fetchCalls.length
   assert.deepEqual(small.data.leads.map(l => l.name), [
-    'Noll anställda', 'Liten A', 'Liten B', 'Mellan', 'Mellan ogiltigt postnummer', 'Stor', 'Mycket stor', 'Okänd storlek', 'Uppgift saknas'])
+    'Liten A', 'Liten B', 'Mellan', 'Mellan ogiltigt postnummer', 'Stor', 'Mycket stor', 'Noll anställda', 'Okänd storlek', 'Uppgift saknas'])
   assert.equal((small.data as { sizeSort?: string }).sizeSort, 'small')
   resetFetchCalls()
   scb.clearScbCache()
@@ -379,4 +379,24 @@ test('sorteringsval: sökkommunen behåller geografisk prioritet framför störr
   assert.equal(ids[ids.length - 1], 'scb:1201', 'Skövde efter Falköping trots större storlek')
   const small = await search(cookie, { leadIndustry: 'restaurang', searchCity: 'Falköping', searchRadiusKm: 50, sizeSort: 'small' })
   assert.equal(small.data.leads[small.data.leads.length - 1].id, 'scb:1201')
+})
+
+test('mindre först: 1–4 före 0 anställda före okänd storlek, före begränsningen till 20 – 0 anställda visas fortfarande', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'sortering-noll@example.se')
+  // 22 arbetsställen med 0 anställda (kod 1), två med 1–4 och en med okänd storlek
+  goteborg = single([
+    ...Array.from({ length: 22 }, (_, i) => ae(5200 + i, `Noll ${String(i).padStart(2, '0')}`, '1')),
+    ae(6201, 'Liten Ett', '2'), ae(6202, 'Liten Två', '2'), ae(6203, 'Okänd', undefined),
+  ])
+  const small = await search(cookie, { sizeSort: 'small' })
+  const names = small.data.leads.map(l => l.name)
+  assert.equal(names.length, 20)
+  assert.deepEqual(names.slice(0, 2), ['Liten Ett', 'Liten Två'], '1–4 anställda först, trots 22 med 0 anställda')
+  assert.deepEqual(names.slice(2), Array.from({ length: 18 }, (_, i) => `Noll ${String(i).padStart(2, '0')}`), '0 anställda visas efter dem')
+  assert.ok(!names.includes('Okänd'), 'okänd storlek sist (utanför de 20)')
+  // Utan begränsning: 0 anställda före okänd storlek
+  const other = await createVerifiedUser(authRoute, 'sortering-noll-2@example.se')
+  goteborg = single([ae(6301, 'Okänd', undefined), ae(6302, 'Noll', '1'), ae(6303, 'Femtio', '6'), ae(6304, 'Liten', '2')])
+  assert.deepEqual((await search(other, { sizeSort: 'small' })).data.leads.map(l => l.name), ['Liten', 'Femtio', 'Noll', 'Okänd'])
+  assert.equal(await credits('sortering-noll@example.se'), 10)
 })
