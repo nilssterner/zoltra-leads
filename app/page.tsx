@@ -4,7 +4,7 @@ import LeadForm from '@/components/LeadForm'
 import ResultCards from '@/components/ResultCards'
 import LeadCard from '@/components/LeadCard'
 import { sourcePolicy } from '@/lib/leads/sources'
-import { SIZE_FILTERS, DEFAULT_SIZE_FILTER, type SizeFilter } from '@/lib/leads/scbSize'
+import { SIZE_FILTERS, DEFAULT_SIZE_FILTER, SIZE_SORTS, DEFAULT_SIZE_SORT, parseSizeSort, sizeSortResultLabel, type SizeFilter, type SizeSort } from '@/lib/leads/scbSize'
 import { newSearchForm, defaultExcludedSni, branchPreviewQuery, missingSearchInput, suggestedSearchCity, replaceTerm, DEFAULT_SEARCH_RADIUS_KM } from '@/lib/newSearch'
 import { findSelectedLead, buildLeadContext, savedLeadPayload, enrichedAfterSave, applyContact, restoreSearchLeads, withoutSavedLead, prospectIndustryFor } from '@/lib/leads/selection'
 import SearchHistory, { searchLabel } from '@/components/SearchHistory'
@@ -105,6 +105,9 @@ export default function Home() {
   // SCB-läge (enligt branschförhandsvisningen): storleksfilter i stället för fritextpreciseringen
   const [scbMode, setScbMode] = useState(true)
   const [sizeFilter, setSizeFilter] = useState<SizeFilter>(DEFAULT_SIZE_FILTER)
+  const [sizeSort, setSizeSort] = useState<SizeSort>(DEFAULT_SIZE_SORT)
+  // Sorteringen som gav de visade SCB-resultaten (för texten ovanför listan)
+  const [resultSort, setResultSort] = useState<SizeSort>(DEFAULT_SIZE_SORT)
   // De visade resultaten kommer från ett begränsat urval (SCB-listan lästes inte helt)
   const [sampleLimited, setSampleLimited] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -381,6 +384,7 @@ export default function Home() {
     setLeadResults(restoreSearchLeads(data.results, data.contacts ?? {}))
     setLeadSummary(`${data.message} (sökning från ${new Date(data.createdAt).toLocaleDateString('sv-SE')})`)
     setSampleLimited(data.params?.truncated === true)
+    setResultSort(parseSizeSort(data.params?.sizeSort))
     setSourceUpdatedAt(null)
     setCurrentSearchId(data.id)
   }
@@ -496,7 +500,7 @@ export default function Home() {
           companyDescription: formData.companyDescription,
           productService: formData.productService,
           targetAudience: formData.targetAudience,
-          ...(scbMode ? { sizeClass: sizeFilter } : {}),
+          ...(scbMode ? { sizeClass: sizeFilter, sizeSort } : {}),
           ...(sniCodes?.length ? { sniCodes } : {}),
         }),
       })
@@ -510,6 +514,7 @@ export default function Home() {
       setLeadResults(hasLeads ? data.leads : [])
       setLeadSummary(data.message || null)
       setSampleLimited(data.truncated === true)
+      setResultSort(parseSizeSort(data.sizeSort))
       setSourceUpdatedAt(data.sourceUpdatedAt ?? null)
       setCurrentSearchId(data.searchId ?? null)
       if (data.searchId) void loadSearchHistory()
@@ -544,6 +549,7 @@ export default function Home() {
     setLeadSummary(null)
     setSampleLimited(false)
     setSizeFilter(DEFAULT_SIZE_FILTER)
+    setSizeSort(DEFAULT_SIZE_SORT)
     setSourceUpdatedAt(null)
     setCurrentSearchId(null)
     setSelectedLeadId(null)
@@ -953,6 +959,23 @@ export default function Home() {
                           ))}
                         </div>
                         <p id="search-size-hint" className="mt-1.5 text-xs text-slate-500">Antal anställda på arbetsstället enligt SCB. Uppgiften kan vara inaktuell, särskilt för företag med flera arbetsställen. Arbetsställen utan uppgift ingår bara i Alla storlekar.</p>
+                        <div role="group" aria-labelledby="search-sort-label" aria-describedby="search-sort-hint" className="mt-4">
+                          <p id="search-sort-label" className="block text-sm font-medium text-slate-800 mb-1.5">Sortering</p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {SIZE_SORTS.map(({ id, label }) => (
+                              <button
+                                key={id}
+                                type="button"
+                                aria-pressed={sizeSort === id}
+                                onClick={() => setSizeSort(id)}
+                                className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${sizeSort === id ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300 hover:border-slate-400 hover:bg-slate-50'}`}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                          <p id="search-sort-hint" className="mt-1.5 text-xs text-slate-500">Sorteringen påverkar vilka 20 företag som visas först. Storleken avser arbetsstället, inte hela företaget.</p>
+                        </div>
                       </div>
                     ) : (
                     <Field id="search-criteria" label="Vill du precisera sökningen? (valfritt)" hint="Till exempel storlek eller inriktning. Du behöver inte upprepa din målgrupp.">
@@ -1043,7 +1066,7 @@ export default function Home() {
                     )}
                     <div className="flex items-center justify-between mb-1">
                       <h3 className="text-sm font-semibold text-slate-900">Hittade leads</h3>
-                      <p className="text-xs text-slate-500">{sourcePolicy(leadResults[0].sourceId).sortLabel}</p>
+                      <p className="text-xs text-slate-500">{(leadResults[0].sourceId === 'scb' && sizeSortResultLabel(resultSort)) || sourcePolicy(leadResults[0].sourceId).sortLabel}</p>
                     </div>
                     {leadResults.map((lead, i) => (
                       <LeadCard key={lead.id || i} lead={lead} onSelect={handleSelectLead} onSave={handleSaveLead} saved={savedLeadIds.has(lead.id)} onRetryContact={retryContact} />

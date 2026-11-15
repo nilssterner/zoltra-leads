@@ -9,7 +9,7 @@ import { request, startTestDatabase, load, createVerifiedUser, PROJECT_ROOT, typ
 import { mockScbResponse } from '@/lib/mock/scb'
 import LeadCard from '@/components/LeadCard'
 import { searchLabel } from '@/components/SearchHistory'
-import { SIZE_FILTERS, matchesSizeFilter, parseSizeFilter, sizeGroup } from '@/lib/leads/scbSize'
+import { SIZE_FILTERS, SIZE_SORTS, matchesSizeFilter, parseSizeFilter, parseSizeSort, sizeGroup, sizeSortResultLabel } from '@/lib/leads/scbSize'
 import type * as ScbSearch from '@/lib/leads/scbSearch'
 import type * as AuthRoute from '@/app/api/auth/[...all]/route'
 import type * as FindLeadsRoute from '@/app/api/find-leads/route'
@@ -250,7 +250,7 @@ test('gränssnittet: storleksval ersätter preciseringen i SCB-läge, kommunbase
   assert.match(page, /\{scbMode \? \([\s\S]*SIZE_FILTERS\.map[\s\S]*\) : \([\s\S]*id="search-criteria"/)
   assert.match(page, /Antal anställda på arbetsstället enligt SCB\. Uppgiften kan vara inaktuell/)
   assert.match(page, /if \(data\?\.source\) setScbMode\(data\.source === 'scb'\)/)
-  assert.match(between('const handleFindLeads', 'const handleNewSearch'), /\.\.\.\(scbMode \? \{ sizeClass: sizeFilter \} : \{\}\)/)
+  assert.match(between('const handleFindLeads', 'const handleNewSearch'), /\.\.\.\(scbMode \? \{ sizeClass: sizeFilter, sizeSort \} : \{\}\)/)
   // Ny sökning återställer storleken; begränsat urval följer sökningen
   const reset = between('const handleNewSearch', 'const handleSelectLead')
   assert.ok(reset.includes('setSizeFilter(DEFAULT_SIZE_FILTER)') && reset.includes('setSampleLimited(false)'))
@@ -271,4 +271,112 @@ test('gränssnittet: storleksval ersätter preciseringen i SCB-läge, kommunbase
   // Sorteringen beskrivs som sortering, inte som AI-bedömning
   const sources = readFileSync(path.join(PROJECT_ROOT, 'lib/leads/sources.ts'), 'utf8')
   assert.match(sources, /sortLabel: 'Sorterade efter närmaste kommun, sedan 1–49 anställda, 50\+, 0 anställda och okänd storlek'/)
+})
+
+// Samma arbetsställen som i standardsorteringstestet ovan
+const SORT_ROWS = () => [
+  ae(7001, 'Okänd storlek', undefined),
+  ae(7002, 'Uppgift saknas', '0'),
+  ae(7003, 'Noll anställda', '1'),
+  ae(7004, 'Stor', '6'),
+  ae(7005, 'Liten B', '2'),
+  ae(7006, 'Liten A', '2'),
+  ae(7007, 'Mellan ogiltigt postnummer', '4', { bPostNr: '00000' }),
+  ae(7008, 'Mellan', '4'),
+  ae(7009, 'Mycket stor', '9'),
+]
+
+test('sorteringsval: validering, etiketter och text som inte påstår någon bedömning', () => {
+  assert.deepEqual(SIZE_SORTS.map(s => s.label), ['Standard', 'Mindre arbetsställen först', 'Större arbetsställen först'])
+  assert.equal(parseSizeSort('small'), 'small')
+  assert.equal(parseSizeSort('large'), 'large')
+  for (const bad of [undefined, null, '', 'SMALL', 'relevans', 1, {}, ['small'], 'standard ']) assert.equal(parseSizeSort(bad), 'standard')
+  assert.equal(sizeSortResultLabel('standard'), null)
+  assert.equal(sizeSortResultLabel('small'), 'Sorterade efter närmaste kommun, sedan mindre arbetsställen först och okänd storlek sist')
+  assert.equal(sizeSortResultLabel('large'), 'Sorterade efter närmaste kommun, sedan större arbetsställen först och okänd storlek sist')
+  const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
+  assert.ok(page.includes('Sorteringen påverkar vilka 20 företag som visas först. Storleken avser arbetsstället, inte hela företaget.'))
+  const sortUi = page.slice(page.indexOf('id="search-sort-label"'), page.indexOf('id="search-sort-hint"') + 200)
+  assert.doesNotMatch(sortUi, /AI|relevans|behov|passar/i)
+  // Ny sökning återställer valet; texten ovanför resultatet följer sökningen som gav det
+  assert.match(page, /setSizeSort\(DEFAULT_SIZE_SORT\)/)
+  assert.match(page, /setResultSort\(parseSizeSort\(data\.sizeSort\)\)/)
+  assert.match(page, /setResultSort\(parseSizeSort\(data\.params\?\.sizeSort\)\)/)
+})
+
+test('sorteringsval: standard oförändrad, mindre och större först med okänd storlek sist, samma krediter och anrop', async () => {
+  const email = 'sortering-val@example.se'
+  const cookie = await createVerifiedUser(authRoute, email)
+  goteborg = single(SORT_ROWS())
+  const standard = await search(cookie)
+  const explicit = await search(cookie, { sizeSort: 'standard' })
+  const expectedStandard = ['Mellan', 'Liten A', 'Liten B', 'Mellan ogiltigt postnummer', 'Mycket stor', 'Stor', 'Noll anställda', 'Okänd storlek', 'Uppgift saknas']
+  assert.deepEqual(standard.data.leads.map(l => l.name), expectedStandard)
+  assert.deepEqual(explicit.data.leads, standard.data.leads, 'standard ger exakt samma resultat som utan val')
+  assert.equal(await credits(email), 20)
+
+  const other = await createVerifiedUser(authRoute, 'sortering-val-2@example.se')
+  resetFetchCalls()
+  scb.clearScbCache()
+  const small = await search(other, { sizeSort: 'small' })
+  const callsSmall = fetchCalls.length
+  assert.deepEqual(small.data.leads.map(l => l.name), [
+    'Noll anställda', 'Liten A', 'Liten B', 'Mellan', 'Mellan ogiltigt postnummer', 'Stor', 'Mycket stor', 'Okänd storlek', 'Uppgift saknas'])
+  assert.equal((small.data as { sizeSort?: string }).sizeSort, 'small')
+  resetFetchCalls()
+  scb.clearScbCache()
+  const large = await search(other, { sizeSort: 'large' })
+  assert.deepEqual(large.data.leads.map(l => l.name), [
+    'Mycket stor', 'Stor', 'Mellan', 'Mellan ogiltigt postnummer', 'Liten A', 'Liten B', 'Noll anställda', 'Okänd storlek', 'Uppgift saknas'])
+  assert.equal(fetchCalls.length, callsSmall, 'inga extra SCB-anrop för sorteringen')
+  assert.ok(fetchCalls.every(u => u.startsWith(SCB)), 'ingen AI eller annan tjänst')
+  // Samma arbetsställen i alla tre – sorteringen tar inte bort något
+  for (const d of [small.data, large.data]) assert.deepEqual(d.leads.map(l => l.id).sort(), standard.data.leads.map(l => l.id).sort())
+  assert.equal(await credits('sortering-val-2@example.se'), 20, '10 krediter per sökning som tidigare')
+
+  // Sparad i historiken och visas i listan; standard sparas inte som eget värde
+  const stored = (await db.query<{ params: Record<string, unknown> }>('SELECT params FROM lead_searches WHERE id = $1', [large.data.searchId])).rows[0].params
+  assert.equal(stored.sizeSort, 'large')
+  const storedStd = (await db.query<{ params: Record<string, unknown> }>('SELECT params FROM lead_searches WHERE id = $1', [standard.data.searchId])).rows[0].params
+  assert.ok(!('sizeSort' in storedStd))
+  const summary = { id: 'x', createdAt: '', message: '', count: 1, params: { leadIndustry: 'restaurang', searchCity: 'Göteborg', searchRadiusKm: 10, branches: [], sizeSort: 'small' as const } }
+  assert.equal(searchLabel(summary), 'restaurang · Göteborg · Mindre arbetsställen först')
+})
+
+test('sorteringsval: sker före begränsningen till 20, tillsammans med storleksfiltret, och ogiltigt värde blir standard', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'sortering-fore@example.se')
+  // 22 arbetsställen med 10–19 anställda och två med 1–4: i standard och "större först" når de små inte de 20 första
+  goteborg = single([
+    ...Array.from({ length: 22 }, (_, i) => ae(5100 + i, `Mellan ${String(i).padStart(2, '0')}`, '4')),
+    ae(6101, 'Liten Ett', '2'), ae(6102, 'Liten Två', '2'),
+  ])
+  const standard = await search(cookie)
+  assert.equal(standard.data.leads.length, 20)
+  assert.ok(!standard.data.leads.some(l => l.name.startsWith('Liten')))
+  const small = await search(cookie, { sizeSort: 'small' })
+  assert.equal(small.data.leads.length, 20)
+  assert.deepEqual(small.data.leads.slice(0, 2).map(l => l.name), ['Liten Ett', 'Liten Två'], 'sorteringen före begränsningen till 20')
+
+  const other = await createVerifiedUser(authRoute, 'sortering-fore-2@example.se')
+  // Storleksfiltret gäller oförändrat med sorteringsvalet
+  const filtered = await search(other, { sizeClass: '1-9', sizeSort: 'large' })
+  assert.deepEqual(filtered.data.leads.map(l => l.name), ['Liten Ett', 'Liten Två'])
+  assert.equal(filtered.data.sizeClass, '1-9')
+  // Ogiltigt värde: standardordningen, ingen avvisning och samma debitering
+  const bad = await search(other, { sizeSort: { $ne: 1 } })
+  assert.equal(bad.status, 200)
+  assert.deepEqual(bad.data.leads.map(l => l.name), standard.data.leads.map(l => l.name))
+  assert.equal((bad.data as { sizeSort?: string }).sizeSort, 'standard')
+  assert.equal(await credits('sortering-fore-2@example.se'), 20)
+})
+
+test('sorteringsval: sökkommunen behåller geografisk prioritet framför större arbetsställen i grannkommuner', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'sortering-geo@example.se')
+  // Testdata: Falköping (5–9 anställda) och Skövde ca 30 km bort (20–49 anställda)
+  const large = await search(cookie, { leadIndustry: 'restaurang', searchCity: 'Falköping', searchRadiusKm: 50, sizeSort: 'large' })
+  const ids = large.data.leads.map(l => l.id)
+  assert.ok(ids.includes('scb:1201'), 'grannkommunen ingår')
+  assert.equal(ids[ids.length - 1], 'scb:1201', 'Skövde efter Falköping trots större storlek')
+  const small = await search(cookie, { leadIndustry: 'restaurang', searchCity: 'Falköping', searchRadiusKm: 50, sizeSort: 'small' })
+  assert.equal(small.data.leads[small.data.leads.length - 1].id, 'scb:1201')
 })

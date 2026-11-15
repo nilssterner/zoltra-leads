@@ -7,13 +7,13 @@ import { findKommun, findNaringsgrenar, interpretNaringsgrenar, resolveNaringsgr
 import { callCounter, logApiCosts, costMode } from '@/lib/apiCosts'
 import { saveLeadSearch } from '@/lib/leadSearches'
 import { issueContactGrant } from '@/lib/leads/contactGrant'
-import { parseSizeFilter, sizeFilterLabel, type SizeFilter } from '@/lib/leads/scbSize'
+import { parseSizeFilter, parseSizeSort, sizeFilterLabel, type SizeFilter } from '@/lib/leads/scbSize'
 
 // Leadsökning mot SCB:s företagsregister med samma kreditregler som Google Places-sökningen:
 // 10 krediter dras bara när en sökning faktiskt genomförs och återförs vid tekniska fel.
 // Rate limiting, lås och inloggning hanteras av /api/find-leads innan detta anropas.
 
-interface Body { leadIndustry?: string; searchCity?: string; targetAudience?: string; sniCodes?: unknown; searchRadiusKm?: number; sizeClass?: unknown }
+interface Body { leadIndustry?: string; searchCity?: string; targetAudience?: string; sniCodes?: unknown; searchRadiusKm?: number; sizeClass?: unknown; sizeSort?: unknown }
 
 // Hela sökningen avslutas här, före maxDuration i /api/find-leads (120 s). Annars kan plattformen (t.ex. Vercel)
 // avbryta anropet innan krediterna återförts. ZOLTRA_SCB_SEARCH_DEADLINE_MS används bara i tester.
@@ -102,6 +102,7 @@ async function search(userId: string, body: Body): Promise<NextResponse> {
     .split(/,| och | eller | & |\/|;/i).map(t => t.trim()).filter(Boolean).slice(0, 5)
   const city = body.searchCity?.trim()
   const size = parseSizeFilter(body.sizeClass)
+  const sort = parseSizeSort(body.sizeSort)
   if (!terms.length) return fail('Ange vilka kunder du vill nå eller vilka branscher du vill söka efter.', 400)
   if (!city) return fail('Ange i vilken stad du vill hitta kunder.', 400)
   if (hasMultiplePlaces(city)) return fail(MULTIPLE_CITIES_ERROR, 400)
@@ -152,7 +153,7 @@ async function search(userId: string, body: Body): Promise<NextResponse> {
     // Radien används för närliggande kommuner ("100+ km" räknas som 150 km)
     const radius = Math.min(Math.max(Number(body.searchRadiusKm) || 0, 0), 150)
     const { leads, truncated, kommuner = [], updatedAt } = await withDeadline(
-      searchScbWorkplaces(kommun, sni, radius, size).then(async r => ({ ...r, updatedAt: await registerUpdatedAt() })),
+      searchScbWorkplaces(kommun, sni, radius, size, sort).then(async r => ({ ...r, updatedAt: await registerUpdatedAt() })),
       deadlineAt - Date.now()
     )
     const others = kommuner.slice(1).map(k => k.namn)
@@ -163,11 +164,11 @@ async function search(userId: string, body: Body): Promise<NextResponse> {
     // Sökhistorik (om källans policy tillåter lagring) – ett fel här påverkar inte sökningen
     const searchId = await saveLeadSearch(userId, 'scb', {
       leadIndustry: terms.join(', '), searchCity: city, searchRadiusKm: radius, branches: sni.map(({ kod, namn }) => ({ kod, namn })),
-      sizeClass: size, truncated,
+      sizeClass: size, sizeSort: sort, truncated,
     }, message, leads)
     // Behörighet för kontaktuppslagen, oberoende av sökhistoriken
     const contactGrant = issueContactGrant(userId, leads.map(l => l.id))
-    return NextResponse.json({ leads, message, isMock: false, quota: reserved.quota, source: 'scb', sourceUpdatedAt: updatedAt, branches: sni, searchId, contactGrant, sizeClass: size, truncated })
+    return NextResponse.json({ leads, message, isMock: false, quota: reserved.quota, source: 'scb', sourceUpdatedAt: updatedAt, branches: sni, searchId, contactGrant, sizeClass: size, sizeSort: sort, truncated })
   } catch (err) {
     if (err instanceof SearchTimeoutError) {
       console.error('[zoltra] SCB-sökningen avbröts efter tidsgränsen', { radius: body.searchRadiusKm, branscher: sni.length })

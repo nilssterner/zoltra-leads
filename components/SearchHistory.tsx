@@ -1,5 +1,5 @@
 import type { LeadSearchSummary } from '@/lib/leadSearches'
-import { parseSizeFilter, sizeFilterLabel } from '@/lib/leads/scbSize'
+import { parseSizeFilter, parseSizeSort, sizeFilterLabel, sizeSortLabel } from '@/lib/leads/scbSize'
 
 interface SearchHistoryProps {
   searches: LeadSearchSummary[]
@@ -12,7 +12,8 @@ interface SearchHistoryProps {
 
 /** Visningsnamn för en sparad sökning: bransch och ort */
 export const searchLabel = (s: LeadSearchSummary) => [s.params.leadIndustry, s.params.searchCity,
-  s.params.sizeClass && s.params.sizeClass !== 'all' ? sizeFilterLabel(parseSizeFilter(s.params.sizeClass)) : ''].filter(Boolean).join(' · ')
+  s.params.sizeClass && s.params.sizeClass !== 'all' ? sizeFilterLabel(parseSizeFilter(s.params.sizeClass)) : '',
+  s.params.sizeSort && s.params.sizeSort !== 'standard' ? sizeSortLabel(parseSizeSort(s.params.sizeSort)) : ''].filter(Boolean).join(' · ')
 
 // Tidigare sökningar (30 dagar) i steget Hitta leads. Att öppna en sökning kostar inga krediter och gör inga nya anrop.
 export default function SearchHistory({ searches, onOpen, onDelete, currentId, busyId }: SearchHistoryProps) {

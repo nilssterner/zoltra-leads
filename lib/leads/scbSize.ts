@@ -48,3 +48,35 @@ export function sizeGroup(anstKl: unknown): number {
 
 /** Storleksklassen för sortering inom en grupp (större först); okänd storlek blir 0. */
 export const sizeRank = (anstKl: unknown) => sizeCode(anstKl) ?? 0
+
+/** Sorteringsval i SCB-sökningen. Standard är den tidigare ordningen; de andra sorterar på arbetsställets storleksklass. */
+export type SizeSort = 'standard' | 'small' | 'large'
+
+export const SIZE_SORTS: { id: SizeSort; label: string }[] = [
+  { id: 'standard', label: 'Standard' },
+  { id: 'small', label: 'Mindre arbetsställen först' },
+  { id: 'large', label: 'Större arbetsställen först' },
+]
+
+export const DEFAULT_SIZE_SORT: SizeSort = 'standard'
+
+/** Okända värden blir Standard. */
+export function parseSizeSort(value: unknown): SizeSort {
+  return SIZE_SORTS.find(s => s.id === value)?.id ?? DEFAULT_SIZE_SORT
+}
+
+export const sizeSortLabel = (sort: SizeSort) => SIZE_SORTS.find(s => s.id === sort)!.label
+
+/** Sorteringstexten ovanför resultatet för ett eget val, eller null för Standard (källans egen text gäller). */
+export function sizeSortResultLabel(sort: SizeSort): string | null {
+  if (sort === 'standard') return null
+  return `Sorterade efter närmaste kommun, sedan ${sort === 'small' ? 'mindre' : 'större'} arbetsställen först och okänd storlek sist`
+}
+
+/** Storleksordning för "mindre" eller "större först". Okänd storlek hamnar sist i båda. */
+export function compareSize(a: unknown, b: unknown, sort: 'small' | 'large'): number {
+  const ca = sizeCode(a)
+  const cb = sizeCode(b)
+  if (ca === null || cb === null) return (ca === null ? 1 : 0) - (cb === null ? 1 : 0)
+  return sort === 'small' ? ca - cb : cb - ca
+}

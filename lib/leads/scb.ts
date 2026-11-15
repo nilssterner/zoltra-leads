@@ -6,7 +6,7 @@ import { queryOne } from '@/lib/db'
 import KOMMUN_COORDS from '@/lib/leads/kommun-coords.json'
 import type { LeadResult } from '@/lib/types'
 import { isPlaceOnlyName, MISSING_COMPANY_NAME } from '@/lib/leads/companyName'
-import { matchesSizeFilter, sizeGroup, sizeRank, type SizeFilter } from '@/lib/leads/scbSize'
+import { compareSize, matchesSizeFilter, sizeGroup, sizeRank, type SizeFilter, type SizeSort } from '@/lib/leads/scbSize'
 
 // Adapter för SCB:s allmänna företagsregister (API v1, https://apiafr.scb.se/swagger/v1/swagger.json).
 // Endast server: nyckeln läses från SCB_API_KEY och skickas i headern X-API-Key.
@@ -607,7 +607,7 @@ export async function kommunerWithinRadius(kommun: { kod: string; namn: string }
  * Arbetsställen i kommunen (och närliggande kommuner inom radien) inom valda näringsgrenar.
  * size: storleksfiltret tillämpas på de redan hämtade raderna, före urvalet av de 20 (inga extra anrop).
  */
-export async function searchScbWorkplaces(kommun: { kod: string; namn: string }, sni: { kod: string; namn: string }[], radiusKm = 0, size: SizeFilter = 'all'): Promise<ScbSearchResult> {
+export async function searchScbWorkplaces(kommun: { kod: string; namn: string }, sni: { kod: string; namn: string }[], radiusKm = 0, size: SizeFilter = 'all', sort: SizeSort = 'standard'): Promise<ScbSearchResult> {
   const sniText = new Map(sni.map(s => [s.kod, s.namn]))
   const matchesSni = (r: AePartialData) => sni.some(s => (r.primarNaringsgren?.naringsgren ?? '').startsWith(s.kod))
   const kommuner = await kommunerWithinRadius(kommun, radiusKm)
@@ -674,6 +674,12 @@ export async function searchScbWorkplaces(kommun: { kod: string; namn: string },
     seen.add(key)
     return true
   })
+  // Användarens sorteringsval ändrar bara ordningen, före begränsningen till 20: närmast först som ovan, sedan
+  // arbetsställets storleksklass (okänd sist), giltig adress och namn. Dubblettvalet ovan påverkas inte.
+  if (sort !== 'standard') {
+    distinct.sort((a, b) => kmOf(a) - kmOf(b) || compareSize(a.anstKl, b.anstKl, sort) || addressRank(a) - addressRank(b)
+      || (a.ben ?? '').localeCompare(b.ben ?? '', 'sv') || a.cfarNr - b.cfarNr)
+  }
   const top = distinct.slice(0, MAX_RESULTS)
   // Antal arbetsställen per företag i sökområdet (bara säkra organisationsnummer)
   const workplacesPerOrg = new Map<string, number>()
