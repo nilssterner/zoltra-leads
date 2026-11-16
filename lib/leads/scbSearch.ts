@@ -3,7 +3,7 @@ import type { Reservation } from '@/lib/usage'
 import { checkAvailable, reserveUsage, refundUsage, getUserQuota, serviceUnavailable } from '@/lib/usage'
 import { suggestIndustries, hasMultiplePlaces, MULTIPLE_CITIES_ERROR } from '@/lib/searchSuggestions'
 import { randomUUID } from 'crypto'
-import { findKommun, findNaringsgrenar, interpretNaringsgrenar, resolveNaringsgrenar, registerUpdatedAt, searchScbWorkplaces, ScbError, scbUsesMock } from '@/lib/leads/scb'
+import { findKommun, findNaringsgrenar, interpretNaringsgrenar, resolveNaringsgrenar, registerUpdatedAt, searchScbWorkplaces, ScbError, scbUsesMock, scbErrorKind, runWithScbDeadline } from '@/lib/leads/scb'
 import { callCounter, logApiCosts, costMode } from '@/lib/apiCosts'
 import { saveLeadSearch } from '@/lib/leadSearches'
 import { issueContactGrant } from '@/lib/leads/contactGrant'
@@ -53,10 +53,25 @@ export function searchMessage(count: number, area: string, size: SizeFilter, tru
 
 const fail = (error: string, status: number) => NextResponse.json({ leads: [], error, isMock: false }, { status })
 
-function scbUnavailable(err: unknown) {
-  // Säker felinformation: status, sökväg (koder, ingen nyckel), feltyp och SCB:s felbesked
-  if (err instanceof ScbError) console.error('[zoltra] SCB-fel:', { status: err.status, message: err.message, path: err.path, detail: err.detail })
-  else console.error('[zoltra] SCB-sökning misslyckades:', err)
+/** SCB:s 429 eller Zoltras egen kö (som också väntar ut SCB:s paus) */
+const isRateLimited = (err: unknown) => ['rate_limited', 'throttled'].includes(scbErrorKind(err)) && (err as ScbError).status === 429
+
+/**
+ * refunded: false när en reservation fanns men inte kunde återföras – då lovas inget om krediterna.
+ * Utan reservation (fel före reservationen) har inget dragits.
+ */
+function scbUnavailable(err: unknown, refunded = true) {
+  // Säker felinformation: status, feltyp, Retry-After, sökväg (koder, ingen nyckel; organisationsnummer tas bort) och SCB:s felbesked
+  if (err instanceof ScbError) {
+    console.error('[zoltra] SCB-fel:', { status: err.status, kind: scbErrorKind(err), retryAfterSec: err.retryAfterSec, message: err.message,
+      path: err.path.replace(/\/juridiskaenheter\/[^/?]+/, '/juridiskaenheter/*'), detail: err.detail })
+  } else console.error('[zoltra] SCB-sökning misslyckades:', err)
+  if (isRateLimited(err)) {
+    if (!refunded) console.error('[zoltra] SCB begränsade anropen: krediterna kunde inte återföras')
+    return fail(refunded
+      ? 'SCB begränsar antalet anrop just nu. Försök igen senare. Inga krediter eller leadsökningar har dragits.'
+      : 'SCB begränsar antalet anrop just nu. Försök igen senare. Krediterna kunde inte återföras automatiskt. Kontakta oss så rättar vi det.', 503)
+  }
   return fail('SCB:s företagsregister svarar inte just nu. Försök igen om en stund.', 503)
 }
 
@@ -87,7 +102,8 @@ export async function searchLeadsScb(userId: string, body: Body): Promise<NextRe
   const counter = { calls: 0 }
   return callCounter.run(counter, async () => {
     try {
-      return await search(userId, body)
+      // Sökningens tidsgräns styr om ett nytt försök efter 429 från SCB ryms
+      return await runWithScbDeadline(Date.now() + searchDeadlineMs(), () => search(userId, body))
     } finally {
       // Riktiga SCB-anrop märks inte som mock även om Google/Claude är mockade
       const mode = scbUsesMock() ? 'mock' : costMode() === 'mock' ? 'live_test' : costMode()
@@ -179,6 +195,11 @@ async function search(userId: string, body: Body): Promise<NextResponse> {
       }
       console.error('[zoltra] SCB-sökningen avbröts: krediterna kunde inte återföras', { userId })
       return fail('Sökningen tog för lång tid och avbröts. Krediterna kunde inte återföras automatiskt. Kontakta oss så rättar vi det.', 504)
+    }
+    if (isRateLimited(err)) {
+      // Återförs före beskedet, så att beskedet om krediterna följer databasens bekräftelse
+      settled = true
+      return scbUnavailable(err, await refundUsage(reserved.reservation))
     }
     return scbUnavailable(err)
   } finally {

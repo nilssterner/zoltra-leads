@@ -2,6 +2,7 @@ import { isMockMode } from '@/lib/mockMode'
 import { mockScbResponse } from '@/lib/mock/scb'
 import { callCounter } from '@/lib/apiCosts'
 import { queryOne } from '@/lib/db'
+import { AsyncLocalStorage } from 'async_hooks'
 // Kommunernas ungefärliga mittpunkt [lat, lon] per kommunkod. Källa: Wikidata (CC0), P525 och P625, hämtad 2026-10-31.
 import KOMMUN_COORDS from '@/lib/leads/kommun-coords.json'
 import type { LeadResult } from '@/lib/types'
@@ -34,6 +35,12 @@ const DETAILS_DEADLINE_MS = 80_000
 const GLOBAL_SPACING_MS = 300
 // Längre väntan i kön än så här ger ett tillfälligt fel i stället för ett sent anrop
 const GLOBAL_MAX_WAIT_MS = 10_000
+// 429 från SCB: väntetid när Retry-After saknas, och högst ett nytt försök (bara i en sökning, bara om väntan är
+// högst RATE_LIMIT_MAX_RETRY_WAIT_MS och minst RETRY_MARGIN_MS av sökningens tidsgräns återstår efter väntan)
+const RATE_LIMIT_DEFAULT_WAIT_SEC = 5
+// Under GLOBAL_MAX_WAIT_MS, så att det nya försöket får en plats i kön efter pausen
+const RATE_LIMIT_MAX_RETRY_WAIT_MS = 8_000
+const RETRY_MARGIN_MS = 15_000
 
 export class ScbError extends Error {
   /** status 0 = inget HTTP-svar (tidsgräns eller nätverksfel). path innehåller aldrig nyckeln. */
@@ -96,6 +103,8 @@ interface KodData { kod: string | number; klartext: string }
 // ─── Transport ──────────────────────────────────────────────────────────────
 
 let nextSlot = 0
+// Till och med denna tid har SCB bett oss vänta (429) – lokalt i processen; den gemensamma pausen ligger i databasen
+let pausedUntil = 0
 /** Högst ett anrop per intervall i denna process (SCB tillåter 5/s per nyckel). Gäller inte mellan instanser. */
 async function throttle(): Promise<void> {
   const interval = Number(process.env.ZOLTRA_SCB_MIN_INTERVAL_MS ?? 220)
@@ -140,7 +149,63 @@ async function globalSlot(): Promise<void> {
   if (waitMs > 0) await new Promise(resolve => setTimeout(resolve, waitMs))
 }
 
+/**
+ * Gemensam paus efter 429: nästa lediga tid i den gemensamma kön flyttas fram, så att alla serverinstanser som delar
+ * databasen väntar (instanser med en annan databas, t.ex. en annan miljö, påverkas inte). Även den lokala kön pausas.
+ */
+async function pauseScb(sec: number): Promise<void> {
+  const until = Date.now() + sec * 1000
+  pausedUntil = Math.max(pausedUntil, until)
+  nextSlot = Math.max(nextSlot, until)
+  if (Number(process.env.ZOLTRA_SCB_MIN_INTERVAL_MS ?? 220) <= 0) return
+  await queryOne(
+    `INSERT INTO api_rate_limits (key, window_start, count) VALUES ('scb:slot', clock_timestamp() + $1::interval, 1)
+     ON CONFLICT (key) DO UPDATE SET window_start = GREATEST(api_rate_limits.window_start, clock_timestamp() + $1::interval)`,
+    [`${sec} seconds`]
+  ).catch(err => console.error('[zoltra] SCB-paus kunde inte sparas:', (err as { code?: string })?.code ?? (err as Error)?.name ?? 'okänt fel'))
+}
+
+// Sökningens tidsgräns (epoch ms) för ett eventuellt nytt försök efter 429. Utanför en sökning görs inget nytt försök.
+const searchDeadline = new AsyncLocalStorage<number>()
+export function runWithScbDeadline<T>(deadlineAt: number, work: () => Promise<T>): Promise<T> {
+  return searchDeadline.run(deadlineAt, work)
+}
+
+/** Väntetid i ms före det enda nya försöket efter 429, eller null när inget nytt försök ska göras. */
+export function rateLimitRetryDelayMs(retryAfterSec: number | null, deadlineAt: number | undefined, now = Date.now()): number | null {
+  if (deadlineAt === undefined) return null
+  const waitMs = (retryAfterSec ?? RATE_LIMIT_DEFAULT_WAIT_SEC) * 1000
+  return waitMs <= RATE_LIMIT_MAX_RETRY_WAIT_MS && now + waitMs + RETRY_MARGIN_MS <= deadlineAt ? waitMs : null
+}
+
+/** Retry-After i sekunder (heltal eller HTTP-datum), avrundat uppåt och minst 1. Null om headern saknas eller är ogiltig. */
+function parseRetryAfter(header: string | null): number | null {
+  const value = header?.trim()
+  if (!value) return null
+  const sec = /^\d+$/.test(value) ? Number(value) : (Date.parse(value) - Date.now()) / 1000
+  return Number.isFinite(sec) ? Math.max(1, Math.ceil(sec)) : null
+}
+
+/** Sökväg för loggar: organisationsnummer (kan vara personnummer för enskild firma) tas bort */
+const safePath = (path: string) => path.replace(/\/juridiskaenheter\/[^/?]+/, '/juridiskaenheter/*')
+
 export async function scbGet<T>(path: string): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await scbGetOnce<T>(path)
+    } catch (err) {
+      if (!(err instanceof ScbError) || err.status !== 429 || err.path === THROTTLE_PATH) throw err
+      const waitSec = err.retryAfterSec ?? RATE_LIMIT_DEFAULT_WAIT_SEC
+      await pauseScb(waitSec)
+      const delay = attempt === 0 ? rateLimitRetryDelayMs(err.retryAfterSec, searchDeadline.getStore()) : null
+      console.warn('[zoltra] SCB 429:', { status: 429, kind: 'rate_limited', retryAfterSec: err.retryAfterSec, pauseSec: waitSec, attempt: attempt + 1, retry: delay !== null, path: safePath(path) })
+      if (delay === null) throw err
+      // Det nya försöket tar en ny plats i kön efter pausen, så samtidiga anrop försöker inte igen samtidigt
+    }
+  }
+}
+
+async function scbGetOnce<T>(path: string): Promise<T> {
   const counter = callCounter.getStore()
   if (counter) counter.calls++
   let res: Response
@@ -150,6 +215,8 @@ export async function scbGet<T>(path: string): Promise<T> {
     const key = process.env.SCB_API_KEY
     if (!key) throw new ScbError(0, 'SCB_API_KEY saknas')
     await throttle()
+    // Ett anrop som redan väntade i kön när SCB svarade 429 väntar ut pausen och tar en ny plats i kön
+    if (pausedUntil > Date.now()) await throttle()
     const timeoutMs = path.includes('limit=') ? LIST_TIMEOUT_MS : DEFAULT_TIMEOUT_MS
     res = await fetch(`${SCB_BASE_URL}${path}`, {
       headers: { 'X-API-Key': key, Accept: 'application/json' },
@@ -162,9 +229,8 @@ export async function scbGet<T>(path: string): Promise<T> {
   if (!res.ok) {
     // SCB:s felbesked (ProblemDetails: title/detail) – innehåller inga nycklar
     const problem = await res.json().catch(() => null) as { title?: string; detail?: string } | null
-    const retryAfter = Number(res.headers.get('retry-after'))
     throw new ScbError(res.status, `SCB svarade ${res.status}`, path, [problem?.title, problem?.detail].filter(Boolean).join(': ').slice(0, 200),
-      Number.isFinite(retryAfter) && retryAfter > 0 ? Math.ceil(retryAfter) : null)
+      parseRetryAfter(res.headers.get('retry-after')))
   }
   return res.json() as Promise<T>
 }
@@ -187,7 +253,7 @@ async function codeTable(name: string): Promise<KodData[]> {
   return list
 }
 
-export function clearScbCache() { codeTables.clear(); nextSlot = 0; registerUpdated = null }
+export function clearScbCache() { codeTables.clear(); nextSlot = 0; pausedUntil = 0; registerUpdated = null }
 
 const normalize = (s: string) => s.toLowerCase().normalize('NFC').replace(/é/g, 'e').replace(/\bkaf/g, 'caf').replace(/\s+kommun$/, '').trim()
 // Enkel stamning av svenska plural-/bestämda former ("restauranger" → "restaurang")

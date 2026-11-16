@@ -127,7 +127,7 @@ test('exakt en återföring: tidigare förbrukning påverkas aldrig, och ingen a
   assert.deepEqual([empty.data.quota?.creditsUsed, empty.data.quota?.leadSearchesUsed], [10, 1])
   assert.deepEqual(await usage(email), { credits: 10, searches: 1 }, 'bara den tomma sökningens reservation återförs')
 
-  // I koden: reservationen markeras som hanterad innan varje egen återföring (0 resultat och tidsgräns),
+  // I koden: reservationen markeras som hanterad innan varje egen återföring (0 resultat, tidsgräns och 429),
   // och finally återför bara ohanterade reservationer
   const source = readFileSync(path.join(PROJECT_ROOT, 'lib/leads/scbSearch.ts'), 'utf8')
   const body = source.slice(source.indexOf('let settled = false'))
@@ -135,7 +135,9 @@ test('exakt en återföring: tidigare förbrukning påverkas aldrig, och ingen a
   const timeout = body.slice(body.indexOf('if (err instanceof SearchTimeoutError)'))
   assert.ok(timeout.indexOf('settled = true') < timeout.indexOf('refundUsage('), 'hanterad före återföringen vid tidsgräns')
   assert.match(body, /\} finally \{\s*if \(!settled\) await refundUsage\(reserved\.reservation\)\s*\}/)
-  assert.equal((source.match(/refundUsage\(/g) ?? []).length, 3, 'bara i emptyResult, vid tidsgräns och i finally')
+  const limited = body.slice(body.indexOf('if (isRateLimited(err))'))
+  assert.ok(limited.indexOf('settled = true') < limited.indexOf('refundUsage('), 'hanterad före återföringen vid 429')
+  assert.equal((source.match(/refundUsage\(/g) ?? []).length, 4, 'bara i emptyResult, vid tidsgräns, vid 429 och i finally')
 })
 
 test('misslyckad återföring: inget påstående om att krediterna återförts, felet loggas', async () => {

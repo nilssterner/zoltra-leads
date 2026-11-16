@@ -255,11 +255,12 @@ test('SCB-fel (429, 401, 500, saknad nyckel) ger 503 och krediterna återförs',
   const cookie = await createVerifiedUser(authRoute, 'scb-fel@example.se')
   for (const status of [429, 401, 500]) {
     scb.clearScbCache()
-    override = path => (path.startsWith('/arbetsstallen/kommun/1480?') ? new Response('{}', { status }) : undefined)
+    override = path => (path.startsWith('/arbetsstallen/kommun/1480?') ? new Response('{}', { status, headers: { 'Retry-After': '1' } }) : undefined)
     const res = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
     assert.equal(res.status, 503, `SCB ${status}`)
-    assert.match((await res.json()).error, /SCB:s företagsregister svarar inte/)
+    assert.match((await res.json()).error, status === 429 ? /SCB begränsar antalet anrop just nu/ : /SCB:s företagsregister svarar inte/)
     assert.equal(await creditsUsed('scb-fel@example.se'), 0, `återfört efter ${status}`)
+    await new Promise(resolve => setTimeout(resolve, 300))
   }
 
   scb.clearScbCache()
@@ -270,6 +271,174 @@ test('SCB-fel (429, 401, 500, saknad nyckel) ger 503 och krediterna återförs',
   assert.equal(noKey.status, 503)
   assert.equal(fetchCalls.length, 0)
   assert.equal(await creditsUsed('scb-fel@example.se'), 0)
+})
+
+// ─── 429 från SCB: gemensam paus och högst ett nytt försök ─────────────────
+const LIST_1480 = '/arbetsstallen/kommun/1480?'
+const RATE_LIMITED = 'SCB begränsar antalet anrop just nu. Försök igen senare. Inga krediter eller leadsökningar har dragits.'
+const limitedResponse = (retryAfter?: string) => new Response(JSON.stringify({ title: 'Too Many Requests' }), { status: 429, headers: retryAfter ? { 'Retry-After': retryAfter } : {} })
+const quiet = async <T>(work: () => Promise<T>): Promise<T> => {
+  const [error, warn] = [console.error, console.warn]
+  console.error = () => {}; console.warn = () => {}
+  try { return await work() } finally { console.error = error; console.warn = warn }
+}
+const resetScbSlot = () => db.query(`UPDATE api_rate_limits SET window_start = clock_timestamp() - interval '1 minute' WHERE key = 'scb:slot'`)
+
+test('429: väntetid för det enda nya försöket – kort Retry-After, saknad, lång och utanför en sökning', () => {
+  const now = 1_000_000
+  const far = now + 100_000
+  assert.equal(scb.rateLimitRetryDelayMs(2, far, now), 2000)
+  assert.equal(scb.rateLimitRetryDelayMs(null, far, now), 5000, 'utan Retry-After: försiktiga 5 s')
+  assert.equal(scb.rateLimitRetryDelayMs(9, far, now), null, 'längre än kön tillåter: inget nytt försök')
+  assert.equal(scb.rateLimitRetryDelayMs(120, far, now), null)
+  assert.equal(scb.rateLimitRetryDelayMs(2, undefined, now), null, 'utanför en sökning (t.ex. kontaktuppslag): inget nytt försök')
+  assert.equal(scb.rateLimitRetryDelayMs(5, now + 10_000, now), null, 'ryms inte inom sökningens tidsgräns')
+})
+
+test('429 med kort Retry-After: ett nytt försök efter väntan, sökningen lyckas och debiteras som vanligt', async () => {
+  scb.clearScbCache()
+  const cookie = await createVerifiedUser(authRoute, 'scb-429-kort@example.se')
+  const times: number[] = []
+  override = path => {
+    // Bara första sidan (följande sidor har cursorId)
+    if (!path.startsWith(LIST_1480) || path.includes('cursorId')) return undefined
+    times.push(Date.now())
+    return times.length === 1 ? limitedResponse('1') : undefined
+  }
+  const res = await quiet(() => findLeads(request('/api/find-leads', { body: SEARCH, cookie })))
+  assert.equal(res.status, 200)
+  assert.ok((await res.json()).leads.length > 0)
+  assert.equal(times.length, 2, 'exakt ett nytt försök')
+  assert.ok(times[1] - times[0] >= 950, `väntade ${times[1] - times[0]} ms`)
+  assert.deepEqual(await usageOf('scb-429-kort@example.se'), { credits: 10, searches: 1 })
+  override = null
+})
+
+test('429 som består: högst ett nytt försök, tydligt besked och krediter och sökkvot återförda', async () => {
+  scb.clearScbCache()
+  const cookie = await createVerifiedUser(authRoute, 'scb-429-kvar@example.se')
+  let calls = 0
+  override = path => (path.startsWith(LIST_1480) ? (calls++, limitedResponse('1')) : undefined)
+  const res = await quiet(() => findLeads(request('/api/find-leads', { body: SEARCH, cookie })))
+  assert.equal(res.status, 503)
+  assert.equal((await res.json()).error, RATE_LIMITED)
+  assert.equal(calls, 2, 'första anropet och ett nytt försök, inga fler')
+  assert.deepEqual(await usageOf('scb-429-kvar@example.se'), { credits: 0, searches: 0 })
+  override = null
+})
+
+test('429 med lång Retry-After: inget nytt försök, besked och inga krediter dragna', async () => {
+  scb.clearScbCache()
+  const cookie = await createVerifiedUser(authRoute, 'scb-429-lang@example.se')
+  let calls = 0
+  override = path => (path.startsWith(LIST_1480) ? (calls++, limitedResponse('120')) : undefined)
+  const started = Date.now()
+  const res = await quiet(() => findLeads(request('/api/find-leads', { body: SEARCH, cookie })))
+  assert.equal(res.status, 503)
+  assert.equal((await res.json()).error, RATE_LIMITED)
+  assert.equal(calls, 1, 'inget nytt försök före Retry-After')
+  assert.ok(Date.now() - started < 5000, 'ingen väntan på ett försök som ändå inte görs')
+  assert.deepEqual(await usageOf('scb-429-lang@example.se'), { credits: 0, searches: 0 })
+  override = null
+  scb.clearScbCache()
+})
+
+test('429 utan Retry-After: ett nytt försök efter cirka 5 s', async () => {
+  scb.clearScbCache()
+  const times: number[] = []
+  override = path => (path === '/arbetsstallen/kommun/1480/count' ? (times.push(Date.now()), times.length === 1 ? limitedResponse() : undefined) : undefined)
+  await quiet(() => scb.runWithScbDeadline(Date.now() + 100_000, () => scb.scbGet('/arbetsstallen/kommun/1480/count')))
+  assert.equal(times.length, 2)
+  assert.ok(times[1] - times[0] >= 4900, `väntade ${times[1] - times[0]} ms`)
+  override = null
+})
+
+test('429: gemensam paus i databasen – en annan serverinstans väntar, och vid lång paus anropas SCB inte alls', async () => {
+  process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = '220'
+  try {
+    scb.clearScbCache()
+    await resetScbSlot()
+    const times: number[] = []
+    override = path => {
+      if (path === '/arbetsstallen/1001/full') return limitedResponse('2')
+      if (path === '/arbetsstallen/kommun/1480/count') times.push(Date.now())
+      return undefined
+    }
+    // Utanför en sökning: inget nytt försök, men pausen sparas
+    const limitedAt = Date.now()
+    await assert.rejects(quiet(() => scb.scbGet('/arbetsstallen/1001/full')), (err: InstanceType<typeof scb.ScbError>) => err.status === 429 && err.retryAfterSec === 2)
+    // "En annan instans": den lokala kön nollställs, bara databasen är gemensam
+    scb.clearScbCache()
+    await scb.scbGet('/arbetsstallen/kommun/1480/count')
+    assert.ok(times[0] - limitedAt >= 1900, `nästa anrop efter ${times[0] - limitedAt} ms`)
+
+    // Lång paus: andra anrop avbryts i Zoltras kö utan att SCB anropas
+    override = path => (path === '/arbetsstallen/1001/full' ? limitedResponse('60') : undefined)
+    await assert.rejects(quiet(() => scb.scbGet('/arbetsstallen/1001/full')))
+    scb.clearScbCache()
+    resetFetchCalls()
+    await assert.rejects(quiet(() => scb.scbGet('/arbetsstallen/kommun/1480/count')), (err: InstanceType<typeof scb.ScbError>) => scb.scbErrorKind(err) === 'throttled')
+    assert.ok(!fetchCalls.some(u => u.startsWith(SCB)), 'inget SCB-anrop under pausen')
+  } finally {
+    await resetScbSlot()
+    scb.clearScbCache()
+    override = null
+    process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = '0'
+  }
+})
+
+test('429 för flera samtidiga anrop: de nya försöken sprids ut i kön och görs inte samtidigt', async () => {
+  process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = '220'
+  try {
+    scb.clearScbCache()
+    await resetScbSlot()
+    const seen = new Map<string, number[]>()
+    override = path => {
+      if (!path.endsWith('/count')) return undefined
+      const list = seen.get(path) ?? []
+      list.push(Date.now())
+      seen.set(path, list)
+      return list.length === 1 ? limitedResponse('1') : undefined
+    }
+    const paths = ['/arbetsstallen/kommun/1480/count', '/arbetsstallen/kommun/1481/count', '/arbetsstallen/kommun/1482/count']
+    await quiet(() => scb.runWithScbDeadline(Date.now() + 100_000, () => Promise.all(paths.map(p => scb.scbGet(p)))))
+    const retries = paths.map(p => seen.get(p)!).map(t => { assert.equal(t.length, 2, 'högst ett nytt försök per anrop'); return t[1] }).sort((a, b) => a - b)
+    for (let i = 1; i < retries.length; i++) assert.ok(retries[i] - retries[i - 1] >= 250, `nya försök ${retries[i] - retries[i - 1]} ms isär`)
+  } finally {
+    await resetScbSlot()
+    scb.clearScbCache()
+    override = null
+    process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = '0'
+  }
+})
+
+test('429 med misslyckad återföring: inget löfte om krediterna, felet loggas', async () => {
+  scb.clearScbCache()
+  const email = 'scb-429-aterforing@example.se'
+  const cookie = await createVerifiedUser(authRoute, email)
+  override = path => path.startsWith(LIST_1480)
+    ? db.query('DELETE FROM usage_counters WHERE user_id = (SELECT id FROM users WHERE email = $1)', [email]).then(() => limitedResponse('120'))
+    : undefined
+  const logged: string[] = []
+  const [error, warn] = [console.error, console.warn]
+  console.error = (...args: unknown[]) => { logged.push(args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' ')) }
+  console.warn = (...args: unknown[]) => { logged.push(args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' ')) }
+  try {
+    const res = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
+    assert.equal(res.status, 503)
+    const body = await res.json()
+    assert.equal(body.error, 'SCB begränsar antalet anrop just nu. Försök igen senare. Krediterna kunde inte återföras automatiskt. Kontakta oss så rättar vi det.')
+    assert.doesNotMatch(body.error, /Inga krediter/)
+  } finally {
+    console.error = error
+    console.warn = warn
+    override = null
+    scb.clearScbCache()
+  }
+  assert.ok(logged.some(l => l.includes('SCB begränsade anropen: krediterna kunde inte återföras')))
+  // Loggen har status, feltyp och Retry-After, men ingen nyckel
+  assert.ok(logged.some(l => l.includes('"status":429') && l.includes('"kind":"rate_limited"') && l.includes('"retryAfterSec":120')))
+  assert.ok(!logged.some(l => l.includes('test-scb-nyckel')), 'nyckeln loggas aldrig')
 })
 
 test('sparade SCB-leads får källa, syns bara för ägaren och följer källans policy vid export', async () => {
