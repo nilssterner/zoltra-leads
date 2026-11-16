@@ -34,7 +34,7 @@ import { EXAMPLE_DATA } from '@/lib/exampleData'
 import { UserQuota, DEFAULT_QUOTA, creditsLeft, leadSearchesLeft } from '@/lib/quota'
 import { CREDIT_COSTS } from '@/lib/plans'
 import { contactRetryDelayMs } from '@/lib/leads/contactRetry'
-import { suggestIndustries, firstPlace } from '@/lib/searchSuggestions'
+import { firstPlace } from '@/lib/searchSuggestions'
 import BranchPreview, { unresolvedTerms } from '@/components/BranchPreview'
 import type { TermInterpretation } from '@/lib/leads/scb'
 import { authClient } from '@/lib/authClient'
@@ -100,6 +100,8 @@ export default function Home() {
   const [excludedSni, setExcludedSni] = useState<Set<string>>(new Set())
   // Hur sökorden tolkades, och om användaren godkänt att söka trots ord som inte blev en bransch
   const [branchTerms, setBranchTerms] = useState<TermInterpretation[]>([])
+  // Kontrollerade branschord ur målgruppsbeskrivningen, som användaren kan lägga till i branschfältet
+  const [industrySuggestions, setIndustrySuggestions] = useState<string[]>([])
   const [confirmPartial, setConfirmPartial] = useState(false)
   const [sourceUpdatedAt, setSourceUpdatedAt] = useState<string | null>(null)
   // SCB-läge (enligt branschförhandsvisningen): storleksfilter i stället för fritextpreciseringen
@@ -146,8 +148,6 @@ export default function Home() {
   const searchRun = useRef(0)
   // Behörigheten från den senaste sökningen (24 h); öppnade sökningar använder sökhistoriken i stället
   const contactGrantRef = useRef<string | null>(null)
-  // Har användaren själv ändrat de föreslagna branscherna i steg 2?
-  const [industryEdited, setIndustryEdited] = useState(false)
   // "Ny sökning" har tömt sökningen: ort och branscher föreslås inte från profilen förrän vid nästa navigering från steg 1
   const [searchCleared, setSearchCleared] = useState(false)
   const { data: session } = authClient.useSession()
@@ -202,14 +202,16 @@ export default function Home() {
       .catch(() => { /* formuläret fylls i manuellt */ })
   }, [user?.id])
 
-  /** Till steg 2: sparar profilen på kontot och föreslår ort och branscher från den. */
+  /**
+   * Till steg 2: sparar profilen på kontot och föreslår ort från den. Branschfältet fylls aldrig i från målgruppen;
+   * kontrollerade branschord ur målgruppen visas som valbara förslag under fältet.
+   */
   const goToLeads = () => {
     if (!isCompanyComplete) return
     setSearchCleared(false)
     setFormData(prev => ({
       ...prev,
       searchCity: suggestedSearchCity(prev.searchCity, prev.companyCity),
-      leadIndustry: industryEdited && prev.leadIndustry.trim() ? prev.leadIndustry : suggestIndustries(prev.targetAudience),
     }))
     if (user) {
       const { companyName, companyDescription, targetAudience, companyCity } = formData
@@ -341,14 +343,16 @@ export default function Home() {
   useEffect(() => {
     if (!user) { setBranchPreview(null); return }
     const { q, audience } = branchPreviewQuery(formData, searchCleared)
-    if (!q && !audience) { setBranchPreview(null); return }
+    if (!q && !audience) { setBranchPreview(null); setIndustrySuggestions([]); return }
     let cancelled = false
     const timer = setTimeout(async () => {
       const res = await fetch(`/api/find-leads/branches?q=${encodeURIComponent(q)}&audience=${encodeURIComponent(audience)}`).catch(() => null)
       const data = res?.ok ? await res.json().catch(() => null) : null
       if (cancelled) return
       if (data?.source) setScbMode(data.source === 'scb')
-      const branches: { kod: string; namn: string; optional?: boolean }[] | null = data?.source === 'scb' ? data.branches : null
+      // Utan egna sökord visas ingen förhandsvisning, bara förslagen ur målgruppen
+      const branches: { kod: string; namn: string; optional?: boolean }[] | null = data?.source === 'scb' && q ? data.branches : null
+      setIndustrySuggestions(data?.source === 'scb' && Array.isArray(data?.suggestions) ? data.suggestions : [])
       setBranchPreview(branches)
       setBranchTerms(branches && Array.isArray(data?.terms) ? data.terms : [])
       setConfirmPartial(false)
@@ -540,7 +544,6 @@ export default function Home() {
     contactGrantRef.current = null
     setFormData(prev => newSearchForm(prev))
     setSearchCleared(true)
-    setIndustryEdited(false)
     setBranchPreview(null)
     setBranchTerms([])
     setExcludedSni(new Set())
@@ -938,15 +941,35 @@ export default function Home() {
                         aria-describedby="search-industry-hint"
                         className={inputClass}
                         value={formData.leadIndustry}
-                        onChange={e => { setIndustryEdited(true); setFormData({ ...formData, leadIndustry: e.target.value }) }}
-                        placeholder={(!searchCleared && suggestIndustries(formData.targetAudience)) || 't.ex. restaurang, bygg, webbyrå…'}
+                        onChange={e => setFormData({ ...formData, leadIndustry: e.target.value })}
+                        placeholder="t.ex. restaurang, bygg, webbyrå…"
                       />
+                      {(() => {
+                        const chosen = new Set(formData.leadIndustry.split(/,| och | eller | & |\/|;/i).map(t => t.trim().toLowerCase()).filter(Boolean))
+                        const open = industrySuggestions.filter(s => !chosen.has(s.toLowerCase()))
+                        return open.length > 0 && (
+                          <div className="mt-2">
+                            <p className="text-xs text-slate-600 mb-1.5">Förslag utifrån din målgrupp – klicka för att lägga till:</p>
+                            <div className="flex flex-wrap gap-1.5">
+                              {open.map(s => (
+                                <button
+                                  key={s} type="button"
+                                  onClick={() => setFormData(prev => ({ ...prev, leadIndustry: prev.leadIndustry.trim() ? `${prev.leadIndustry.trim().replace(/,$/, '')}, ${s}` : s }))}
+                                  className="rounded-full border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+                                >
+                                  + {s}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )
+                      })()}
                       {branchPreview && (
                         <BranchPreview
                           branches={branchPreview} terms={branchTerms} excluded={excludedSni}
                           onToggle={(kod, checked) => setExcludedSni(prev => { const next = new Set(prev); if (checked) next.delete(kod); else next.add(kod); return next })}
                           confirmPartial={confirmPartial} onConfirmPartial={setConfirmPartial}
-                          onAcceptSuggestion={(term, suggestion) => { setIndustryEdited(true); setFormData(prev => ({ ...prev, leadIndustry: replaceTerm(branchTerms, term, suggestion) })) }}
+                          onAcceptSuggestion={(term, suggestion) => setFormData(prev => ({ ...prev, leadIndustry: replaceTerm(branchTerms, term, suggestion) }))}
                         />
                       )}
                     </Field>

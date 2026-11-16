@@ -943,6 +943,74 @@ test('SCB-sökning: breda ord, metallbearbetning och stavfel kostar inga kredite
   scb.clearScbCache()
 })
 
+// Målgruppsbeskrivningen ("Vilka kunder vill du nå?") ger bara kontrollerade branschord som valbara förslag
+const LONG_IT_AUDIENCE = 'IT-konsultföretag, mjukvaruföretag och IT-tjänsteleverantörer som vill öka sin försäljning, hitta nya kunder och utveckla sin marknadsföring.'
+const SNI_ENERGY = [...SNI_ALL, { kod: '35300', klartext: 'Försörjning av värme och kyla' }]
+
+test('målgrupp → branschförslag: bara kontrollerade branschord, aldrig lösryckta ord eller orelaterade koder', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_ENERGY)) : undefined)
+  scb.clearScbCache()
+  const cases: [string, string[]][] = [
+    [LONG_IT_AUDIENCE, ['it-konsult']],
+    ['IT-konsultföretag och mjukvaruföretag', ['it-konsult']],
+    ['Redovisningsbyråer och ekonomikonsulter', ['redovisningsbyrå']],
+    ['Restauranger och kaféer', ['restaurang', 'kafé']],
+    ['Byggföretag och elektriker', ['byggföretag', 'elektriker']],
+    ['Mekaniska verkstäder i regionen', ['mekanisk verkstad']],
+    ['Små och medelstora företag som vill öka sin försäljning, försörjning och marknadsföring', []],
+    ['', []],
+  ]
+  for (const [audience, expected] of cases) assert.deepEqual(await scb.audienceIndustries(audience), expected, audience)
+  // Varje förslag tolkas som en vanlig bransch när användaren väljer det
+  const picked = await scb.interpretNaringsgrenar(['it-konsult', 'redovisningsbyrå', 'kafé'])
+  assert.deepEqual(picked.terms.map(t => t.status), ['matched', 'matched', 'matched'])
+  assert.deepEqual(picked.branches.map(b => b.kod), ['62100', '62201', '69201', '56110'])
+
+  // Vanliga ord i branschfältet ger ingen energiförsörjning: inget stavningsförslag och ingen kod
+  for (const term of ['försäljning', 'marknadsföring', 'hitta nya kunder', 'utveckla sin marknadsföring']) {
+    const r = await scb.interpretNaringsgrenar([term])
+    assert.ok(!r.branches.some(b => b.kod === '35300'), term)
+    assert.ok(!(r.terms[0].suggestions ?? []).includes('försörjning'), term)
+  }
+  // Stavfel i kontrollerade branschord fungerar som tidigare
+  assert.deepEqual((await scb.interpretNaringsgrenar(['metallbearbeting'])).terms[0].suggestions, ['metallbearbetning'])
+  assert.deepEqual((await scb.interpretNaringsgrenar(['resturang'])).terms[0].suggestions, ['restaurang'])
+  scb.clearScbCache()
+})
+
+test('målgrupp i förhandsvisning och sökning: bara förslag, ingen tolkning eller sökning av beskrivningen', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_ENERGY)) : undefined)
+  scb.clearScbCache()
+  const email = 'scb-malgrupp@example.se'
+  const cookie = await createVerifiedUser(authRoute, email)
+  const branches = load<typeof BranchesRoute>('@/app/api/find-leads/branches/route').GET
+  const audience = encodeURIComponent(LONG_IT_AUDIENCE)
+  // Tomt branschfält: inga branscher och inga tolkade ord, bara förslagen
+  const empty = await (await branches(request(`/api/find-leads/branches?q=&audience=${audience}`, { cookie }))).json()
+  assert.deepEqual([empty.branches, empty.terms, empty.suggestions], [[], [], ['it-konsult']])
+  // Egna branschord tolkas som tidigare; målgruppen påverkar inte tolkningen
+  const own = await (await branches(request(`/api/find-leads/branches?q=restaurang&audience=${audience}`, { cookie }))).json()
+  assert.deepEqual(own.branches.map((b: { kod: string }) => b.kod), ['56110', '56120'])
+  assert.deepEqual(own.terms.map((t: { term: string }) => t.term), ['restaurang'])
+  assert.deepEqual(own.suggestions, ['it-konsult'])
+  // Sökning utan egna branscher: målgruppen används inte som sökord, inget dras
+  const res = await findLeads(request('/api/find-leads', { body: { ...SEARCH, leadIndustry: '', targetAudience: LONG_IT_AUDIENCE }, cookie }))
+  assert.equal(res.status, 400)
+  assert.equal((await res.json()).error, 'Ange vilka branscher du vill söka efter.')
+  assert.deepEqual(await usageOf(email), { credits: 0, searches: 0 })
+  scb.clearScbCache()
+})
+
+test('steg 2 i sidan: branschfältet fylls aldrig från målgruppen, förslagen läggs till utan att skriva över', () => {
+  const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
+  assert.doesNotMatch(page, /suggestIndustries/)
+  const toLeads = page.slice(page.indexOf('const goToLeads'), page.indexOf("setActiveTab('leads')", page.indexOf('const goToLeads')))
+  assert.doesNotMatch(toLeads, /leadIndustry/, 'branschfältet rörs inte vid steg 2')
+  // Ett förslag läggs till efter användarens egna ord
+  assert.match(page, /leadIndustry: prev\.leadIndustry\.trim\(\) \? `\$\{prev\.leadIndustry\.trim\(\)\.replace\(\/,\$\/, ''\)\}, \$\{s\}` : s/)
+  assert.match(page, /Förslag utifrån din målgrupp/)
+})
+
 test('SNI-matchning: inga lösa delord och inga vårdkoder i längre beskrivningar', async () => {
   override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_2025)) : undefined)
   const codes = async (terms: string[]) => (await scb.findNaringsgrenar(terms)).map(b => b.kod)

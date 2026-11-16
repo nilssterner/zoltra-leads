@@ -58,26 +58,28 @@ test('efter ny sökning fylls formuläret inte i igen: ingen förhandsvisning el
   assert.equal(missingSearchInput(cleared, true), 'Ange vilka branscher du vill söka efter.', 'målgruppen används inte som reserv')
   assert.equal(missingSearchInput({ ...cleared, leadIndustry: 'bageri' }, true), 'Ange i vilken stad du vill hitta kunder.')
   assert.equal(missingSearchInput({ ...cleared, leadIndustry: 'bageri', searchCity: 'Ulricehamn' }, true), null)
-  // Vanlig navigering (inte tömd): målgruppen fungerar som tidigare
+  // Vanlig navigering (inte tömd): målgruppen skickas bara för förslag, och utan egna branscher går det inte att söka
   assert.deepEqual(branchPreviewQuery({ leadIndustry: '', targetAudience: ' Byggföretag ' }, false), { q: '', audience: 'Byggföretag' })
-  assert.equal(missingSearchInput({ ...cleared, searchCity: 'Borås' }, false), null)
+  assert.equal(missingSearchInput({ ...cleared, searchCity: 'Borås' }, false), 'Ange vilka branscher du vill söka efter.')
   assert.deepEqual(Array.from(defaultExcludedSni([{ kod: '41200' }, { kod: '43210', optional: true }])), ['43210'])
 
-  // I sidan: bara vanlig navigering till steg 2 (goToLeads) slutar visa tömt läge och föreslår ort och branscher igen
+  // I sidan: bara vanlig navigering till steg 2 (goToLeads) slutar visa tömt läge och föreslår ort igen; branschfältet rörs inte
   assert.equal((page.match(/setSearchCleared\(false\)/g) ?? []).length, 1)
-  assert.match(between('const goToLeads', "setActiveTab('leads')"), /setSearchCleared\(false\)[\s\S]*suggestIndustries\(prev\.targetAudience\)/)
+  assert.match(between('const goToLeads', "setActiveTab('leads')"), /setSearchCleared\(false\)[\s\S]*suggestedSearchCity/)
+  assert.doesNotMatch(between('const goToLeads', "setActiveTab('leads')"), /leadIndustry|suggestIndustries/, 'branschfältet fylls inte i från målgruppen')
   assert.match(between('// Förhandsvisa SCB-branscher', 'const loadSearchHistory'), /branchPreviewQuery\(formData, searchCleared\)[\s\S]*searchCleared, user\?\.id\]/)
   assert.match(between('const handleFindLeads', 'setLoading(true)'), /missingSearchInput\(formData, searchCleared, scbMode\)/)
   // Platshållarna visar inte profilens värden efter tömningen (de såg ut som ifyllda värden)
   assert.match(page, /placeholder=\{\(!searchCleared && firstPlace\(formData\.companyCity\)\) \|\| 't\.ex\. Göteborg'\}/)
-  assert.match(page, /placeholder=\{\(!searchCleared && suggestIndustries\(formData\.targetAudience\)\) \|\| 't\.ex\. restaurang/)
+  assert.match(page, /placeholder="t\.ex\. restaurang, bygg, webbyrå…"/)
+  assert.doesNotMatch(page, /suggestIndustries/, 'målgruppen blir aldrig sökord eller platshållare i sidan')
 })
 
 test('ny sökning i sidan: rensar resultat, valt lead, SNI-val och varningar, går till steg 2 – raderar, anropar och debiterar inget', () => {
   const handler = between('const handleNewSearch', 'const handleSelectLead')
   for (const call of ['setFormData(prev => newSearchForm(prev))', 'setSearchCleared(true)', 'setLeadResults([])', 'setLeadSummary(null)',
     'setCurrentSearchId(null)', 'setSelectedLeadId(null)', 'setResult(null)', 'setSelectedDraft(null)', 'setBranchPreview(null)', 'setBranchTerms([])',
-    'setExcludedSni(new Set())', 'setConfirmPartial(false)', 'setIndustryEdited(false)', 'setError(null)', "setActiveTab('leads')"]) {
+    'setExcludedSni(new Set())', 'setConfirmPartial(false)', 'setError(null)', "setActiveTab('leads')"]) {
     assert.ok(handler.includes(call), call)
   }
   assert.doesNotMatch(handler, /goToLeads|suggestIndustries|companyCity/, 'fylls inte i från profilen')
@@ -179,5 +181,5 @@ test('stavningsförslag: neutral fråga med "Använd …", inga felrutor, korrek
   assert.doesNotMatch(mixed, /Det här ingår inte i sökningen/)
 
   // Knappen byter sökordet i branschfältet
-  assert.match(page, /onAcceptSuggestion=\{\(term, suggestion\) => \{ setIndustryEdited\(true\); setFormData\(prev => \(\{ \.\.\.prev, leadIndustry: replaceTerm\(branchTerms, term, suggestion\) \}\)\) \}\}/)
+  assert.match(page, /onAcceptSuggestion=\{\(term, suggestion\) => setFormData\(prev => \(\{ \.\.\.prev, leadIndustry: replaceTerm\(branchTerms, term, suggestion\) \}\)\)\}/)
 })

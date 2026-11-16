@@ -2,8 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getUserId } from '@/lib/db/session'
 import { enforceRateLimit } from '@/lib/rateLimit'
 import { activeLeadSource, LEAD_SOURCE_NOT_CONFIGURED, logLeadSourceNotConfigured } from '@/lib/leads/sources'
-import { interpretNaringsgrenar, ScbError } from '@/lib/leads/scb'
-import { suggestIndustries } from '@/lib/searchSuggestions'
+import { audienceIndustries, interpretNaringsgrenar, ScbError } from '@/lib/leads/scb'
 import { safeError } from '@/lib/log'
 
 // Förhandsvisning: vilka SCB-branscher (SNI) sökorden ger, så att användaren kan välja bort fel innan sökningen.
@@ -23,12 +22,14 @@ export async function GET(req: NextRequest) {
   if (limited) return limited
 
   const q = (req.nextUrl.searchParams.get('q') ?? '').slice(0, 300)
-  const terms = (q.trim() || suggestIndustries(req.nextUrl.searchParams.get('audience') ?? ''))
-    .split(/,| och | eller | & |\/|;/i).map(t => t.trim()).filter(Boolean).slice(0, 5)
-  if (!terms.length) return NextResponse.json({ source: 'scb', branches: [], terms: [] })
+  const audience = req.nextUrl.searchParams.get('audience') ?? ''
+  // Bara branschfältet tolkas; målgruppsbeskrivningen ger bara valbara förslag (kontrollerade branschord)
+  const terms = q.split(/,| och | eller | & |\/|;/i).map(t => t.trim()).filter(Boolean).slice(0, 5)
   try {
+    const suggestions = audience.trim() ? await audienceIndustries(audience) : []
+    if (!terms.length) return NextResponse.json({ source: 'scb', branches: [], terms: [], suggestions })
     // terms: hur varje sökord tolkades, så att användaren ser vad som inte blev en bransch före sökningen
-    return NextResponse.json({ source: 'scb', ...(await interpretNaringsgrenar(terms)) })
+    return NextResponse.json({ source: 'scb', ...(await interpretNaringsgrenar(terms)), suggestions })
   } catch (err) {
     if (err instanceof ScbError) console.error('[zoltra] SCB-fel (branscher):', { status: err.status, message: err.message, path: err.path })
     else console.error('[zoltra] Branscher kunde inte hämtas:', safeError(err))

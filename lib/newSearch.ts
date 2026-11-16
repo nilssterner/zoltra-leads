@@ -34,12 +34,12 @@ export function branchPreviewQuery(form: Pick<FormData, 'leadIndustry' | 'target
 }
 
 /**
- * Felmeddelande om sökningen saknar bransch eller ort. Efter "Ny sökning" används inte profilens målgrupp som reserv.
- * SCB-sökningen (scb) gäller en kommun, så flera orter i sökfältet stoppas före anropet.
+ * Felmeddelande om sökningen saknar bransch eller ort. Profilens målgrupp används aldrig som sökord (bara som förslag
+ * som användaren väljer). SCB-sökningen (scb) gäller en kommun, så flera orter i sökfältet stoppas före anropet.
  */
 export function missingSearchInput(form: Pick<FormData, 'leadIndustry' | 'targetAudience' | 'searchCity'>, cleared: boolean, scb = false): string | null {
-  if (!form.leadIndustry.trim() && (cleared || !form.targetAudience.trim())) {
-    return cleared ? 'Ange vilka branscher du vill söka efter.' : 'Ange vilka kunder du vill nå eller vilka branscher du vill söka efter.'
+  if (!form.leadIndustry.trim()) {
+    return 'Ange vilka branscher du vill söka efter.'
   }
   if (!form.searchCity.trim()) return 'Ange i vilken stad du vill hitta kunder.'
   if (scb && hasMultiplePlaces(form.searchCity)) return MULTIPLE_CITIES_ERROR

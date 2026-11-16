@@ -421,6 +421,41 @@ function editDistance(a: string, b: string, max: number): number {
   return d[a.length][b.length]
 }
 
+// Branschord i målgruppsbeskrivningen: bara kontrollerade synonymer, även i sammansättningar med "-företag" m.fl.
+// ("IT-konsultföretag" → it-konsult, "redovisningsbyråer" → redovisningsbyrå). Visningsform för interna nycklar.
+const AUDIENCE_SUFFIX = /(företag|företagen|bolag|bolagen|firma|firmor|firmorna)$/
+const AUDIENCE_DISPLAY: Record<string, string> = { cafe: 'kafé', cafes: 'kafé', cafeet: 'kafé', cafeteri: 'kafeteria', caffebar: 'kaffebar', pizzeri: 'pizzeria', pizzerian: 'pizzeria', 'mekaniska verkstad': 'mekanisk verkstad' }
+
+/**
+ * Föreslagna sökbranscher ur företagsprofilens fria målgruppsbeskrivning ("Vilka kunder vill du nå?"). Bara ord som
+ * är kontrollerade synonymer med koder i SCB:s kodtabell föreslås – aldrig lösryckta ord eller fritext. Ett förslag
+ * per kodgrupp, högst fem. Förslagen fylls aldrig i automatiskt; användaren väljer dem.
+ */
+export async function audienceIndustries(audience: string): Promise<string[]> {
+  const text = normalize(audience.slice(0, 500))
+  if (!text) return []
+  const byCode = new Map((await codeTable('naringsgrenkoder')).map(r => [String(r.kod), r.klartext]))
+  const groups = new Set<string>()
+  const out: string[] = []
+  const add = (key: string) => {
+    const codes = SNI_SYNONYMS[key].filter(kod => byCode.has(kod))
+    const group = codes.join(',')
+    if (!codes.length || groups.has(group) || out.length >= MAX_SNI_CODES) return
+    groups.add(group)
+    out.push(AUDIENCE_DISPLAY[key] ?? key)
+  }
+  // Hela ord och tvåordsnycklar som i branschfältet ("mekaniska verkstäder")
+  for (const { key } of phraseHits(text, SNI_SYNONYMS)) add(key)
+  // Sammansättningar: "it-konsultföretag" → "it-konsult", "redovisningsföretag" → "redovisning"
+  for (const word of text.split(/[^a-zåäö0-9-]+/)) {
+    const rest = stem(word).replace(AUDIENCE_SUFFIX, '').replace(/-+$/, '')
+    if (rest === word || rest.length < 2) continue
+    const key = [rest, rest.replace(/s$/, '')].flatMap(wordForms).find(k => Object.prototype.hasOwnProperty.call(SNI_SYNONYMS, k))
+    if (key) add(key)
+  }
+  return out
+}
+
 /** Långa ord i SCB:s klartexter (t.ex. "metallegoarbeten"), som stavningsförslag kan jämföras med */
 function klartextWords(rows: KodData[]): string[] {
   const words = new Set(rows.flatMap(r => normalize(r.klartext).split(/[^a-zåäö]+/)))
@@ -434,21 +469,22 @@ function klartextWords(rows: KodData[]): string[] {
  */
 function typoSuggestions(term: string, byCode: Map<string, string>, rows: KodData[]): string[] {
   const words = term.split(/[^a-zåäö0-9-]+/).filter(Boolean)
-  const candidates: { key: string; group: string }[] = [
+  const candidates: { key: string; group: string; klartext?: true }[] = [
     ...Object.entries(SNI_SYNONYMS)
       .filter(([key, codes]) => key.length >= MIN_TYPO_LENGTH && !key.includes(' ') && !TYPO_EXCLUDED.has(key) && codes.some(kod => byCode.has(kod)))
       .map(([key, codes]) => ({ key, group: codes.join(',') })),
     ...Object.keys(SPECIAL_TERMS).filter(key => key.length >= MIN_TYPO_LENGTH).map(key => ({ key, group: key })),
-    ...klartextWords(rows).map(key => ({ key, group: key })),
+    ...klartextWords(rows).map(key => ({ key, group: key, klartext: true })),
   ]
   const best = new Map<string, { key: string; dist: number }>() // per kodgrupp
   for (const word of words) {
     const forms = wordForms(word).filter(f => f.length >= MIN_TYPO_LENGTH)
-    for (const { key, group } of candidates) {
+    for (const { key, group, klartext } of candidates) {
       let dist = Infinity
       for (const f of forms) {
         if (f[0] !== key[0]) continue
-        const max = maxTypoEdits(Math.min(f.length, key.length))
+        // Ord ur klartexterna är inga kontrollerade branschord: ett fel färre ("försäljning" blir inte "försörjning")
+        const max = maxTypoEdits(Math.min(f.length, key.length)) - (klartext ? 1 : 0)
         const d = editDistance(f, key, max)
         if (d <= max && 1 - d / Math.max(f.length, key.length) >= MIN_TYPO_SIMILARITY) dist = Math.min(dist, d)
       }
