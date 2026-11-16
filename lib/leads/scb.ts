@@ -273,12 +273,29 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 // Ord som inte är en (entydig) bransch. De matchas aldrig fritt mot klartexterna ("kontor" gav annars t.ex.
 // kontorsmaskiner) och visas för användaren med en förklaring. Tvetydiga ord ger bara förslag som inte är förvalda.
-type SpecialTerm = { kind: 'workplace' | 'broad' | 'ambiguous'; note: string; suggest?: string[] }
+// wholeTerm: gäller bara när hela sökordet är ordet ("tillverkning", men inte "tillverkning av möbler").
+type SpecialTerm = { kind: 'workplace' | 'broad' | 'ambiguous'; note: string; suggest?: string[]; wholeTerm?: true }
+// Exempel på tillverkning som går att välja (aldrig förvalda). Koderna visas bara om de finns i SCB:s kodtabell.
+// 25.400 Smidning och formning av metall och pulvermetallurgi, 25.510 Beläggning och överdragning av metall,
+// 25.530 Metallegoarbeten (SCB:s SNI 2025-register), 10.710 bagerier
+const METAL_CODES = ['25400', '25510', '25530']
+const MANUFACTURING_EXAMPLES = [...METAL_CODES, '10710']
+const MANUFACTURING: SpecialTerm = {
+  kind: 'broad',
+  note: 'Vilken typ av tillverkning söker du? Välj bland exemplen eller ange vad företagen tillverkar, t.ex. mekanisk verkstad eller bageri.',
+  suggest: MANUFACTURING_EXAMPLES,
+}
 const SPECIAL_TERMS: Record<string, SpecialTerm> = {
   kontor: { kind: 'workplace', note: 'Kontor är en typ av arbetsplats, inte en bransch. Ange vilka branscher företagen har, t.ex. redovisningsbyrå eller IT-konsult.' },
   verkstad: { kind: 'ambiguous', note: 'Kan betyda bilverkstad eller mekanisk verkstad. Välj bland de föreslagna branscherna eller skriv bilverkstad eller mekanisk verkstad.', suggest: ['95311', '95312', '25530'] },
-  tillverkningsindustri: { kind: 'broad', note: 'För brett för en enskild bransch. Ange vad företagen tillverkar.' },
-  industri: { kind: 'broad', note: 'För brett för en enskild bransch. Ange vad företagen tillverkar.' },
+  tillverkningsindustri: MANUFACTURING,
+  tillverkningsföretag: MANUFACTURING,
+  industriföretag: MANUFACTURING,
+  industri: MANUFACTURING,
+  tillverkning: { ...MANUFACTURING, wholeTerm: true },
+  tillverkare: { ...MANUFACTURING, wholeTerm: true },
+  // Samlingsbegrepp: flera metallbranscher föreslås, ingen väljs automatiskt
+  metallbearbetning: { kind: 'ambiguous', note: 'Metallbearbetning omfattar flera branscher. Välj de som passar bland förslagen.', suggest: METAL_CODES },
   hantverkare: { kind: 'broad', note: 'För brett. Ange vilket hantverk, t.ex. elektriker, rörmokare, målare eller snickare.' },
 }
 
@@ -312,13 +329,17 @@ function phraseHits<T>(term: string, table: Record<string, T>): { key: string; v
 export type TermStatus = 'matched' | 'text' | 'ambiguous' | 'workplace' | 'broad' | 'typo' | 'unmatched'
 export interface TermInterpretation { term: string; status: TermStatus; codes: string[]; note?: string; suggestions?: string[] }
 
-// Stavningsförslag ("resturang" → "restaurang") görs bara mot de kontrollerade synonymerna, aldrig mot fri text, och
-// används aldrig automatiskt: användaren bekräftar förslaget, som då söks som ett vanligt sökord. Interna ordformer
-// och korta nycklar (där ett stavfel lätt blir ett annat ord, t.ex. "fiska" → "fika") föreslås inte.
+// Stavningsförslag ("resturang" → "restaurang") görs mot de kontrollerade synonymerna, de särskilda orden och långa ord
+// i SCB:s klartexter, och används aldrig automatiskt: användaren bekräftar förslaget, som då söks som ett vanligt
+// sökord. Interna ordformer och korta ord (där ett stavfel lätt blir ett annat ord, t.ex. "fiska" → "fika") föreslås inte.
 const TYPO_EXCLUDED = new Set(['cafes', 'cafeet', 'cafeteri', 'caffebar', 'pizzeri', 'pizzerian'])
 const TYPO_DISPLAY: Record<string, string> = { cafeteria: 'kafeteria' }
 const MIN_TYPO_LENGTH = 5
+const MIN_KLARTEXT_TYPO_LENGTH = 8
+const MIN_TYPO_SIMILARITY = 0.75
 const MAX_TYPO_SUGGESTIONS = 3
+/** Tillåtna fel efter det kortaste ordets längd: 5–7 tecken ett, 8–11 två, från 12 tecken tre */
+const maxTypoEdits = (len: number) => (len >= 12 ? 3 : len >= 8 ? 2 : 1)
 
 /** Redigeringsavstånd med byte av två intilliggande tecken ("restarnag"), avbrutet över max. */
 function editDistance(a: string, b: string, max: number): number {
@@ -334,27 +355,43 @@ function editDistance(a: string, b: string, max: number): number {
   return d[a.length][b.length]
 }
 
+/** Långa ord i SCB:s klartexter (t.ex. "metallegoarbeten"), som stavningsförslag kan jämföras med */
+function klartextWords(rows: KodData[]): string[] {
+  const words = new Set(rows.flatMap(r => normalize(r.klartext).split(/[^a-zåäö]+/)))
+  return Array.from(words).filter(w => w.length >= MIN_KLARTEXT_TYPO_LENGTH && !GENERIC_TERMS.has(w))
+}
+
 /**
- * Troliga stavningar av en kontrollerad synonym: samma första bokstav och högst ett fel (två för ord på minst 8
- * tecken). Synonymer med samma koder räknas som ett förslag. Ger flera olika branscher lika nära träff visas alla
- * som alternativ (högst tre); är ingen tillräckligt nära blir det inget förslag.
+ * Troliga stavningar av ett känt ord: samma första bokstav, högst ett till tre fel efter ordlängden och minst 75 %
+ * likhet. Synonymer med samma koder räknas som ett förslag. Ger flera ord lika nära träff visas alla som alternativ
+ * (högst tre, synonymer först); är inget tillräckligt nära blir det inget förslag.
  */
-function typoSuggestions(term: string, byCode: Map<string, string>): string[] {
+function typoSuggestions(term: string, byCode: Map<string, string>, rows: KodData[]): string[] {
   const words = term.split(/[^a-zåäö0-9-]+/).filter(Boolean)
+  const candidates: { key: string; group: string }[] = [
+    ...Object.entries(SNI_SYNONYMS)
+      .filter(([key, codes]) => key.length >= MIN_TYPO_LENGTH && !key.includes(' ') && !TYPO_EXCLUDED.has(key) && codes.some(kod => byCode.has(kod)))
+      .map(([key, codes]) => ({ key, group: codes.join(',') })),
+    ...Object.keys(SPECIAL_TERMS).filter(key => key.length >= MIN_TYPO_LENGTH).map(key => ({ key, group: key })),
+    ...klartextWords(rows).map(key => ({ key, group: key })),
+  ]
   const best = new Map<string, { key: string; dist: number }>() // per kodgrupp
   for (const word of words) {
     const forms = wordForms(word).filter(f => f.length >= MIN_TYPO_LENGTH)
-    for (const [key, codes] of Object.entries(SNI_SYNONYMS)) {
-      if (key.length < MIN_TYPO_LENGTH || key.includes(' ') || TYPO_EXCLUDED.has(key) || !codes.some(kod => byCode.has(kod))) continue
-      const max = key.length >= 8 ? 2 : 1
-      const dist = Math.min(...forms.filter(f => f[0] === key[0]).map(f => editDistance(f, key, max)))
-      if (dist === 0 || dist > max) continue
-      const group = codes.join(',')
+    for (const { key, group } of candidates) {
+      let dist = Infinity
+      for (const f of forms) {
+        if (f[0] !== key[0]) continue
+        const max = maxTypoEdits(Math.min(f.length, key.length))
+        const d = editDistance(f, key, max)
+        if (d <= max && 1 - d / Math.max(f.length, key.length) >= MIN_TYPO_SIMILARITY) dist = Math.min(dist, d)
+      }
+      if (dist === 0 || dist === Infinity) continue
       const prev = best.get(group)
       if (!prev || dist < prev.dist) best.set(group, { key, dist })
     }
   }
-  const all = Array.from(best.values())
+  const all = Array.from(new Map(Array.from(best.values()).map(s => [TYPO_DISPLAY[s.key] ?? s.key, s])).values())
   const nearest = Math.min(...all.map(s => s.dist))
   return all.filter(s => s.dist === nearest).slice(0, MAX_TYPO_SUGGESTIONS).map(s => TYPO_DISPLAY[s.key] ?? s.key)
 }
@@ -396,7 +433,8 @@ export async function interpretNaringsgrenar(terms: string[]): Promise<{
       else out.note = `Högst ${MAX_SNI_CODES} branscher per sökning – ta bort ett annat sökord för att få med detta.`
       continue
     }
-    const special = phraseHits(n, SPECIAL_TERMS)[0]?.value
+    const hit = phraseHits(n, SPECIAL_TERMS)[0]
+    const special = hit && (!hit.value.wholeTerm || wordForms(n).includes(hit.key)) ? hit.value : undefined
     if (special) {
       Object.assign(out, { status: special.kind, note: special.note })
       for (const kod of special.suggest ?? []) if (byCode.has(kod)) { suggested.set(kod, byCode.get(kod)!); out.codes.push(kod) }
@@ -417,7 +455,7 @@ export async function interpretNaringsgrenar(terms: string[]): Promise<{
   }
   result.forEach((out, i) => {
     if (out.status !== 'unmatched' || out.note) return
-    const suggestions = typoSuggestions(words[i].n, byCode)
+    const suggestions = typoSuggestions(words[i].n, byCode, rows)
     if (suggestions.length) Object.assign(out, { status: 'typo', suggestions, note: `Menade du: ${suggestions.join(' eller ')}?` })
     else out.note = 'Kunde inte kopplas till någon bransch i SCB:s register.'
   })

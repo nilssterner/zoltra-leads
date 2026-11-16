@@ -666,10 +666,10 @@ test('SNI-matchning: kontor, tvetydiga och breda ord blir ingen förvald bransch
     assert.deepEqual(await codes([term]), ['95311?', '95312?', '25530?'], term)
     assert.equal((await interpret([term])).terms[0].status, 'ambiguous')
   }
-  // Breda ord och allmänna ord
+  // Breda ord och allmänna ord (tillverkningsindustri ger bara valbara exempel, inga förvalda koder)
   for (const term of ['tillverkningsindustri', 'hantverkare i regionen', 'service']) {
     const r = await interpret([term])
-    assert.deepEqual(r.branches, [], term)
+    assert.ok(r.branches.every(b => b.optional), term)
     assert.equal(r.terms[0].status, 'broad', term)
   }
   // Okänt ord och ord som inte fick plats bland högst 5 branscher
@@ -677,6 +677,101 @@ test('SNI-matchning: kontor, tvetydiga och breda ord blir ingen förvald bransch
   const full = await interpret(['byggföretag', 'bageri', 'frisör'])
   assert.deepEqual(full.branches.map(b => b.kod), ['41000', '43320', '43999', '10710', '47241'])
   assert.deepEqual(full.terms[2], { term: 'frisör', status: 'unmatched', codes: [], note: 'Högst 5 branscher per sökning – ta bort ett annat sökord för att få med detta.' })
+})
+
+// Metallkoder ur SCB:s SNI 2025-register, för breda tillverkningsord och metallbearbetning
+const SNI_METAL = [
+  ...SNI_ALL,
+  { kod: '25400', klartext: 'Smidning och formning av metall och pulvermetallurgi' },
+  { kod: '25510', klartext: 'Beläggning och överdragning av metall' },
+]
+
+test('SNI-matchning: breda tillverkningsord förklaras och ger bara valbara exempel', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_METAL)) : undefined)
+  const interpret = (terms: string[]) => scb.interpretNaringsgrenar(terms)
+  for (const term of ['tillverkningsföretag', 'tillverkningsföretagen', 'tillverkningsindustri', 'tillverkning', 'tillverkare',
+    'industriföretag', 'industri', 'industrier']) {
+    const r = await interpret([term])
+    assert.equal(r.terms[0].status, 'broad', term)
+    assert.match(r.terms[0].note ?? '', /Vilken typ av tillverkning söker du\?/, term)
+    // Aldrig de första "Tillverkning av …"-koderna ur registret, bara verifierade exempel som inte är förvalda
+    assert.deepEqual(r.branches.map(b => b.kod + (b.optional ? '?' : '')), ['25400?', '25510?', '25530?', '10710?'], term)
+  }
+  // "tillverkning av …" söks som tidigare mot klartexten
+  assert.deepEqual((await interpret(['tillverkning av kontorsmaskiner'])).branches.map(b => b.kod), ['28230'])
+})
+
+test('SNI-matchning: metallbearbetning visar relevanta metallbranscher som alternativ', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_METAL)) : undefined)
+  const interpret = (terms: string[]) => scb.interpretNaringsgrenar(terms)
+  const codes = async (terms: string[]) => (await interpret(terms)).branches.map(b => b.kod + (b.optional ? '?' : ''))
+  for (const term of ['metallbearbetning', 'Metallbearbetning']) {
+    const r = await interpret([term])
+    assert.equal(r.terms[0].status, 'ambiguous', term)
+    assert.deepEqual(r.branches.map(b => b.kod + (b.optional ? '?' : '')), ['25400?', '25510?', '25530?'], term)
+  }
+  // Mekanisk verkstad är oförändrat förvald
+  assert.deepEqual(await codes(['mekanisk verkstad']), ['25530'])
+  // Flera branscher: restaurangkoderna förvalda, metallbranscherna valbara
+  assert.deepEqual(await codes(['restaurang', 'metallbearbetning']), ['56110', '56120', '25400?', '25510?', '25530?'])
+  // Bara koder som finns i appens kodtabell visas
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_ALL)) : undefined)
+  scb.clearScbCache()
+  assert.deepEqual(await codes(['metallbearbetning']), ['25530?'])
+  scb.clearScbCache()
+})
+
+test('SNI-matchning: upp till tre stavfel i långa ord, restriktivt för korta ord', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_METAL)) : undefined)
+  scb.clearScbCache()
+  const interpret = (terms: string[]) => scb.interpretNaringsgrenar(terms)
+  for (const [term, suggestion] of [
+    ['metallbearbeting', 'metallbearbetning'], // ett fel
+    ['metalbearbeting', 'metallbearbetning'], // två fel
+    ['metalbaerbeting', 'metallbearbetning'], // tre fel (borttagning, omkastning, borttagning)
+    ['tillverkningsföretg', 'tillverkningsföretag'],
+    ['tilverkningsföretg', 'tillverkningsföretag'],
+    ['tilverknigsföretg', 'tillverkningsföretag'],
+    ['redovisnigsbyra', 'redovisningsbyrå'],
+    ['redvisnigsbyra', 'redovisningsbyrå'],
+    ['metallegoarbten', 'metallegoarbeten'], // ord ur SCB:s klartext
+  ]) {
+    const r = await interpret([term])
+    assert.deepEqual(r.branches, [], term)
+    assert.deepEqual([r.terms[0].status, r.terms[0].suggestions], ['typo', [suggestion]], term)
+  }
+  // Korta ord: högst ett fel, och ord under fem tecken får inga förslag
+  for (const term of ['brgri', 'restrng', 'bgri', 'krpg', 'tillverkxyzabcq', 'metallxyzbearb']) {
+    assert.ok(!(await interpret([term])).terms[0].suggestions, term)
+  }
+  // Efter bekräftelsen tolkas förslaget som ett vanligt sökord: metallbranscherna visas som val
+  const typo = await interpret(['metallbearbeting', 'byggföretag'])
+  assert.deepEqual(typo.branches.map(b => b.kod), ['41000', '43320', '43999'])
+  const fixed = replaceTerm(typo.terms, 'metallbearbeting', 'metallbearbetning')
+  assert.equal(fixed, 'metallbearbetning, byggföretag')
+  const after = await interpret(fixed.split(', '))
+  assert.deepEqual(after.branches.map(b => b.kod + (b.optional ? '?' : '')), ['41000', '43320', '43999', '25400?', '25510?'])
+  // Ord ur klartexten söks som fritext efter bekräftelsen
+  assert.deepEqual((await interpret(['metallegoarbeten'])).branches.map(b => b.kod), ['25530'])
+  // Befintliga branscher oförändrade
+  for (const [term, expected] of [['restaurang', ['56110', '56120']], ['byggföretag', ['41000', '43320', '43999']], ['redovisningsbyrå', ['69201']]] as const) {
+    assert.deepEqual((await interpret([term])).branches.map(b => b.kod), expected, term)
+  }
+  scb.clearScbCache()
+})
+
+test('SCB-sökning: breda ord, metallbearbetning och stavfel kostar inga krediter', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_METAL)) : undefined)
+  scb.clearScbCache()
+  const cookie = await createVerifiedUser(authRoute, 'scb-tillverkning@example.se')
+  for (const [term, error] of [['tillverkningsföretag', /Prova ett annat ord/], ['metallbearbetning', /Prova ett annat ord/],
+    ['metallbearbeting', /Menade du "metallbearbetning"\?/]] as const) {
+    const res = await findLeads(request('/api/find-leads', { body: { ...SEARCH, leadIndustry: term }, cookie }))
+    assert.equal(res.status, 400, term)
+    assert.match((await res.json()).error, error, term)
+  }
+  assert.equal(await creditsUsed('scb-tillverkning@example.se'), 0)
+  scb.clearScbCache()
 })
 
 test('SNI-matchning: inga lösa delord och inga vårdkoder i längre beskrivningar', async () => {
