@@ -607,7 +607,11 @@ export async function registerUpdatedAt(): Promise<string | null> {
 }
 
 /** scope: 'workplace' = registrerat för just arbetsstället (SCB), 'company' = gäller företaget (t.ex. webbplats, kan vara huvudkontor) */
-export type ContactField = { value: string | null; status: 'verified' | 'unconfirmed' | 'missing' | 'blocked'; source?: 'scb' | 'website'; scope?: 'workplace' | 'company' }
+export type ContactField = {
+  value: string | null; status: 'verified' | 'unconfirmed' | 'missing' | 'blocked'; source?: 'scb' | 'website'; scope?: 'workplace' | 'company'
+  /** Adressen som är registrerad hos SCB, när en allmän kontaktadress från företagets webbplats visas i stället för en funktionsadress */
+  registeredValue?: string
+}
 
 /** Telefon och e-post för ett arbetsställe, med spärrar respekterade. 'missing' = finns inte i registret. */
 export async function getWorkplaceContact(cfarNr: number): Promise<{ phone: ContactField; email: ContactField; name: string; orgNr: string | null; place: string | null; street: string | null; postNr: string | null } | null> {

@@ -1,5 +1,6 @@
 import { LeadResult } from '@/lib/types'
 import { isMissingCompanyName, MISSING_COMPANY_NAME } from '@/lib/leads/companyName'
+import { emailRole } from '@/lib/leads/emailRole'
 
 interface LeadCardProps {
   lead: LeadResult
@@ -11,11 +12,12 @@ interface LeadCardProps {
   onRetryContact?: (lead: LeadResult) => void
 }
 
-// Märkning: registeruppgifter = "Källa: SCB", AI:ns relevansmotivering = "AI-bedömning", beräknade värden märks,
+// Märkning: kontaktuppgifter = "Registrerad hos SCB" eller "Från företagets webbplats", AI:ns relevansmotivering = "AI-bedömning", beräknade värden märks,
 // och saknade uppgifter skrivs ut som saknade i stället för att utelämnas.
 const PHONE_TEXT = { missing: 'Telefon saknas i registret', blocked: 'Telefon spärrad för marknadsföring' }
 const EMAIL_TEXT = { missing: 'E-post saknas i registret', blocked: 'E-post spärrad för marknadsföring' }
-const SOURCE_TEXT = { scb: 'SCB', website: 'företagets webbplats' }
+// Var uppgiften kommer ifrån – inte att den är kontrollerad (t.ex. att e-post faktiskt levereras)
+const SOURCE_TEXT = { scb: 'Registrerad hos SCB', website: 'Från företagets webbplats' }
 // Orsakskoder från kontaktuppslaget när ingen webbplats visas
 const WEBSITE_TEXT: Record<string, string> = {
   no_company_email: 'Ingen webbplats att pröva (namnet är för allmänt)',
@@ -28,7 +30,7 @@ function SourceTag({ source, status, scope }: { source?: 'scb' | 'website'; stat
   if (!source) return null
   return (
     <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
-      Källa: {SOURCE_TEXT[source]}
+      {SOURCE_TEXT[source]}
       {scope === 'company' && <span> · gäller företaget</span>}
       {status === 'unconfirmed' && <span className="text-amber-700"> · obekräftad</span>}
     </span>
@@ -94,6 +96,7 @@ export default function LeadCard({ lead, onSelect, onSave, saved = false, onRetr
           <span className="inline-flex items-center gap-1">
             <a href={`mailto:${lead.email}`} className="text-blue-600 hover:underline truncate max-w-[180px]">{lead.email}</a>
             {scb && <SourceTag source={lead.emailSource} status={lead.emailStatus} scope={lead.emailScope} />}
+            {scb && emailRole(lead.email) === 'function' && <span className="text-[10px] text-slate-500">Kan vara en faktura- eller funktionsadress</span>}
           </span>
         )}
         {scb && lead.contactStatus === 'loaded' && !lead.email && (lead.emailStatus === 'missing' || lead.emailStatus === 'blocked') && <span className="italic">{EMAIL_TEXT[lead.emailStatus]}</span>}

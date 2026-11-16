@@ -5,6 +5,7 @@ import { activeLeadSource } from '@/lib/leads/sources'
 import { getWorkplaceContact, ScbError, scbErrorKind } from '@/lib/leads/scb'
 import { safeError } from '@/lib/log'
 import { verifiedWebsite, websiteWithinBudget, extractEmail, extractPhone } from '@/lib/leads/websiteContact'
+import { emailRole } from '@/lib/leads/emailRole'
 import { saveSearchContact, searchContainsLead } from '@/lib/leadSearches'
 import { contactGrantAllows } from '@/lib/leads/contactGrant'
 
@@ -66,8 +67,13 @@ export async function POST(req: NextRequest) {
         const sitePhone = phone.status === 'missing' && result.confidence === 'verified' ? extractPhone(result.html) : null
         // Webbplatsens nummer kan vara huvudkontorets – märks som företagsnivå, aldrig som arbetsställets eget
         if (sitePhone) Object.assign(phone, { value: sitePhone, status: result.confidence, source: 'website', scope: 'company' })
-        const siteEmail = email.status === 'missing' && result.confidence === 'verified' ? extractEmail(result.html, result.url) : null
-        if (siteEmail) Object.assign(email, { value: siteEmail, status: result.confidence, source: 'website', scope: 'company' })
+        const siteEmail = result.confidence === 'verified' ? extractEmail(result.html, result.url) : null
+        if (siteEmail && email.status === 'missing') Object.assign(email, { value: siteEmail, status: result.confidence, source: 'website', scope: 'company' })
+        // En funktionsadress hos SCB (t.ex. faktura@) ersätts av en allmän kontaktadress från den bekräftade webbplatsen.
+        // SCB:s adress behålls i registeredValue. En vanlig SCB-adress ersätts aldrig.
+        else if (siteEmail && email.source === 'scb' && email.value && emailRole(email.value) === 'function' && emailRole(siteEmail) === 'general') {
+          Object.assign(email, { value: siteEmail, status: result.confidence, source: 'website', scope: 'company', registeredValue: email.value })
+        }
       }
     }
     logLookup({

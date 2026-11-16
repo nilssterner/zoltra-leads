@@ -23,7 +23,8 @@ import BranchPreview, { unresolvedTerms } from '@/components/BranchPreview'
 import { findSelectedLead, buildLeadContext, enrichedAfterSave, prospectIndustryFor } from '@/lib/leads/selection'
 import type * as ScbSearch from '@/lib/leads/scbSearch'
 import type { LeadResult } from '@/lib/types'
-import { websiteFromEmail, pageMatchesCompany, extractPhone, verifiedWebsite, websitesFromName, robotsAllows, clearRobotsCache, scbAttributeMatch, websiteWithinBudget } from '@/lib/leads/websiteContact'
+import { websiteFromEmail, pageMatchesCompany, extractPhone, verifiedWebsite, websitesFromName, robotsAllows, clearRobotsCache, scbAttributeMatch, websiteWithinBudget, extractEmail, extractEmails, contactLinks } from '@/lib/leads/websiteContact'
+import { emailRole, bestEmail } from '@/lib/leads/emailRole'
 import { setResolverForTests } from '@/lib/safeFetch'
 import { contactRetryDelayMs } from '@/lib/leads/contactRetry'
 import { isPlaceOnlyName, isMissingCompanyName, MISSING_COMPANY_NAME } from '@/lib/leads/companyName'
@@ -1139,14 +1140,14 @@ test('leadkortet märker källa, AI-bedömning, beräknade värden och saknade u
   const loaded = text({ ...base, contactStatus: 'loaded', email: 'info@bageri.example', emailStatus: 'verified', emailSource: 'scb', phoneStatus: 'blocked',
     website: 'https://bageri.example/', websiteSource: 'website' })
   assert.match(loaded, /Telefon spärrad för marknadsföring/)
-  assert.match(loaded, /info@bageri\.example Källa: SCB/)
-  assert.match(loaded, /Öppna hemsida ↗ Källa: företagets webbplats/)
-  assert.match(text({ ...base, contactStatus: 'loaded', phone: '031-12 34 56', phoneStatus: 'verified', phoneSource: 'website' }), /031-12 34 56 Källa: företagets webbplats.*Ingen bekräftad webbplats/)
+  assert.match(loaded, /info@bageri\.example Registrerad hos SCB/)
+  assert.match(loaded, /Öppna hemsida ↗ Från företagets webbplats/)
+  assert.match(text({ ...base, contactStatus: 'loaded', phone: '031-12 34 56', phoneStatus: 'verified', phoneSource: 'website' }), /031-12 34 56 Från företagets webbplats.*Ingen bekräftad webbplats/)
   assert.match(text({ ...base, contactStatus: 'loaded', phoneStatus: 'missing', emailStatus: 'missing' }), /Telefon saknas i registret.*E-post saknas i registret/)
   const google = text({ ...base, sourceId: 'google_places', source: 'Google Places', industry: null, sizeClass: null, matchReason: 'Nära centrum', distanceKm: 1.24 })
   assert.match(google, /AI-bedömning: Nära centrum/)
   assert.match(google, /≈ 1,2 km bort \(beräknat\)/)
-  assert.ok(!/Källa: SCB|Ingen bekräftad webbplats/.test(google))
+  assert.ok(!/Källa: SCB|Registrerad hos SCB|Ingen bekräftad webbplats/.test(google))
 })
 
 test('webbplatskontroll: bara företagsdomäner, namn eller organisationsnummer måste matcha, inga gissade nummer', () => {
@@ -1269,6 +1270,118 @@ test('kontaktrutten: namnbaserad webbplats kräver organisationsnummer; telefon 
   const ok = await get('scb:1007')
   assert.deepEqual(ok.website, { value: 'https://namnlosarestaurangen.se/', status: 'verified', source: 'website' })
   assert.deepEqual(ok.phone, { value: '031-11 22 33', status: 'verified', source: 'website', scope: 'company' })
+})
+
+// ─── E-post: allmän kontaktadress före funktionsadress ─────────────────────
+test('e-postens sannolika användning: allmän, funktionsadress eller övrig', () => {
+  for (const e of ['info@vadscnc.se', 'kontakt@x.se', 'Hello@x.com', 'hej@x.se', 'post@x.se', 'contact@x.com']) assert.equal(emailRole(e), 'general', e)
+  for (const e of ['invoice@vadscnc.se', 'faktura@x.se', 'fakturor.inkommande@x.se', 'finance@jeeves.se', 'hr.enterpriseab@visma.com',
+    'noreply@x.se', 'no-reply@x.se', 'ekonomi@x.se', 'lön@x.se', 'jobb@x.se', 'gdpr@x.se']) assert.equal(emailRole(e), 'function', e)
+  for (const e of ['ceti@omicron.se', 'EMEA-GL@windriver.com', 'anna.svensson@x.se', 'boka@kvarnen.example', 'information.center@x.se', '', null]) {
+    assert.equal(emailRole(e), 'other', String(e))
+  }
+})
+
+test('e-post på webbplatsen: alla kandidater samlas, allmän adress väljs oavsett ordning, annars som tidigare', () => {
+  const url = 'https://vadscnc.example/'
+  const mail = (...addrs: string[]) => addrs.map(a => `<a href="mailto:${a}">${a}</a>`).join(' ')
+  assert.equal(extractEmail(mail('invoice@vadscnc.example', 'info@vadscnc.example'), url), 'info@vadscnc.example')
+  assert.equal(extractEmail(mail('info@vadscnc.example', 'invoice@vadscnc.example'), url), 'info@vadscnc.example')
+  assert.equal(extractEmail(mail('hr@vadscnc.example', 'anna@vadscnc.example', 'kontakt@vadscnc.example'), url), 'kontakt@vadscnc.example')
+  // Inga allmänna adresser: övrig adress före funktionsadress, annars den första (som tidigare)
+  assert.equal(extractEmail(mail('faktura@vadscnc.example', 'anna@vadscnc.example'), url), 'anna@vadscnc.example')
+  assert.equal(extractEmail(mail('anna@vadscnc.example', 'bo@vadscnc.example'), url), 'anna@vadscnc.example')
+  assert.equal(extractEmail(mail('invoice@vadscnc.example'), url), 'invoice@vadscnc.example', 'bara en funktionsadress: den visas')
+  // Adress i texten på egen domän räknas, främmande domän i texten och blockerade adresser räknas inte
+  assert.deepEqual(extractEmails(`${mail('invoice@vadscnc.example')} Skriv till info@vadscnc.example eller sales@annan.example. logo@2x.png`, url),
+    ['invoice@vadscnc.example', 'info@vadscnc.example'])
+  assert.deepEqual(extractEmails(mail('Info@vadscnc.example', 'info@vadscnc.example'), url), ['Info@vadscnc.example'], 'dubbletter tas bort')
+  assert.equal(extractEmail('<p>Ingen e-post här</p>', url), null)
+  assert.equal(bestEmail([]), null)
+})
+
+test('kontaktlänkar från startsidan: bara interna http(s)-länkar på samma värd', () => {
+  const html = `<a href="https://annan.example/kontakt">Kontakt (extern)</a>
+    <a href="mailto:info@firma.example">Kontakta oss</a><a href="tel:0701">Kontakt</a><a href="javascript:void(0)">Kontakt</a>
+    <a href="https://user:pw@firma.example/kontakt">Kontakt</a><a href="#kontakt">Kontakt</a>
+    <a href="/om-oss/kontakta-oss">Hör av dig</a><a href="hitta-hit"><span>Kontakt</span></a><a href="/contact?lang=en#form">Contact</a>
+    <a href="https://www.firma.example/kontakt">Kontakt på annan värd</a><a href="/om-oss">Om oss</a>`
+  assert.deepEqual(contactLinks(html, 'https://firma.example/'),
+    ['https://firma.example/om-oss/kontakta-oss', 'https://firma.example/hitta-hit', 'https://firma.example/contact?lang=en'])
+  assert.deepEqual(contactLinks('<a href="https://annan.example/contact">Contact</a>', 'https://firma.example/'), [])
+})
+
+test('webbplatsen: kontaktsidan hittas via startsidans länk, extern kontaktlänk följs aldrig', async () => {
+  WEBSITES['https://lankad.example/'] = '<h1>Länkad Teknik AB</h1><p>Org.nr 556000-0042</p><a href="/sv/kontakta-oss">Kontakta oss</a> <a href="mailto:faktura@lankad.example">Faktura</a>'
+  WEBSITES['https://lankad.example/sv/kontakta-oss'] = '<a href="mailto:info@lankad.example">info@lankad.example</a> <a href="tel:036-12 34 56">036-12 34 56</a>'
+  const site = await verifiedWebsite('faktura@lankad.example', 'Länkad Teknik AB', '165560000042', 'Jönköping')
+  assert.equal(site.url, 'https://lankad.example/')
+  assert.equal(site.url && extractEmail(site.html, site.url), 'info@lankad.example', 'allmän adress från kontaktsidan före startsidans fakturaadress')
+  assert.ok(!fetchCalls.includes('https://lankad.example/kontakt'), 'högst en kontaktsida: den länkade')
+
+  resetFetchCalls()
+  WEBSITES['https://extern.example/'] = '<h1>Extern Länk AB</h1><p>Org.nr 556000-0043</p><a href="https://annan-doman.example/kontakt">Kontakt</a>'
+  WEBSITES['https://annan-doman.example/kontakt'] = '<a href="mailto:info@annan-doman.example">Mejla</a>'
+  const ext = await verifiedWebsite('info@extern.example', 'Extern Länk AB', '165560000043', 'Jönköping')
+  assert.equal(ext.url, 'https://extern.example/')
+  assert.ok(!fetchCalls.some(u => u.startsWith('https://annan-doman.example')), 'extern domän hämtas aldrig')
+  assert.equal(ext.url && extractEmail(ext.html, ext.url), null)
+})
+
+test('kontaktrutten: funktionsadress hos SCB ersätts bara av en allmän adress från en bekräftad webbplats', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'scb-funktionsadress@example.se')
+  const grant = await grantFor('scb-funktionsadress@example.se')
+  const contact = load<typeof ContactRoute>('@/app/api/find-leads/contact/route').POST
+  // Arbetsställe 1001 (org.nr 556000-0001) med en annan registrerad e-post
+  const lookup = async (epost: string) => {
+    override = path => (path === '/arbetsstallen/1001/full'
+      ? mockScbResponse(path).json().then(d => new Response(JSON.stringify({ ...d, epost })))
+      : undefined)
+    scb.clearScbCache()
+    clearRobotsCache()
+    return (await contact(request('/api/find-leads/contact', { body: { id: 'scb:1001', grant }, cookie }))).json()
+  }
+  const site = (domain: string, body: string) => { WEBSITES[`https://${domain}/`] = `<h1>Restaurang Hamnen AB</h1><p>Org.nr 556000-0001</p>${body}` }
+
+  // Vads CNC: invoice@ hos SCB, info@ på webbplatsen
+  site('vadscnc.example', '<a href="mailto:invoice@vadscnc.example">Faktura</a> <a href="mailto:info@vadscnc.example">Info</a>')
+  const vads = await lookup('invoice@vadscnc.example')
+  assert.deepEqual(vads.email, { value: 'info@vadscnc.example', status: 'verified', source: 'website', scope: 'company', registeredValue: 'invoice@vadscnc.example' })
+
+  // Forterro: finance@ hos SCB, allmän adress på den bekräftade webbplatsen
+  site('jeeves.example', '<p>Kontakta oss på kontakt@jeeves.example</p>')
+  assert.deepEqual((await lookup('finance@jeeves.example')).email,
+    { value: 'kontakt@jeeves.example', status: 'verified', source: 'website', scope: 'company', registeredValue: 'finance@jeeves.example' })
+
+  // Visma: HR-adress hos SCB och ingen bättre adress på webbplatsen – SCB:s adress behålls
+  site('visma.example', '<a href="mailto:sales@visma.example">Sälj</a>')
+  assert.deepEqual((await lookup('hr.enterpriseab@visma.example')).email, { value: 'hr.enterpriseab@visma.example', status: 'verified', source: 'scb', scope: 'workplace' })
+
+  // Omicron Ceti: en vanlig SCB-adress ersätts aldrig av en annan adress på webbplatsen
+  site('omicron.example', '<a href="mailto:ceti@omicron.example">Mejla</a>')
+  assert.deepEqual((await lookup('info@omicron.example')).email, { value: 'info@omicron.example', status: 'verified', source: 'scb', scope: 'workplace' })
+  site('omicron.example', '<a href="mailto:info@omicron.example">Mejla</a>')
+  assert.deepEqual((await lookup('ceti@omicron.example')).email, { value: 'ceti@omicron.example', status: 'verified', source: 'scb', scope: 'workplace' })
+
+  // Webbplats som inte kan kopplas till företaget: SCB:s funktionsadress behålls
+  WEBSITES['https://osaker.example/'] = '<h1>Helt Annat Företag</h1><a href="mailto:info@osaker.example">Info</a>'
+  const unsure = await lookup('faktura@osaker.example')
+  assert.equal(unsure.website.reason, 'not_confirmed')
+  assert.deepEqual(unsure.email, { value: 'faktura@osaker.example', status: 'verified', source: 'scb', scope: 'workplace' })
+  override = null
+})
+
+test('leadkortet: källa som registrerad hos SCB eller från webbplatsen, funktionsadress märks neutralt', () => {
+  const base = { id: 'scb:1', name: 'Visma Enterprise AB', address: 'Storgatan 1', phone: '', website: '', rating: null, reviewCount: null, googleMapsUrl: '',
+    source: 'SCB:s företagsregister', distanceKm: null, isBestMatch: false, matchReason: null, sourceId: 'scb' as const, industry: null, sizeClass: null, contactStatus: 'loaded' }
+  const text = (lead: object) => renderToStaticMarkup(createElement(LeadCard, { lead: lead as never })).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+  const hr = text({ ...base, email: 'hr.enterpriseab@visma.com', emailStatus: 'verified', emailSource: 'scb', emailScope: 'workplace' })
+  assert.match(hr, /hr\.enterpriseab@visma\.com Registrerad hos SCB Kan vara en faktura- eller funktionsadress/)
+  const info = text({ ...base, email: 'info@vadscnc.se', emailStatus: 'verified', emailSource: 'website', emailScope: 'company' })
+  assert.match(info, /info@vadscnc\.se Från företagets webbplats · gäller företaget/)
+  assert.doesNotMatch(info, /funktionsadress/)
+  // Inget i kortet påstår att e-postadressen är kontrollerad eller levereras
+  assert.doesNotMatch(hr + info, /[Vv]erifierad/)
 })
 
 // DNS i testerna: bara de angivna värdnamnen finns (som i setup.ts annars: allt utom "intern" är publikt)
@@ -1426,8 +1539,8 @@ test('samma företag: exakta dubbletter bort, arbetsställen på olika adresser 
   assert.ok(!/arbetsställen för samma/.test(card({ workplaceCount: 1 })))
   const scoped = card({ contactStatus: 'loaded', phone: '0515-11 22 33', phoneStatus: 'verified', phoneSource: 'website', phoneScope: 'company',
     email: 'krog@falkoping.example', emailStatus: 'verified', emailSource: 'scb', emailScope: 'workplace' })
-  assert.match(scoped, /0515-11 22 33 Källa: företagets webbplats · gäller företaget/)
-  assert.match(scoped, /krog@falkoping\.example Källa: SCB(?! · gäller företaget)/)
+  assert.match(scoped, /0515-11 22 33 Från företagets webbplats · gäller företaget/)
+  assert.match(scoped, /krog@falkoping\.example Registrerad hos SCB(?! · gäller företaget)/)
 })
 
 test('valt lead identifieras med id: två arbetsställen med samma namn ger rätt adress i mejlets leadkontext', () => {
