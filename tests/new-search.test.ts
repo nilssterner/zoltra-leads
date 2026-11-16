@@ -108,7 +108,8 @@ test('knappen ligger under stegnavigeringen, nås från alla steg och visas äve
   assert.ok(nav >= 0 && nav < start && block.length > 0, 'direkt efter stegnavigeringen')
   assert.equal(page.slice(page.indexOf('<StepLabel n={4}'), start).replace(/\s/g, ''), '<StepLabeln={4}label="Pipeline"active={activeTab===\'outreach\'}/></button></div>')
   // Utanför flikarnas villkor: synlig i steg 1–4 när profilen är ifylld, inaktiv medan något betalt pågår
-  assert.match(block, /\{isCompanyComplete && \(\s*<div className="-mt-3 mb-4 flex justify-end">/)
+  assert.match(block, /\{\(isCompanyComplete \|\| user\) && \(\s*<div className="-mt-3 mb-4 flex flex-wrap justify-end gap-2">/)
+  assert.match(block, /\{isCompanyComplete && \(\s*<button\s+type="button"\s+onClick=\{handleNewSearch\}/)
   assert.doesNotMatch(block, /activeTab ===/)
   assert.match(block, /onClick=\{handleNewSearch\}\s+disabled=\{loading\}/)
   assert.match(block, />\s*Ny sökning\s*</)

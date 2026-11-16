@@ -133,6 +133,9 @@ export default function Home() {
   const [searchHistory, setSearchHistory] = useState<LeadSearchSummary[]>([])
   const [currentSearchId, setCurrentSearchId] = useState<string | null>(null)
   const [historyBusyId, setHistoryBusyId] = useState<string | null>(null)
+  // Sökhistoriken öppnad med knappen "Sökhistorik" (visar då även ett tomt tillstånd)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyRequested, setHistoryRequested] = useState(false)
   // Sökning som väntar på bekräftelse i raderingsdialogen, och fel från senaste raderingsförsöket
   const [pendingDelete, setPendingDelete] = useState<LeadSearchSummary | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
@@ -534,6 +537,20 @@ export default function Home() {
   }
 
   /**
+   * "Sökhistorik": går till steget Hitta leads, öppnar listan över tidigare sökningar och hämtar den på nytt.
+   * Läser bara sökhistoriken (inga krediter, inga SCB-anrop); en sparad sökning öppnas först när användaren väljer den.
+   */
+  const showSearchHistory = async () => {
+    if (loading || !user) return
+    setActiveTab('leads')
+    setHistoryOpen(true)
+    setHistoryRequested(true)
+    await loadSearchHistory()
+    // Efter att listan ritats (steget kan just ha bytts)
+    setTimeout(() => document.getElementById('search-history')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0)
+  }
+
+  /**
    * "Ny sökning": behåller företagsprofilen och återställer sökningen, de föreslagna SNI-valen, varningar, resultaten
    * och det valda leadet. Inget raderas på kontot och inga krediter används. Sena svar från tidigare sökningar ignoreras.
    */
@@ -827,21 +844,37 @@ export default function Home() {
             </button>
           </div>
 
-          {/* Ny sökning: från alla steg när profilen är ifylld; inaktiv medan en sökning eller ett mejlförslag pågår */}
-          {isCompanyComplete && (
-            <div className="-mt-3 mb-4 flex justify-end">
-              <button
-                type="button"
-                onClick={handleNewSearch}
-                disabled={loading}
-                title={loading ? 'Vänta tills sökningen är klar' : 'Töm sökningen och börja om. Företagsprofilen behålls.'}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-sm hover:border-slate-400 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-              >
-                <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992V4.356M2.985 19.644v-4.992h4.992m0 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182" />
-                </svg>
-                Ny sökning
-              </button>
+          {/* Ny sökning (när profilen är ifylld) och Sökhistorik (inloggad): från alla steg, inaktiva medan en sökning pågår */}
+          {(isCompanyComplete || user) && (
+            <div className="-mt-3 mb-4 flex flex-wrap justify-end gap-2">
+              {user && (
+                <button
+                  type="button"
+                  onClick={() => void showSearchHistory()}
+                  disabled={loading}
+                  title={loading ? 'Vänta tills sökningen är klar' : 'Öppna sökningar från de senaste 30 dagarna. Kostar inga krediter.'}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-sm hover:border-slate-400 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                >
+                  <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                  Sökhistorik
+                </button>
+              )}
+              {isCompanyComplete && (
+                <button
+                  type="button"
+                  onClick={handleNewSearch}
+                  disabled={loading}
+                  title={loading ? 'Vänta tills sökningen är klar' : 'Töm sökningen och börja om. Företagsprofilen behålls.'}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-sm hover:border-slate-400 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                >
+                  <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992V4.356M2.985 19.644v-4.992h4.992m0 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182" />
+                  </svg>
+                  Ny sökning
+                </button>
+              )}
             </div>
           )}
 
@@ -1079,7 +1112,8 @@ export default function Home() {
                 )}
                 {!loading && (
                   <SearchHistory searches={searchHistory} onOpen={handleOpenSearch} onDelete={handleDeleteSearch}
-                    currentId={currentSearchId} busyId={historyBusyId} />
+                    currentId={currentSearchId} busyId={historyBusyId}
+                    open={historyOpen} onToggle={setHistoryOpen} showEmpty={historyRequested} />
                 )}
                 {pendingDelete && (
                   <ConfirmDeleteSearchDialog label={searchLabel(pendingDelete)} busy={historyBusyId === pendingDelete.id} error={deleteError}

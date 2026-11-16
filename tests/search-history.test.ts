@@ -239,6 +239,49 @@ test('gränssnitt: listan har Öppna och Radera, och leads utan hämtade uppgift
   assert.match(card, /Kontaktuppgifterna hämtades inte vid sökningen/)
 })
 
+test('knappen Sökhistorik: visar sparade sökningar, tomt tillstånd och styrd öppning', () => {
+  const search = { id: 's1', createdAt: '2026-11-05T10:00:00.000Z', message: '', count: 12,
+    params: { leadIndustry: 'IT-konsult', searchCity: 'Stockholm', searchRadiusKm: 25, branches: [] } }
+  const render = (props: object) => renderToStaticMarkup(createElement(SearchHistory, { searches: [], onOpen: () => {}, onDelete: () => {}, ...props }))
+    .replace(/<!-- -->/g, '')
+  // Bransch, ort, antal hittade leads och datum; öppen när knappen använts
+  const list = render({ searches: [search], open: true, showEmpty: true })
+  assert.match(list, /<details id="search-history"[^>]*open=""/)
+  assert.match(list, /IT-konsult · Stockholm/)
+  assert.match(list, /12 hittade leads, 2026-11-05/)
+  assert.match(list, /Sparas i 30 dagar \(högst 20 sökningar\)\. Att öppna en sökning kostar inga krediter\./)
+  assert.doesNotMatch(list, /Inga sökningar/)
+  // Tom historik: tydligt besked när användaren öppnat historiken, annars visas ingen ruta (som tidigare)
+  const empty = render({ open: true, showEmpty: true })
+  assert.match(empty, /Tidigare sökningar \(0\)/)
+  assert.match(empty, /Inga sökningar de senaste 30 dagarna\./)
+  assert.equal(render({}), '')
+  // Utan styrning från sidan: stängd som tidigare
+  assert.doesNotMatch(render({ searches: [search] }), /open=""/)
+})
+
+test('sidan: Sökhistorik bredvid Ny sökning, inaktiv under sökning, läser bara historiken och ger en enda lista', () => {
+  const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
+  const between = (a: string, b: string) => page.slice(page.indexOf(a), page.indexOf(b, page.indexOf(a)))
+  const buttons = between('{/* Ny sökning (när profilen', '{/* Kvotvisning')
+  // Knapptexterna (en egen rad i JSX), i samma rad av knappar
+  assert.ok(buttons.indexOf('Sökhistorik\n') > 0 && buttons.indexOf('Sökhistorik\n') < buttons.indexOf('Ny sökning\n'), 'knapparna står bredvid varandra')
+  assert.equal((buttons.match(/disabled=\{loading\}/g) ?? []).length, 2, 'båda inaktiva under pågående sökning')
+  assert.match(buttons, /flex flex-wrap justify-end gap-2/, 'radbryts på smala skärmar')
+  const handler = between('const showSearchHistory', 'const handleNewSearch')
+  for (const call of ['if (loading || !user) return', "setActiveTab('leads')", 'setHistoryOpen(true)', 'setHistoryRequested(true)', 'await loadSearchHistory()']) {
+    assert.ok(handler.includes(call), call)
+  }
+  // Ingen sökning, inget kontaktuppslag och ingen öppnad sökning – bara listan hämtas (GET /api/searches)
+  assert.doesNotMatch(handler, /find-leads|loadContacts|handleOpenSearch|setLeadResults|reserve|setQuota/)
+  assert.match(between('const loadSearchHistory', 'useEffect('), /fetch\('\/api\/searches'\)/)
+  // En öppnad sökning återställs ur historiken utan nya kontaktuppslag
+  assert.doesNotMatch(between('const handleOpenSearch', 'const handleDeleteSearch'), /loadContacts|find-leads/)
+  // En enda historiklista, styrd av knappen
+  assert.equal((page.match(/<SearchHistory\b/g) ?? []).length, 1)
+  assert.match(page, /open=\{historyOpen\} onToggle=\{setHistoryOpen\} showEmpty=\{historyRequested\}/)
+})
+
 /** Gränssnittets vy vid radering: lista, visad sökning och visade leads (som i app/page.tsx). */
 function deletionView(currentSearchId: string | null) {
   const state = { searches: ['a', 'b'], currentSearchId, leads: ['lead-1', 'lead-2', 'lead-3'], summary: 'Hittade 3 företag' as string | null }
