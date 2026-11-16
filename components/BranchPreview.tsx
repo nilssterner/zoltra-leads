@@ -26,13 +26,17 @@ export default function BranchPreview({ branches, terms, excluded, onToggle, con
   const unresolved = unresolvedTerms(terms, excluded)
   // Stavfel med förslag visas som en neutral fråga, inte som fel; användaren bekräftar med en knapp
   const typos = onAcceptSuggestion ? unresolved.filter(t => t.suggestions?.length) : []
-  const other = unresolved.filter(t => !typos.includes(t))
+  // Breda och tvetydiga ord med valbara branscher ("metallbearbetning") förklaras neutralt; användaren markerar själv
+  const choices = terms.filter(t => (t.status === 'ambiguous' || t.status === 'broad') && t.codes.length > 0)
+  const other = unresolved.filter(t => !typos.includes(t) && !choices.includes(t))
   const anySelected = branches.some(b => !excluded.has(b.kod))
   return (
     <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
       {branches.length ? (
         <>
-          <p className="text-xs font-medium text-slate-700 mb-1.5">Branscher som används i SCB:s register – bocka ur de som inte passar:</p>
+          <p className="text-xs font-medium text-slate-700 mb-1.5">
+            {anySelected ? 'Branscher som används i SCB:s register – bocka ur de som inte passar:' : 'Branscher i SCB:s register – markera de som passar:'}
+          </p>
           <ul className="space-y-1">
             {branches.map(b => (
               <li key={b.kod}>
@@ -51,6 +55,11 @@ export default function BranchPreview({ branches, terms, excluded, onToggle, con
       ) : !typos.length && (
         <p className="text-xs text-amber-700">Ingen bransch i SCB:s register matchar. Prova ett annat ord, t.ex. &quot;restaurang&quot; eller &quot;bageri&quot;.</p>
       )}
+      {choices.map(t => (
+        <p key={t.term} className="mt-2 text-xs text-slate-700">
+          {t.term.charAt(0).toLocaleUpperCase('sv-SE') + t.term.slice(1)} omfattar flera branscher. Markera de verksamheter du vill hitta.
+        </p>
+      ))}
       {typos.map((t, i) => (
         <div key={t.term} className={`${branches.length || i > 0 ? 'mt-3' : ''} rounded-lg border border-slate-200 bg-white p-3`}>
           <p className="text-xs text-slate-700">Menade du {t.suggestions!.join(' eller ')}?</p>

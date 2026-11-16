@@ -869,7 +869,15 @@ export default function Home() {
                     />
                   </Field>
                   <Field id="company-target" label="Vilka kunder vill du nå?" hint="Separera med kommatecken. Vi föreslår sökbranscher utifrån svaret.">
-                    <input id="company-target" aria-describedby="company-target-hint" className={inputClass} value={formData.targetAudience} onChange={e => setFormData({ ...formData, targetAudience: e.target.value })} placeholder="t.ex. restauranger, fastighetsbolag, kontor…" />
+                    <textarea
+                      id="company-target"
+                      aria-describedby="company-target-hint"
+                      className={inputClass + ' resize-none'}
+                      rows={2}
+                      value={formData.targetAudience}
+                      onChange={e => setFormData({ ...formData, targetAudience: e.target.value })}
+                      placeholder="t.ex. restauranger, fastighetsbolag, kontor…"
+                    />
                   </Field>
                   <Field id="company-city" label="Var finns ditt företag? (valfritt)" hint="Du kan ange flera orter. Sökområdet väljer du separat i nästa steg – den första orten föreslås.">
                     <input id="company-city" aria-describedby="company-city-hint" className={inputClass} value={formData.companyCity} onChange={e => setFormData({ ...formData, companyCity: e.target.value })} placeholder="t.ex. Göteborg" />

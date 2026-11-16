@@ -1,5 +1,5 @@
 import { fetchCalls, mockFetch, resetFetchCalls } from './setup'
-import { replaceTerm } from '@/lib/newSearch'
+import { replaceTerm, defaultExcludedSni } from '@/lib/newSearch'
 import { test, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { request, startTestDatabase, startMockClaude, load, createVerifiedUser, PROJECT_ROOT, type TestDb } from './helpers'
@@ -811,7 +811,9 @@ test('SNI-förhandsvisning: visar ord som inte blev en bransch och kräver godk�
   const text = html(false).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
   assert.match(text, /Det här ingår inte i sökningen/)
   assert.match(text, /&quot;kontor&quot; – Kontor är en typ av arbetsplats/)
-  assert.match(text, /&quot;verkstäder&quot; – Kan betyda bilverkstad eller mekanisk verkstad/)
+  // Tvetydiga ord med valbara branscher förklaras neutralt, inte i varningen
+  assert.match(text, /Verkstäder omfattar flera branscher\. Markera de verksamheter du vill hitta\./)
+  assert.doesNotMatch(text, /&quot;verkstäder&quot; –/)
   assert.match(text, /Sök ändå, bara på de valda branscherna/)
   // Väljer användaren en verkstadsbransch är ordet tolkat
   assert.deepEqual(unresolvedTerms(p.terms, new Set(['95311', '95312'])).map(t => t.term), ['kontor'])
@@ -821,6 +823,38 @@ test('SNI-förhandsvisning: visar ord som inte blev en bransch och kräver godk�
   const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
   const gate = page.indexOf('unresolvedTerms(branchTerms, excludedSni).length && !confirmPartial')
   assert.ok(gate > 0 && gate < page.indexOf("fetch('/api/find-leads', {"), 'godkännandet kontrolleras före sökanropet')
+})
+
+test('SNI-förhandsvisning: breda ord med valbara branscher visas neutralt, utan varning och utan förval', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_METAL)) : undefined)
+  scb.clearScbCache()
+  const render = (r: Awaited<ReturnType<typeof scb.interpretNaringsgrenar>>, excluded: Set<string>) => renderToStaticMarkup(createElement(BranchPreview, {
+    branches: r.branches, terms: r.terms, excluded, onToggle: () => {}, confirmPartial: false, onConfirmPartial: () => {} }))
+    .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+  for (const [term, label] of [['metallbearbetning', 'Metallbearbetning'], ['tillverkningsföretag', 'Tillverkningsföretag'], ['industri', 'Industri']]) {
+    const r = await scb.interpretNaringsgrenar([term])
+    const excluded = defaultExcludedSni(r.branches)
+    assert.ok(r.branches.length > 0 && r.branches.every(b => excluded.has(b.kod)), `${term}: inget förvalt`)
+    const text = render(r, excluded)
+    assert.match(text, new RegExp(`${label} omfattar flera branscher\\. Markera de verksamheter du vill hitta\\.`), term)
+    assert.match(text, /markera de som passar/, term)
+    assert.doesNotMatch(text, /Det här ingår inte i sökningen/, term)
+  }
+  // Ord som inte kan kopplas till en bransch ger fortfarande ett tydligt besked
+  const unknown = await scb.interpretNaringsgrenar(['zzzbransch'])
+  assert.match(render(unknown, new Set()), /Ingen bransch i SCB:s register matchar/)
+  const mixed = await scb.interpretNaringsgrenar(['restaurang', 'zzzbransch'])
+  assert.match(render(mixed, new Set()), /Det här ingår inte i sökningen.*zzzbransch/)
+  scb.clearScbCache()
+})
+
+test('företagsprofil: "Vilka kunder vill du nå?" är ett flerradigt fält som "Vad säljer du?"', () => {
+  const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
+  const field = page.slice(page.indexOf('<Field id="company-target"'), page.indexOf('<Field id="company-city"'))
+  assert.match(field, /<textarea\s+id="company-target"/)
+  assert.match(field, /rows=\{2\}/)
+  assert.match(field, /aria-describedby="company-target-hint"/)
+  assert.match(field, /targetAudience: e\.target\.value/)
 })
 
 test('SNI-förhandsvisning: förslagen markeras, och en sökning utan eget val använder bara de förvalda koderna', async () => {
