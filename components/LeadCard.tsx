@@ -16,6 +16,8 @@ interface LeadCardProps {
 // och saknade uppgifter skrivs ut som saknade i stället för att utelämnas.
 const PHONE_TEXT = { missing: 'Telefon saknas i registret', blocked: 'Telefon spärrad för marknadsföring' }
 const EMAIL_TEXT = { missing: 'E-post saknas i registret', blocked: 'E-post spärrad för marknadsföring' }
+// Spärrad i Zoltra efter en invändning mot direktmarknadsföring (lib/leads/suppression.ts). Värdet visas aldrig.
+const SUPPRESSED_TEXT = { phone: 'Telefonnumret visas inte efter en invändning', email: 'E-postadressen visas inte efter en invändning' }
 // Var uppgiften kommer ifrån – inte att den är kontrollerad (t.ex. att e-post faktiskt levereras)
 const SOURCE_TEXT = { scb: 'Registrerad hos SCB', website: 'Från företagets webbplats' }
 // Orsakskoder från kontaktuppslaget när ingen webbplats visas
@@ -92,6 +94,7 @@ export default function LeadCard({ lead, onSelect, onSave, saved = false, onRetr
         )}
         {lead.phone && <span>{lead.phone} {scb && <SourceTag source={lead.phoneSource} status={lead.phoneStatus} scope={lead.phoneScope} />}</span>}
         {scb && lead.contactStatus === 'loaded' && !lead.phone && (lead.phoneStatus === 'missing' || lead.phoneStatus === 'blocked') && <span className="italic">{PHONE_TEXT[lead.phoneStatus]}</span>}
+        {!lead.phone && lead.phoneStatus === 'suppressed' && <span className="italic">{SUPPRESSED_TEXT.phone}</span>}
         {lead.email && (
           <span className="inline-flex items-center gap-1">
             <a href={`mailto:${lead.email}`} className="text-blue-600 hover:underline truncate max-w-[180px]">{lead.email}</a>
@@ -100,6 +103,7 @@ export default function LeadCard({ lead, onSelect, onSave, saved = false, onRetr
           </span>
         )}
         {scb && lead.contactStatus === 'loaded' && !lead.email && (lead.emailStatus === 'missing' || lead.emailStatus === 'blocked') && <span className="italic">{EMAIL_TEXT[lead.emailStatus]}</span>}
+        {!lead.email && lead.emailStatus === 'suppressed' && <span className="italic">{SUPPRESSED_TEXT.email}</span>}
         {scb && lead.contactStatus === 'loaded' && !lead.website && <span className="italic">{(lead.websiteReason && WEBSITE_TEXT[lead.websiteReason]) || 'Ingen bekräftad webbplats'}</span>}
         {lead.website && (
           <span className="inline-flex items-center gap-1">

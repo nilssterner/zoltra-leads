@@ -98,8 +98,9 @@ export interface LeadResult {
   contactStatus?: 'pending' | 'loaded' | 'unavailable' | 'failed' | 'not_loaded' | 'forbidden'
   /** Varför ingen webbplats visas (orsakskod från kontaktuppslaget) */
   websiteReason?: string
-  phoneStatus?: 'verified' | 'unconfirmed' | 'missing' | 'blocked'
-  emailStatus?: 'verified' | 'unconfirmed' | 'missing' | 'blocked'
+  /** 'blocked' = spärrad hos SCB, 'suppressed' = spärrad i Zoltra efter en invändning mot direktmarknadsföring */
+  phoneStatus?: 'verified' | 'unconfirmed' | 'missing' | 'blocked' | 'suppressed'
+  emailStatus?: 'verified' | 'unconfirmed' | 'missing' | 'blocked' | 'suppressed'
   websiteStatus?: 'verified' | 'unconfirmed'
   /** 'workplace' = gäller arbetsstället (SCB), 'company' = gäller företaget, t.ex. från webbplatsen (kan vara huvudkontor) */
   phoneScope?: 'workplace' | 'company'

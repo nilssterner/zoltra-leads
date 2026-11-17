@@ -69,6 +69,8 @@ export interface LeadContact {
   address: string
   created_at: Date
   updated_at: Date
+  /** Endast i API-svar: kontaktuppgifter som döljs efter en invändning (lib/leads/suppression.ts) */
+  suppressed?: ('email' | 'phone')[]
 }
 
 export const LEAD_STATUSES: { value: LeadStatus; label: string }[] = [

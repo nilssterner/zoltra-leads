@@ -3,6 +3,9 @@ import { NextRequest } from 'next/server'
 import { auth } from '@/lib/auth'
 import { pool, query } from '@/lib/db'
 import { exportLeadSearches } from '@/lib/leadSearches'
+import { maskFormEmails } from '@/lib/history'
+import { maskRecords, SuppressionUnavailableError } from '@/lib/leads/suppression'
+import type { FormData } from '@/lib/types'
 
 // Kontohantering: återautentisering, export av egna uppgifter och radering av konto.
 
@@ -17,9 +20,22 @@ export async function verifyCurrentPassword(req: NextRequest, password: unknown)
   }
 }
 
+/** Exporten ska vara fullständig: kan spärrlistan inte kontrolleras avbryts den hellre än att uppgifter tyst saknas. */
+function complete<T>({ rows, hidden }: { rows: T[]; hidden: boolean }): T[] {
+  if (hidden) throw new SuppressionUnavailableError('Spärrlistan kunde inte kontrolleras')
+  return rows
+}
+
+/** Mejlhistorik i exporten med spärrad mottagaradress dold. */
+async function exportEmailHistory(rows: Record<string, unknown>[]) {
+  const { forms, hidden } = await maskFormEmails(rows.map(row => row.form_data as FormData))
+  return complete({ rows: rows.map((row, i) => ({ ...row, form_data: forms[i] })), hidden })
+}
+
 /**
  * Alla uppgifter som är kopplade till kontot, i strukturerat format.
  * Utelämnar säkerhetsuppgifter: lösenordshash, sessionstoken, verifieringstoken och OAuth-tokens.
+ * Kontaktuppgifter som är spärrade efter en invändning mot direktmarknadsföring ingår inte (lib/leads/suppression.ts).
  */
 export async function exportUserData(userId: string) {
   const one = async (sql: string) => (await query(sql, [userId]))[0] ?? null
@@ -34,17 +50,17 @@ export async function exportUserData(userId: string) {
     purchaseConsents: await all(`SELECT plan_id, customer_type, terms_version, immediate_start_consent, created_at FROM billing_consents WHERE user_id = $1 ORDER BY created_at`),
     apiCosts: await all(`SELECT month, operation, mode, requests, external_calls, input_tokens, output_tokens, estimated_usd FROM user_api_costs WHERE user_id = $1 ORDER BY month`),
     usage: await all(`SELECT period_start, credits_used, leads_used, generations_used, sends_used FROM usage_counters WHERE user_id = $1 ORDER BY period_start`),
-    emailHistory: await all(`SELECT id, form_data, result, selected_index, selected_subject, selected_body, created_at FROM email_generations WHERE user_id = $1 ORDER BY created_at DESC`),
+    emailHistory: await exportEmailHistory(await all(`SELECT id, form_data, result, selected_index, selected_subject, selected_body, created_at FROM email_generations WHERE user_id = $1 ORDER BY created_at DESC`)),
     // Källans policy styr om sparade uppgifter ingår i exporten (lib/leads/sources.ts)
-    savedLeads: (await all(`SELECT id, name, email, company, status, notes, place_id, website, phone, address, source, created_at, updated_at FROM lead_contacts WHERE user_id = $1 ORDER BY created_at`))
-      .filter(row => !row.place_id || sourcePolicy(row.source).export),
+    savedLeads: complete(await maskRecords((await all(`SELECT id, name, email, company, status, notes, place_id, website, phone, address, source, created_at, updated_at FROM lead_contacts WHERE user_id = $1 ORDER BY created_at`))
+      .filter(row => !row.place_id || sourcePolicy(row.source).export), { email: 'email', phone: 'phone' })),
     // Sökhistorik (30 dagar), bara källor vars policy tillåter export
     leadSearches: await exportLeadSearches(userId),
     sessions: await all(`SELECT "createdAt" AS created_at, "expiresAt" AS expires_at, "ipAddress" AS ip_address, "userAgent" AS user_agent FROM sessions WHERE "userId" = $1 ORDER BY "createdAt" DESC`),
     acceptedTerms: await all(`SELECT document, version, accepted_at FROM terms_acceptances WHERE user_id = $1 ORDER BY accepted_at`),
     introOffer: await all(`SELECT reserved_at, redeemed_at FROM intro_offer_claims WHERE user_id = $1`),
     connectedMailAccounts: await all(`SELECT provider, email, created_at FROM connected_accounts WHERE user_id = $1`),
-    sentEmails: await all(`SELECT lead_email, lead_name, subject, body, status, sent_at FROM outbox WHERE user_id = $1 ORDER BY created_at`),
+    sentEmails: complete(await maskRecords(await all(`SELECT lead_email, lead_name, subject, body, status, sent_at FROM outbox WHERE user_id = $1 ORDER BY created_at`), { lead_email: 'email' })),
     followUpSequences: await all(`SELECT name, steps, created_at FROM sequences WHERE user_id = $1`),
   }
 }

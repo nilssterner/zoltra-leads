@@ -1,8 +1,11 @@
 import { query, queryOne } from '@/lib/db'
 import { FormData, GenerateResponse, HistoryEntry } from '@/lib/types'
+import { loadSuppressions, maskRecords } from '@/lib/leads/suppression'
 
 // Historik över mejlgenereringar per användare (tabellen email_generations).
 // Att spara och redigera kostar inga krediter.
+// Mottagarens e-post (prospectEmail) sparas inte om den är spärrad efter en invändning, och döljs när historiken
+// läses – även i poster från före spärren (lib/leads/suppression.ts). Databasraden ändras inte.
 
 const MAX_ENTRIES_PER_USER = 50
 
@@ -45,12 +48,25 @@ function toEntry(row: GenerationRow): HistoryEntry {
   }
 }
 
+/** Mottagarens e-post tas bort om den är spärrad, eller om spärrlistan inte kan kontrolleras. */
+async function withoutSuppressedEmail(form: FormData): Promise<FormData> {
+  if (!form.prospectEmail) return form
+  const allowed = await loadSuppressions([['email', form.prospectEmail]]).then(check => !check.has('email', form.prospectEmail), () => false)
+  return allowed ? form : { ...form, prospectEmail: '' }
+}
+
+/** Formulärdata i sparade poster med spärrad mottagaradress dold. hidden: listan kunde inte kontrolleras (allt dolt). */
+export async function maskFormEmails(forms: FormData[]): Promise<{ forms: FormData[]; hidden: boolean }> {
+  const { rows, hidden } = await maskRecords(forms.map(form => form ?? ({} as FormData)), { prospectEmail: 'email' })
+  return { forms: rows.map(({ suppressed: _suppressed, ...form }) => form as FormData), hidden }
+}
+
 /** Sparar en lyckad generering. Returnerar id, eller null om sparandet misslyckades (genereringen gäller ändå). */
 export async function saveGeneration(userId: string, form: FormData, result: GenerateResponse): Promise<string | null> {
   try {
     const row = await queryOne<{ id: string }>(
       'INSERT INTO email_generations (user_id, form_data, result) VALUES ($1, $2, $3) RETURNING id',
-      [userId, JSON.stringify(pickFormData(form)), JSON.stringify(result)]
+      [userId, JSON.stringify(pickFormData(await withoutSuppressedEmail(form))), JSON.stringify(result)]
     )
     // Behåll de senaste posterna per användare
     await query(
@@ -71,5 +87,6 @@ export async function listGenerations(userId: string, limit = 20): Promise<Histo
      FROM email_generations WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
     [userId, limit]
   )
-  return rows.map(toEntry)
+  const { forms } = await maskFormEmails(rows.map(row => row.form_data))
+  return rows.map((row, i) => toEntry({ ...row, form_data: forms[i] }))
 }

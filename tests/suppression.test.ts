@@ -1,0 +1,493 @@
+import { fetchCalls, mockFetch, resetFetchCalls } from './setup'
+import { test, before, after, beforeEach } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync, readdirSync } from 'fs'
+import path from 'path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { request, startTestDatabase, load, createVerifiedUser, PROJECT_ROOT, type TestDb } from './helpers'
+import { mockScbResponse } from '@/lib/mock/scb'
+import LeadCard from '@/components/LeadCard'
+import type * as AuthRoute from '@/app/api/auth/[...all]/route'
+import type * as ContactRoute from '@/app/api/find-leads/contact/route'
+import type * as SearchRoute from '@/app/api/searches/[id]/route'
+import type * as LeadsRoute from '@/app/api/leads/route'
+import type * as LeadStatusRoute from '@/app/api/leads/[id]/status/route'
+import type * as HistoryRoute from '@/app/api/history/route'
+import type * as OutboxRoute from '@/app/api/outbox/route'
+import type * as ExportRoute from '@/app/api/account/export/route'
+import type * as Suppression from '@/lib/leads/suppression'
+import type * as Maintenance from '@/lib/maintenance/suppression'
+import type * as History from '@/lib/history'
+import type * as Scb from '@/lib/leads/scb'
+import type * as Db from '@/lib/db'
+import type * as WebsiteContact from '@/lib/leads/websiteContact'
+import { issueContactGrant } from '@/lib/leads/contactGrant'
+import { EXAMPLE_DATA } from '@/lib/exampleData'
+
+// Spärrade kontaktuppgifter efter invändningar mot direktmarknadsföring (lib/leads/suppression.ts).
+// Endast fiktiva uppgifter (.example-domäner och testnummer). SCB och webbplatser är mockade – inga externa anrop.
+
+const SCB = 'https://apiafr.scb.se/v1'
+const KEY = process.env.ZOLTRA_SUPPRESSION_KEY!
+let db: TestDb
+let stopDb: () => Promise<void>
+let authRoute: typeof AuthRoute
+let suppression: typeof Suppression
+let maintenance: typeof Maintenance
+let scb: typeof Scb
+let override: ((path: string) => Response | Promise<Response> | undefined) | null = null
+const WEBSITES: Record<string, string> = {}
+
+before(async () => {
+  const started = await startTestDatabase()
+  db = started.db
+  stopDb = started.stop
+  Object.assign(process.env, { SCB_API_KEY: 'test-scb-nyckel', ZOLTRA_SCB_MIN_INTERVAL_MS: '0', ZOLTRA_LEAD_SOURCE: 'scb', ZOLTRA_SEARCH_HISTORY_UNVERIFIED: '1' })
+  authRoute = load('@/app/api/auth/[...all]/route')
+  suppression = load('@/lib/leads/suppression')
+  maintenance = load('@/lib/maintenance/suppression')
+  scb = load('@/lib/leads/scb')
+})
+after(async () => {
+  for (const key of ['SCB_API_KEY', 'ZOLTRA_SCB_MIN_INTERVAL_MS', 'ZOLTRA_SEARCH_HISTORY_UNVERIFIED']) delete process.env[key]
+  process.env.ZOLTRA_LEAD_SOURCE = 'google_places'
+  mockFetch(null)
+  await stopDb()
+})
+beforeEach(async () => {
+  process.env.ZOLTRA_SUPPRESSION_KEY = KEY
+  override = null
+  resetFetchCalls()
+  scb.clearScbCache()
+  load<typeof WebsiteContact>('@/lib/leads/websiteContact').clearRobotsCache()
+  await db.query('DELETE FROM contact_suppressions')
+  mockFetch(url => {
+    if (WEBSITES[url] !== undefined) return new Response(WEBSITES[url], { headers: { 'content-type': 'text/html' } })
+    if (!url.startsWith(SCB)) return undefined
+    const p = url.slice(SCB.length)
+    return override?.(p) ?? mockScbResponse(p)
+  })
+})
+
+/** Registrerar en spärr som administratören gör efter en verifierad begäran. */
+async function suppress(kind: 'email' | 'phone', value: string, requestRef = 'INV-2026-001') {
+  const { pool } = load<typeof Db>('@/lib/db')
+  const client = await pool!.connect()
+  try {
+    return await maintenance.addSuppression(client, { kind, value, requestRef, verifiedBy: 'email_reply' }, { execute: true })
+  } finally {
+    client.release()
+  }
+}
+
+const userId = async (email: string) => (await db.query<{ id: string }>('SELECT id FROM users WHERE email = $1', [email])).rows[0].id
+
+/** SCB-arbetsställe 1001 med valfri telefon och e-post i registret. */
+function scbWorkplace(fields: { tel?: string; epost?: string }) {
+  override = p => (p === '/arbetsstallen/1001/full'
+    ? mockScbResponse(p).json().then(d => new Response(JSON.stringify({ ...d, ...fields })))
+    : undefined)
+}
+
+async function lookup(cookie: string, user: string, body: Record<string, unknown> = {}) {
+  const contact = load<typeof ContactRoute>('@/app/api/find-leads/contact/route').POST
+  scb.clearScbCache()
+  load<typeof WebsiteContact>('@/lib/leads/websiteContact').clearRobotsCache()
+  const grant = issueContactGrant(await userId(user), ['scb:1001'])
+  const res = await contact(request('/api/find-leads/contact', { body: { id: 'scb:1001', grant, ...body }, cookie }))
+  return { status: res.status, data: await res.json() }
+}
+
+const site = (domain: string, body: string) => { WEBSITES[`https://${domain}/`] = `<h1>Restaurang Hamnen AB</h1><p>Org.nr 556000-0001</p>${body}` }
+
+// ─── Normalisering och hash ────────────────────────────────────────────────
+
+test('telefonnummer i olika svenska format räknas som samma nummer', () => {
+  const same = ['+46 515 12 34 56', '0046 515 12 34 56', '0515-12 34 56', '+46 (0)515-12 34 56', '+46 0515 12 34 56', '0515 123456']
+  for (const value of same) assert.equal(suppression.normalizeSuppressionPhone(value), '0515123456', value)
+  assert.equal(suppression.normalizeSuppressionPhone('070-123 45 67'), '0701234567')
+  assert.equal(suppression.normalizeSuppressionPhone('+46701234567'), '0701234567')
+  assert.equal(suppression.normalizeSuppressionPhone('+47 22 12 34 56'), '+4722123456')
+  for (const invalid of ['12345', '', 'ring oss', '0046', '00000000']) assert.equal(suppression.normalizeSuppressionPhone(invalid), null, invalid)
+  const hashes = new Set(same.map(v => suppression.suppressionHash('phone', v)))
+  assert.equal(hashes.size, 1)
+  assert.notEqual(suppression.suppressionHash('phone', '0515-12 34 57'), Array.from(hashes)[0])
+})
+
+test('e-post: gemener, mellanslag och mailto: räknas som samma adress, +taggar gör det inte', () => {
+  const h = (v: string) => suppression.suppressionHash('email', v)
+  assert.equal(h(' Anna.Svensson@Exempel.example '), h('anna.svensson@exempel.example'))
+  assert.equal(h('mailto:anna.svensson@exempel.example'), h('anna.svensson@exempel.example'))
+  assert.notEqual(h('anna.svensson+test@exempel.example'), h('anna.svensson@exempel.example'))
+  assert.equal(h('inte-en-adress'), null)
+  // HMAC med versionsprefix: inget klartextvärde, och resultatet beror på nyckeln
+  const hash = h('anna.svensson@exempel.example')!
+  assert.match(hash, /^e1:[0-9a-f]{64}$/)
+  process.env.ZOLTRA_SUPPRESSION_KEY = 'en-helt-annan-nyckel-som-ar-minst-32-tecken'
+  assert.notEqual(h('anna.svensson@exempel.example'), hash)
+})
+
+test('saknad eller för kort nyckel: ingen kontroll är möjlig (fail closed), ingen reserv i andra hemligheter', async () => {
+  delete process.env.ZOLTRA_SUPPRESSION_KEY
+  assert.equal(suppression.suppressionKeyConfigured(), false)
+  await assert.rejects(suppression.loadSuppressions([['email', 'a@exempel.example']]), suppression.SuppressionUnavailableError)
+  process.env.ZOLTRA_SUPPRESSION_KEY = 'för-kort'
+  await assert.rejects(suppression.loadSuppressions([['email', 'a@exempel.example']]), suppression.SuppressionUnavailableError)
+  // Utan värden att kontrollera behövs ingen nyckel
+  assert.equal((await suppression.loadSuppressions([['email', ''], ['phone', null]])).has('email', ''), false)
+  const source = readFileSync(path.join(PROJECT_ROOT, 'lib/leads/suppression.ts'), 'utf8')
+  assert.ok(!/BETTER_AUTH_SECRET|ZOLTRA_EMAIL_HASH_KEY/.test(source), 'ingen reservnyckel')
+})
+
+// ─── Kontaktuppslaget: SCB och webbplatser ─────────────────────────────────
+
+test('spärrad e-post från SCB lämnas inte ut; telefon och företaget visas som vanligt', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'sparr-scb@example.se')
+  scbWorkplace({ tel: '031-100 10 01', epost: 'anna.svensson@hamnen.example' })
+  const before = await lookup(cookie, 'sparr-scb@example.se')
+  assert.equal(before.data.email.value, 'anna.svensson@hamnen.example')
+
+  await suppress('email', 'Anna.Svensson@hamnen.example')
+  resetFetchCalls()
+  const { status, data } = await lookup(cookie, 'sparr-scb@example.se')
+  assert.equal(status, 200)
+  assert.equal(data.contactStatus, 'loaded')
+  assert.deepEqual(data.email, { value: null, status: 'suppressed' })
+  assert.equal(data.phone.value, '031-100 10 01', 'telefonen påverkas inte')
+  assert.ok(!JSON.stringify(data).includes('anna.svensson'))
+  // Den spärrade adressen används inte heller för att hitta webbplatsen (ingen hämtning av hamnen.example)
+  assert.ok(!fetchCalls.some(u => u.includes('hamnen.example')), 'domänen från den spärrade adressen används inte')
+})
+
+test('spärrat telefonnummer i ett annat format lämnas inte ut; e-posten visas', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'sparr-tel@example.se')
+  scbWorkplace({ tel: '0515-12 34 56', epost: 'info@hamnen.example' })
+  await suppress('phone', '+46 515 12 34 56')
+  const { data } = await lookup(cookie, 'sparr-tel@example.se')
+  assert.deepEqual(data.phone, { value: null, status: 'suppressed' })
+  assert.equal(data.email.value, 'info@hamnen.example')
+  assert.ok(!/12 34 56|123456/.test(JSON.stringify(data)))
+})
+
+test('spärrad e-post på webbplatsen hoppas över; företagets andra adress kan användas', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'sparr-webb@example.se')
+  // Funktionsadress hos SCB; webbplatsen (domänen från SCB-adressen) har en allmän adress och en bokningsadress
+  site('hamnen.example', '<a href="mailto:info@hamnen.example">Info</a> <a href="mailto:bokning@hamnen.example">Boka</a>')
+  scbWorkplace({ tel: '031-100 10 01', epost: 'faktura@hamnen.example' })
+  const before = await lookup(cookie, 'sparr-webb@example.se')
+  assert.equal(before.data.email.value, 'info@hamnen.example', 'utan spärr: allmän adress från webbplatsen ersätter funktionsadressen')
+  assert.equal(before.data.email.registeredValue, 'faktura@hamnen.example')
+
+  await suppress('email', 'info@hamnen.example')
+  const { data } = await lookup(cookie, 'sparr-webb@example.se')
+  assert.ok(!JSON.stringify(data).includes('info@hamnen.example'), 'den spärrade webbplatsadressen visas inte')
+  // bokning@ är ingen allmän adress, så SCB:s registrerade adress behålls (som utan webbplatsen)
+  assert.deepEqual(data.email, { value: 'faktura@hamnen.example', status: 'verified', source: 'scb', scope: 'workplace' })
+})
+
+test('spärrad funktionsadress hos SCB: visas varken som värde eller som registeredValue', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'sparr-reg@example.se')
+  site('hamnen.example', '<a href="mailto:info@hamnen.example">Info</a>')
+  scbWorkplace({ tel: '031-100 10 01', epost: 'faktura@hamnen.example' })
+  await suppress('email', 'faktura@hamnen.example')
+  const { data } = await lookup(cookie, 'sparr-reg@example.se')
+  assert.ok(!JSON.stringify(data).includes('faktura@'), 'varken som värde eller som registeredValue')
+  assert.deepEqual(data.email, { value: null, status: 'suppressed' })
+  assert.equal(data.phone.value, '031-100 10 01')
+})
+
+test('spärrat telefonnummer på webbplatsen fylls inte i', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'sparr-webbtel@example.se')
+  site('hamnen.example', '<a href="tel:+46 31 123 45 67">Ring</a> <a href="mailto:info@hamnen.example">Info</a>')
+  scbWorkplace({ tel: '', epost: 'info@hamnen.example' })
+  const before = await lookup(cookie, 'sparr-webbtel@example.se')
+  assert.equal(before.data.phone.source, 'website', 'utan spärr: numret från webbplatsen')
+  await suppress('phone', '031-123 45 67')
+  const { data } = await lookup(cookie, 'sparr-webbtel@example.se')
+  assert.equal(data.phone.value, null)
+  assert.ok(!/123 45 67|1234567/.test(JSON.stringify(data)))
+  assert.equal(data.email.value, 'info@hamnen.example', 'e-posten påverkas inte')
+})
+
+test('kontaktuppslaget sparar bara filtrerade uppgifter i sökhistoriken', async () => {
+  const email = 'sparr-spara@example.se'
+  const cookie = await createVerifiedUser(authRoute, email)
+  const { rows: [search] } = await db.query<{ id: string }>(
+    `INSERT INTO lead_searches (user_id, source, params, results) VALUES ($1, 'scb', '{}', '[{"id":"scb:1001","name":"Restaurang Hamnen AB"}]') RETURNING id`, [await userId(email)])
+  scbWorkplace({ tel: '031-100 10 01', epost: 'anna.svensson@hamnen.example' })
+  await suppress('email', 'anna.svensson@hamnen.example')
+  await lookup(cookie, email, { searchId: search.id })
+  const { rows: [row] } = await db.query<{ contacts: unknown }>('SELECT contacts FROM lead_searches WHERE id = $1', [search.id])
+  const stored = JSON.stringify(row.contacts)
+  assert.ok(stored.includes('031-100 10 01') && !stored.includes('anna.svensson'))
+})
+
+test('saknad nyckel: inget SCB-anrop och inga kontaktuppgifter (503)', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'sparr-nyckel@example.se')
+  delete process.env.ZOLTRA_SUPPRESSION_KEY
+  const { status, data } = await lookup(cookie, 'sparr-nyckel@example.se')
+  assert.equal(status, 503)
+  assert.equal(data.reason, 'temporary')
+  assert.ok(!data.phone && !data.email)
+  assert.ok(!fetchCalls.some(u => u.includes('/arbetsstallen/')), 'inget SCB-anrop')
+})
+
+test('databasfel i spärrlistan: inga kontaktuppgifter (503) och inget sparas', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'sparr-dbfel@example.se')
+  scbWorkplace({ tel: '031-100 10 01', epost: 'info@hamnen.example' })
+  await db.exec('ALTER TABLE contact_suppressions RENAME TO contact_suppressions_tmp')
+  try {
+    const { status, data } = await lookup(cookie, 'sparr-dbfel@example.se')
+    assert.equal(status, 503)
+    assert.ok(!JSON.stringify(data).includes('031-100') && !JSON.stringify(data).includes('info@'))
+  } finally {
+    await db.exec('ALTER TABLE contact_suppressions_tmp RENAME TO contact_suppressions')
+  }
+})
+
+// ─── Sökhistorik och export ────────────────────────────────────────────────
+
+/** En sökning som sparades INNAN spärren lades in, med två leads och deras kontaktuppgifter. */
+async function oldSearch(email: string) {
+  const contacts = {
+    'scb:1001': { contactStatus: 'loaded', phone: { value: '0515-12 34 56', status: 'verified', source: 'scb', scope: 'workplace' },
+      email: { value: 'info@hamnen.example', status: 'verified', source: 'website', scope: 'company', registeredValue: 'anna.svensson@hamnen.example' } },
+    'scb:1002': { contactStatus: 'loaded', phone: { value: '031-200 20 02', status: 'verified', source: 'scb' },
+      email: { value: 'kontakt@kvarnen.example', status: 'verified', source: 'scb' } },
+  }
+  const results = [{ id: 'scb:1001', name: 'Restaurang Hamnen AB', address: 'Hamngatan 1' }, { id: 'scb:1002', name: 'Café Kvarnen', address: 'Kvarngatan 2' }]
+  const { rows: [row] } = await db.query<{ id: string }>(
+    `INSERT INTO lead_searches (user_id, source, params, message, results, contacts) VALUES ($1, 'scb', '{}', 'Hittade 2', $2, $3) RETURNING id`,
+    [await userId(email), JSON.stringify(results), JSON.stringify(contacts)])
+  return row.id
+}
+
+test('gammal sökning i sökhistoriken: spärrade uppgifter döljs, övriga leads och företagsuppgifter visas', async () => {
+  const email = 'sparr-historik@example.se'
+  const cookie = await createVerifiedUser(authRoute, email)
+  const id = await oldSearch(email)
+  const route = load<typeof SearchRoute>('@/app/api/searches/[id]/route')
+  // Spärren läggs in direkt i listan – utan administratörens rensning – så att läsfiltret prövas
+  await db.query(`INSERT INTO contact_suppressions (value_hash, kind, request_ref, verified_by) VALUES ($1, 'phone', 'INV-2026-002', 'sms_code'), ($2, 'email', 'INV-2026-002', 'email_reply')`,
+    [suppression.suppressionHash('phone', '+46515123456'), suppression.suppressionHash('email', 'anna.svensson@hamnen.example')])
+
+  const data = await (await route.GET(request(`/api/searches/${id}`, { cookie }), { params: Promise.resolve({ id }) })).json()
+  assert.equal(data.contactsHidden, undefined)
+  assert.deepEqual(data.contacts['scb:1001'].phone, { value: null, status: 'suppressed' })
+  assert.deepEqual(data.contacts['scb:1001'].email, { value: 'info@hamnen.example', status: 'verified', source: 'website', scope: 'company' })
+  assert.equal(data.contacts['scb:1002'].phone.value, '031-200 20 02')
+  assert.equal(data.results.length, 2)
+  assert.ok(!/anna\.svensson|12 34 56/.test(JSON.stringify(data)))
+
+  // Saknad nyckel: sökningen öppnas, men utan sparade kontaktuppgifter
+  delete process.env.ZOLTRA_SUPPRESSION_KEY
+  const hidden = await (await route.GET(request(`/api/searches/${id}`, { cookie }), { params: Promise.resolve({ id }) })).json()
+  assert.equal(hidden.contactsHidden, true)
+  assert.deepEqual(hidden.contacts, {})
+  assert.equal(hidden.results[0].name, 'Restaurang Hamnen AB')
+})
+
+test('administratörens spärr rensar Zoltras sökhistorik men ändrar inte kundernas sparade leads', async () => {
+  const email = 'sparr-admin@example.se'
+  await createVerifiedUser(authRoute, email)
+  // Spärren gäller alla konton: kopior från tidigare tester tas bort så att antalen gäller bara detta test
+  for (const table of ['lead_searches', 'lead_contacts', 'email_generations', 'outbox']) await db.query(`DELETE FROM ${table}`)
+  const id = await oldSearch(email)
+  const uid = await userId(email)
+  await db.query(`INSERT INTO lead_contacts (user_id, name, email, phone, notes, place_id, source) VALUES ($1, 'Restaurang Hamnen AB', 'info@hamnen.example', '0515-12 34 56', 'Ring efter lunch', 'scb:1001', 'scb')`, [uid])
+  await db.query(`INSERT INTO email_generations (user_id, form_data, result) VALUES ($1, $2, '{}')`, [uid, JSON.stringify({ ...EXAMPLE_DATA, prospectEmail: 'info@hamnen.example' })])
+
+  const { pool } = load<typeof Db>('@/lib/db')
+  const client = await pool!.connect()
+  try {
+    // Ogiltig begäran avvisas
+    await assert.rejects(maintenance.addSuppression(client, { kind: 'phone', value: '0515-12 34 56', requestRef: 'okänt', verifiedBy: 'sms_code' }, { execute: true }), /Ärendereferensen/)
+    await assert.rejects(maintenance.addSuppression(client, { kind: 'phone', value: '0515-12 34 56', requestRef: 'INV-2026-003', verifiedBy: 'gissat' as never }, { execute: true }), /Verifieringssättet/)
+    await assert.rejects(maintenance.addSuppression(client, { kind: 'phone', value: '123', requestRef: 'INV-2026-003', verifiedBy: 'sms_code' }, { execute: true }), /kunde inte tolkas/)
+    // Torrkörning ändrar ingenting
+    const dry = await maintenance.addSuppression(client, { kind: 'phone', value: '+46 515 12 34 56', requestRef: 'INV-2026-003', verifiedBy: 'sms_code' }, { execute: false })
+    assert.deepEqual(dry, { added: true, searchHistoryRows: 1, customerCopies: { savedLeads: 1, emailHistory: 0, outbox: 0, followUps: 0, accounts: 1 } })
+    assert.equal((await db.query('SELECT 1 FROM contact_suppressions')).rows.length, 0)
+
+    const phone = await maintenance.addSuppression(client, { kind: 'phone', value: '+46 515 12 34 56', requestRef: 'INV-2026-003', verifiedBy: 'sms_code' }, { execute: true })
+    assert.equal(phone.added, true)
+    assert.equal(phone.searchHistoryRows, 1)
+    const mail = await maintenance.addSuppression(client, { kind: 'email', value: 'info@hamnen.example', requestRef: 'INV-2026-004', verifiedBy: 'email_reply' }, { execute: true })
+    assert.deepEqual(mail.customerCopies, { savedLeads: 1, emailHistory: 1, outbox: 0, followUps: 0, accounts: 1 })
+    // Samma spärr igen: ingen dubblett
+    assert.equal((await maintenance.addSuppression(client, { kind: 'email', value: 'INFO@hamnen.example', requestRef: 'INV-2026-005', verifiedBy: 'email_reply' }, { execute: true })).added, false)
+  } finally {
+    client.release()
+  }
+
+  // Spärrlistan innehåller bara hashar och ärendereferenser
+  const { rows: list } = await db.query<Record<string, string>>('SELECT * FROM contact_suppressions ORDER BY request_ref')
+  assert.deepEqual(list.map(r => [r.kind, r.request_ref, r.verified_by]), [['phone', 'INV-2026-003', 'sms_code'], ['email', 'INV-2026-004', 'email_reply']])
+  assert.ok(!/hamnen|0515|515123/.test(JSON.stringify(list)))
+  // Zoltras kopia i sökhistoriken är rensad; den andra leadens uppgifter finns kvar
+  const { rows: [search] } = await db.query<{ contacts: Record<string, { phone: unknown; email: unknown }> }>('SELECT contacts FROM lead_searches WHERE id = $1', [id])
+  assert.deepEqual(search.contacts['scb:1001'].phone, { value: null, status: 'suppressed' })
+  assert.deepEqual(search.contacts['scb:1001'].email, { value: null, status: 'suppressed' })
+  assert.ok(JSON.stringify(search.contacts['scb:1002']).includes('kontakt@kvarnen.example'))
+  // Kundens sparade lead och anteckning ändras inte i databasen (döljs vid läsning)
+  const { rows: [saved] } = await db.query<{ email: string; phone: string; notes: string }>('SELECT email, phone, notes FROM lead_contacts WHERE user_id = $1', [uid])
+  assert.deepEqual(saved, { email: 'info@hamnen.example', phone: '0515-12 34 56', notes: 'Ring efter lunch' })
+})
+
+test('export: spärrade uppgifter ingår inte i sökhistorik, sparade leads, mejlhistorik eller utkorg', async () => {
+  const email = 'sparr-export@example.se'
+  const cookie = await createVerifiedUser(authRoute, email)
+  const uid = await userId(email)
+  await oldSearch(email)
+  await db.query(`INSERT INTO lead_contacts (user_id, name, email, phone, notes, place_id, source) VALUES ($1, 'Café Kvarnen', 'anna.svensson@hamnen.example', '031-200 20 02', 'Anteckning', 'scb:1002', 'scb')`, [uid])
+  await db.query(`INSERT INTO email_generations (user_id, form_data, result) VALUES ($1, $2, '{}')`, [uid, JSON.stringify({ ...EXAMPLE_DATA, prospectEmail: 'anna.svensson@hamnen.example' })])
+  await db.query(`INSERT INTO outbox (user_id, lead_email, lead_name, subject, body) VALUES ($1, 'anna.svensson@hamnen.example', 'Hamnen', 'Ämne', 'Text')`, [uid])
+  await suppress('email', 'anna.svensson@hamnen.example')
+
+  const exportRoute = load<typeof ExportRoute>('@/app/api/account/export/route')
+  const res = await exportRoute.POST(request('/api/account/export', { body: { password: 'säkert-lösenord-123' }, cookie }))
+  assert.equal(res.status, 200)
+  const text = await res.text()
+  assert.ok(!text.includes('anna.svensson'), 'den spärrade adressen finns inte någonstans i exporten')
+  const data = JSON.parse(text)
+  assert.equal(data.savedLeads[0].phone, '031-200 20 02', 'övriga uppgifter i det sparade leadet finns kvar')
+  assert.equal(data.savedLeads[0].notes, 'Anteckning')
+  assert.deepEqual(data.savedLeads[0].suppressed, ['email'])
+  assert.ok(text.includes('kontakt@kvarnen.example') && text.includes('info@hamnen.example'), 'andra adresser exporteras')
+
+  // Spärrlistan kan inte kontrolleras: exporten avbryts hellre än att vara ofullständig
+  delete process.env.ZOLTRA_SUPPRESSION_KEY
+  const failed = await exportRoute.POST(request('/api/account/export', { body: { password: 'säkert-lösenord-123' }, cookie }))
+  assert.equal(failed.status, 503)
+})
+
+// ─── Sparade leads, mejlhistorik och utkorg ────────────────────────────────
+
+test('sparade leads: spärrad uppgift döljs vid läsning och statusändring, anteckningar och företaget visas', async () => {
+  const email = 'sparr-pipeline@example.se'
+  const cookie = await createVerifiedUser(authRoute, email)
+  const uid = await userId(email)
+  const { rows: [lead] } = await db.query<{ id: string }>(
+    `INSERT INTO lead_contacts (user_id, name, email, phone, notes, address, place_id, source) VALUES ($1, 'Restaurang Hamnen AB', 'anna.svensson@hamnen.example', '0515-12 34 56', 'Vill ha offert', 'Hamngatan 1', 'scb:1001', 'scb') RETURNING id`, [uid])
+  await suppress('email', 'anna.svensson@hamnen.example')
+  const leads = load<typeof LeadsRoute>('@/app/api/leads/route')
+  const data = await (await leads.GET(request('/api/leads', { cookie }))).json()
+  assert.equal(data.leads.length, 1)
+  assert.equal(data.leads[0].email, '')
+  assert.deepEqual(data.leads[0].suppressed, ['email'])
+  assert.equal(data.leads[0].phone, '0515-12 34 56')
+  assert.equal(data.leads[0].notes, 'Vill ha offert')
+  assert.equal(data.leads[0].name, 'Restaurang Hamnen AB')
+
+  const status = load<typeof LeadStatusRoute>('@/app/api/leads/[id]/status/route')
+  const updated = await (await status.PUT(request(`/api/leads/${lead.id}/status`, { method: 'PUT', body: { status: 'kontaktad' }, cookie }), { params: Promise.resolve({ id: lead.id }) })).json()
+  assert.equal(updated.lead.status, 'kontaktad')
+  assert.equal(updated.lead.email, '')
+  // Raden i databasen ändras inte (permanent radering kräver beslut om ansvarsfördelning)
+  assert.equal((await db.query<{ email: string }>('SELECT email FROM lead_contacts WHERE id = $1', [lead.id])).rows[0].email, 'anna.svensson@hamnen.example')
+
+  // Spärrlistan kan inte kontrolleras: inga kontaktuppgifter visas, men pipelinen fungerar
+  delete process.env.ZOLTRA_SUPPRESSION_KEY
+  const hidden = await (await leads.GET(request('/api/leads', { cookie }))).json()
+  assert.equal(hidden.contactsHidden, true)
+  assert.equal(hidden.leads[0].email, '')
+  assert.equal(hidden.leads[0].phone, '')
+  assert.equal(hidden.leads[0].notes, 'Vill ha offert')
+})
+
+test('spärrade uppgifter kan inte sparas på nytt; leadet och övriga uppgifter sparas', async () => {
+  const email = 'sparr-spara-lead@example.se'
+  const cookie = await createVerifiedUser(authRoute, email)
+  await suppress('phone', '0515-12 34 56')
+  await suppress('email', 'anna.svensson@hamnen.example', 'INV-2026-006')
+  const leads = load<typeof LeadsRoute>('@/app/api/leads/route')
+  const res = await leads.POST(request('/api/leads', { body: {
+    name: 'Restaurang Hamnen AB', email: 'Anna.Svensson@hamnen.example', phone: '+46 515 12 34 56', website: 'https://hamnen.example', address: 'Hamngatan 1', placeId: 'scb:1001', source: 'scb',
+  }, cookie }))
+  assert.equal(res.status, 201)
+  const data = await res.json()
+  assert.deepEqual(data.suppressed, ['email', 'phone'])
+  assert.equal(data.lead.website, 'https://hamnen.example')
+  const { rows: [row] } = await db.query<{ email: string; phone: string; address: string }>('SELECT email, phone, address FROM lead_contacts WHERE user_id = $1', [await userId(email)])
+  assert.deepEqual(row, { email: '', phone: '', address: 'Hamngatan 1' })
+
+  // Andra uppgifter hos samma företag sparas som vanligt
+  const other = await (await leads.POST(request('/api/leads', { body: { name: 'Restaurang Hamnen AB', email: 'info@hamnen.example', phone: '031-100 10 01', placeId: 'scb:1001', source: 'scb' }, cookie }))).json()
+  assert.equal(other.lead.email, 'info@hamnen.example')
+  assert.equal(other.lead.phone, '031-100 10 01')
+  assert.equal(other.suppressed, undefined)
+
+  // Spärrlistan kan inte kontrolleras: inget sparas (503)
+  delete process.env.ZOLTRA_SUPPRESSION_KEY
+  const failed = await leads.POST(request('/api/leads', { body: { name: 'Annat AB', email: 'info@annat.example', placeId: 'scb:1003', source: 'scb' }, cookie }))
+  assert.equal(failed.status, 503)
+})
+
+test('mejlhistorik och utkorg: spärrad mottagaradress visas inte och sparas inte på nytt', async () => {
+  const email = 'sparr-mejlhistorik@example.se'
+  const cookie = await createVerifiedUser(authRoute, email)
+  const uid = await userId(email)
+  await db.query(`INSERT INTO email_generations (user_id, form_data, result) VALUES ($1, $2, $3)`,
+    [uid, JSON.stringify({ ...EXAMPLE_DATA, prospectName: 'Restaurang Hamnen AB', prospectEmail: 'anna.svensson@hamnen.example' }), JSON.stringify({ emails: [] })])
+  await db.query(`INSERT INTO outbox (user_id, lead_email, lead_name, subject, body) VALUES ($1, 'anna.svensson@hamnen.example', 'Hamnen', 'Ämne', 'Text'), ($1, 'info@hamnen.example', 'Hamnen', 'Ämne', 'Text')`, [uid])
+  await suppress('email', 'anna.svensson@hamnen.example')
+
+  const history = await (await load<typeof HistoryRoute>('@/app/api/history/route').GET(request('/api/history', { cookie }))).json()
+  assert.equal(history.entries[0].formData.prospectEmail, '')
+  assert.equal(history.entries[0].formData.prospectName, 'Restaurang Hamnen AB')
+  const outbox = await (await load<typeof OutboxRoute>('@/app/api/outbox/route').GET(request('/api/outbox', { cookie }))).json()
+  assert.deepEqual(outbox.entries.map((e: { lead_email: string }) => e.lead_email).sort(), ['', 'info@hamnen.example'])
+
+  // En ny generering till den spärrade adressen sparas utan adressen
+  const { saveGeneration } = load<typeof History>('@/lib/history')
+  const id = await saveGeneration(uid, { ...EXAMPLE_DATA, prospectEmail: 'ANNA.SVENSSON@hamnen.example' }, { emails: [] } as never)
+  const { rows: [saved] } = await db.query<{ form_data: { prospectEmail: string } }>('SELECT form_data FROM email_generations WHERE id = $1', [id])
+  assert.equal(saved.form_data.prospectEmail, '')
+})
+
+// ─── Sökresultat och gränssnitt ────────────────────────────────────────────
+
+test('sökresultat med kontaktuppgifter (Google-vägen): spärrade döljs, saknad nyckel döljer alla', async () => {
+  await suppress('phone', '031-100 10 01')
+  const leads = [
+    { id: 'g:1', name: 'A', phone: '+46 31 100 10 01', email: 'info@a.example' },
+    { id: 'g:2', name: 'B', phone: '031-200 20 02', email: null },
+  ]
+  const { leads: masked, hidden } = await suppression.maskLeadResults(leads)
+  assert.equal(hidden, false)
+  assert.deepEqual([masked[0].phone, (masked[0] as { phoneStatus?: string }).phoneStatus, masked[0].email], ['', 'suppressed', 'info@a.example'])
+  assert.equal(masked[1].phone, '031-200 20 02')
+  delete process.env.ZOLTRA_SUPPRESSION_KEY
+  const all = await suppression.maskLeadResults(leads)
+  assert.equal(all.hidden, true)
+  assert.deepEqual(all.leads.map(l => [l.phone, l.email]), [['', ''], ['', null]])
+})
+
+test('gränssnittet: diskret text när en kontaktuppgift är spärrad, värdet visas aldrig', () => {
+  const base = { id: 'scb:1', name: 'Restaurang Hamnen AB', address: 'Hamngatan 1', phone: '', website: '', email: null, rating: null, reviewCount: null,
+    googleMapsUrl: '', source: 'SCB', sourceId: 'scb', distanceKm: null, isBestMatch: false, matchReason: null, contactStatus: 'loaded' }
+  const html = renderToStaticMarkup(createElement(LeadCard, { lead: { ...base, phoneStatus: 'suppressed', emailStatus: 'suppressed' } as never }))
+  assert.match(html, /Telefonnumret visas inte efter en invändning/)
+  assert.match(html, /E-postadressen visas inte efter en invändning/)
+  assert.doesNotMatch(html, /spärrad för marknadsföring/)
+  const pipeline = readFileSync(path.join(PROJECT_ROOT, 'components/outreach/PipelineView.tsx'), 'utf8')
+  assert.match(pipeline, /suppressed\?\.includes\('email'\)[\s\S]*E-postadressen visas inte efter en invändning/)
+  assert.match(pipeline, /suppressed\?\.includes\('phone'\)[\s\S]*Telefonnumret visas inte efter en invändning/)
+})
+
+test('ingen publik endpoint för spärrar och inga värden i loggar', () => {
+  const routes = readdirSync(path.join(PROJECT_ROOT, 'app/api'), { recursive: true }) as string[]
+  assert.ok(!routes.some(f => /suppress|sparr|spärr/i.test(f)), 'ingen route för spärrar')
+  const script = readFileSync(path.join(PROJECT_ROOT, 'tests/suppression.run.ts'), 'utf8')
+  assert.match(script, /DEV_URL = 'postgres:\/\/zoltra:zoltra_local@127\.0\.0\.1:54329\/zoltra_dev/)
+  assert.ok(!/process\.env\.DATABASE_URL/.test(script), 'skriptet når inte Preview eller Production')
+  // Loggrader innehåller aldrig värden, hashar eller nyckeln (strängar räknas inte)
+  for (const file of ['lib/leads/suppression.ts', 'lib/maintenance/suppression.ts', 'tests/suppression.run.ts', 'app/api/find-leads/contact/route.ts']) {
+    const lines = readFileSync(path.join(PROJECT_ROOT, file), 'utf8').split('\n').filter(l => /console\.(log|info|warn|error)/.test(l))
+    for (const line of lines) {
+      const code = line.replace(/'[^']*'|`[^`]*`/g, '')
+      assert.ok(!/\b(value|normalized|hash|hashes|suppressionKey|ZOLTRA_SUPPRESSION_KEY|email|phone)\b/.test(code), `${file}: ${line.trim()}`)
+    }
+  }
+})

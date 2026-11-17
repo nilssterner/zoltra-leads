@@ -122,10 +122,11 @@ export default function PipelineView({ onRemoved }: PipelineViewProps = {}) {
             <tr key={lead.id} className="hover:bg-slate-50">
               <td className="px-4 py-3">
                 <p className="font-medium text-slate-900">{lead.name}</p>
-                <p className="text-xs text-slate-500">{lead.email || 'Ingen e-post hittad'}</p>
+                <p className="text-xs text-slate-500">{lead.email || (lead.suppressed?.includes('email') ? <span className="italic">E-postadressen visas inte efter en invändning</span> : 'Ingen e-post hittad')}</p>
               </td>
               <td className="px-4 py-3 text-xs text-slate-500">
                 {[lead.address, lead.phone].filter(Boolean).join(' · ') || lead.company || '—'}
+                {lead.suppressed?.includes('phone') && <span className="block italic">Telefonnumret visas inte efter en invändning</span>}
                 {lead.website && (
                   <a href={lead.website} target="_blank" rel="noreferrer" className="block text-blue-600 hover:underline">Hemsida ↗</a>
                 )}

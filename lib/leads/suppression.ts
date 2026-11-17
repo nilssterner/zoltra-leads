@@ -1,0 +1,206 @@
+import { createHmac } from 'crypto'
+import { query } from '@/lib/db'
+import type { LeadResult } from '@/lib/types'
+
+// Spärrade kontaktuppgifter (tabellen contact_suppressions): e-postadresser och telefonnummer som en registrerad person
+// har invänt mot att de används för direktmarknadsföring (GDPR artikel 21.2–3). Zoltra lämnar då inte ut uppgiften
+// någonstans: kontaktuppslag, sökhistorik, sparade leads, mejlhistorik, utkorg och export. Företaget visas som vanligt.
+//
+// - Listan innehåller bara HMAC-SHA256 av det normaliserade värdet. Nyckeln är ZOLTRA_SUPPRESSION_KEY, utan reserv i
+//   andra hemligheter: byts eller försvinner nyckeln slutar listan att fungera (se docs/gdpr-invandningar.md).
+// - Fail closed: saknas nyckeln eller kan listan inte läsas kastas SuppressionUnavailableError, och anroparen lämnar
+//   inte ut några kontaktuppgifter.
+// - Värden, hashar och nyckeln loggas aldrig.
+
+export type SuppressionKind = 'email' | 'phone'
+
+/** Spärrlistan kan inte kontrolleras (nyckel saknas eller databasfel). Inga kontaktuppgifter får lämnas ut. */
+export class SuppressionUnavailableError extends Error {}
+
+const MIN_KEY_LENGTH = 32
+
+export function suppressionKeyConfigured(): boolean {
+  return (process.env.ZOLTRA_SUPPRESSION_KEY ?? '').length >= MIN_KEY_LENGTH
+}
+
+function suppressionKey(): string {
+  const key = process.env.ZOLTRA_SUPPRESSION_KEY ?? ''
+  if (key.length < MIN_KEY_LENGTH) throw new SuppressionUnavailableError('ZOLTRA_SUPPRESSION_KEY saknas eller är för kort')
+  return key
+}
+
+/** E-post: utan mailto:, trimmad och med gemener. +taggar behålls – spärren gäller exakt den adress personen har. */
+export function normalizeSuppressionEmail(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const email = value.trim().replace(/^mailto:/i, '').trim().toLowerCase()
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null
+}
+
+/**
+ * Telefon: svenska nummer i nationellt format med inledande 0, utländska som +landskod och nummer.
+ *   "+46 515 12 34 56", "0046 515 12 34 56", "+46 (0)515-12 34 56" och "0515-12 34 56" blir "0515123456".
+ * Null om numret inte går att tolka (för kort, för långt eller okänt format).
+ */
+export function normalizeSuppressionPhone(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const text = value.trim().replace(/\(0\)/g, '')
+  let digits = text.replace(/\D/g, '')
+  if (text.startsWith('+')) digits = `00${digits}`
+  if (digits.startsWith('0046')) digits = `0${digits.slice(4).replace(/^0/, '')}`
+  else if (digits.startsWith('00')) {
+    const international = digits.slice(2)
+    return /^[1-9]\d{6,14}$/.test(international) ? `+${international}` : null
+  }
+  return /^0[1-9]\d{6,9}$/.test(digits) ? digits : null
+}
+
+function normalize(kind: SuppressionKind, value: unknown): string | null {
+  return kind === 'email' ? normalizeSuppressionEmail(value) : normalizeSuppressionPhone(value)
+}
+
+/** Hash för spärrlistan, eller null om värdet inte går att tolka. Kastar SuppressionUnavailableError utan nyckel. */
+export function suppressionHash(kind: SuppressionKind, value: unknown): string | null {
+  const normalized = normalize(kind, value)
+  if (!normalized) return null
+  const digest = createHmac('sha256', suppressionKey()).update(`zoltra-suppression:v1:${kind}:${normalized}`).digest('hex')
+  return `${kind === 'email' ? 'e1' : 'p1'}:${digest}`
+}
+
+export interface SuppressionCheck {
+  /** Är värdet spärrat? Bara värden som fanns med när kontrollen skapades. */
+  has(kind: SuppressionKind, value: unknown): boolean
+}
+
+const NOTHING_SUPPRESSED: SuppressionCheck = { has: () => false }
+
+/**
+ * Kontrollerar värdena mot spärrlistan med en databasfråga. Utan värden att kontrollera behövs varken nyckel eller
+ * databas. Kastar SuppressionUnavailableError om nyckeln saknas eller listan inte kan läsas.
+ */
+export async function loadSuppressions(values: [SuppressionKind, unknown][]): Promise<SuppressionCheck> {
+  const hashes = new Map<string, string>()
+  for (const [kind, value] of values) {
+    const normalized = normalize(kind, value)
+    if (normalized && !hashes.has(`${kind}:${normalized}`)) hashes.set(`${kind}:${normalized}`, suppressionHash(kind, value)!)
+  }
+  if (!hashes.size) return NOTHING_SUPPRESSED
+  let rows: { value_hash: string }[]
+  try {
+    rows = await query<{ value_hash: string }>('SELECT value_hash FROM contact_suppressions WHERE value_hash = ANY($1::text[])', [Array.from(hashes.values())])
+  } catch (err) {
+    console.error('[zoltra] Spärrlistan kunde inte läsas:', (err as Error)?.name ?? 'okänt fel')
+    throw new SuppressionUnavailableError('Spärrlistan kunde inte läsas')
+  }
+  const suppressed = new Set(rows.map(r => r.value_hash))
+  return {
+    has(kind, value) {
+      const normalized = normalize(kind, value)
+      const hash = normalized ? hashes.get(`${kind}:${normalized}`) : undefined
+      return hash != null && suppressed.has(hash)
+    },
+  }
+}
+
+// ─── Maskering av sparade uppgifter ────────────────────────────────────────
+
+type FieldMap = Record<string, SuppressionKind>
+
+/** Fälten i ett objekt som ska kontrolleras, t.ex. { email: 'email', phone: 'phone' }. */
+function fieldValues(rows: object[], fields: FieldMap): [SuppressionKind, unknown][] {
+  return rows.flatMap(row => Object.entries(fields).map(([field, kind]) => [kind, (row as Record<string, unknown>)[field]] as [SuppressionKind, unknown]))
+}
+
+/** Tomt värde av samma slag som originalet (null förblir null, annars tom sträng). */
+const emptied = (value: unknown) => (value == null ? value : '')
+
+export type WithSuppressed<T> = T & { suppressed?: SuppressionKind[] }
+
+/**
+ * Döljer spärrade kontaktuppgifter i sparade poster (sparade leads, utkorg). Fältet töms bara i svaret – inget i
+ * databasen ändras – och posten får suppressed med typerna som dolts. Kan listan inte kontrolleras töms alla
+ * kontaktfält och hidden blir true (fail closed).
+ */
+export async function maskRecords<T extends object>(rows: T[], fields: FieldMap): Promise<{ rows: WithSuppressed<T>[]; hidden: boolean }> {
+  let check: SuppressionCheck | null
+  try {
+    check = await loadSuppressions(fieldValues(rows, fields))
+  } catch (err) {
+    if (!(err instanceof SuppressionUnavailableError)) throw err
+    check = null
+  }
+  const masked = rows.map(row => {
+    const copy = { ...row } as Record<string, unknown>
+    const suppressed: SuppressionKind[] = []
+    for (const [field, kind] of Object.entries(fields)) {
+      const value = copy[field]
+      if (value == null || value === '') continue
+      if (!check) copy[field] = emptied(value)
+      else if (check.has(kind, value)) {
+        copy[field] = emptied(value)
+        if (!suppressed.includes(kind)) suppressed.push(kind)
+      }
+    }
+    if (suppressed.length) copy.suppressed = suppressed
+    return copy as WithSuppressed<T>
+  })
+  return { rows: masked, hidden: !check }
+}
+
+/** Sparade leads (lead_contacts): spärrad e-post och telefon döljs i svaret. Raden i databasen ändras inte. */
+export async function maskSavedLeads<T extends { email: string; phone: string }>(rows: T[]): Promise<{ leads: WithSuppressed<T>[]; hidden: boolean }> {
+  const { rows: leads, hidden } = await maskRecords(rows, { email: 'email', phone: 'phone' })
+  return { leads, hidden }
+}
+
+/** Sökresultat (LeadResult): spärrad telefon eller e-post töms och får status 'suppressed'. */
+export async function maskLeadResults<T extends Pick<LeadResult, 'phone' | 'email'>>(leads: T[]): Promise<{ leads: T[]; hidden: boolean }> {
+  const { rows, hidden } = await maskRecords(leads, { phone: 'phone', email: 'email' })
+  return {
+    hidden,
+    leads: rows.map(({ suppressed, ...lead }) => ({
+      ...lead,
+      ...(suppressed?.includes('phone') ? { phoneStatus: 'suppressed' as const, phoneSource: undefined, phoneScope: undefined } : {}),
+      ...(suppressed?.includes('email') ? { emailStatus: 'suppressed' as const, emailSource: undefined, emailScope: undefined } : {}),
+    }) as unknown as T),
+  }
+}
+
+const SUPPRESSED_FIELD = { value: null, status: 'suppressed' as const }
+
+type StoredField = { value?: unknown; registeredValue?: unknown; [key: string]: unknown }
+
+/**
+ * Kontaktuppgifter sparade i sökhistoriken (lead_searches.contacts, samma form som kontaktuppslagets svar).
+ * Spärrad telefon eller e-post ersätts med status 'suppressed'; en spärrad registeredValue tas bort.
+ * Kan listan inte kontrolleras returneras inga sparade kontaktuppgifter alls (fail closed).
+ */
+export async function maskStoredContacts(contacts: Record<string, unknown>): Promise<{ contacts: Record<string, unknown>; hidden: boolean }> {
+  const entries = Object.entries(contacts ?? {})
+  const field = (entry: unknown, name: 'phone' | 'email') => ((entry as Record<string, unknown> | null)?.[name] ?? null) as StoredField | null
+  const values: [SuppressionKind, unknown][] = entries.flatMap(([, entry]) => [
+    ['phone', field(entry, 'phone')?.value],
+    ['email', field(entry, 'email')?.value],
+    ['email', field(entry, 'email')?.registeredValue],
+  ] as [SuppressionKind, unknown][])
+  let check: SuppressionCheck
+  try {
+    check = await loadSuppressions(values)
+  } catch (err) {
+    if (err instanceof SuppressionUnavailableError) return { contacts: {}, hidden: true }
+    throw err
+  }
+  const masked = Object.fromEntries(entries.map(([id, entry]) => {
+    if (!entry || typeof entry !== 'object') return [id, entry]
+    const copy = { ...(entry as Record<string, unknown>) }
+    const phone = field(entry, 'phone')
+    const email = field(entry, 'email')
+    if (phone && check.has('phone', phone.value)) copy.phone = SUPPRESSED_FIELD
+    if (email) {
+      const { registeredValue, ...rest } = email
+      const keepRegistered = registeredValue != null && !check.has('email', registeredValue)
+      copy.email = check.has('email', email.value) ? SUPPRESSED_FIELD : keepRegistered ? email : rest
+    }
+    return [id, copy]
+  }))
+  return { contacts: masked, hidden: false }
+}

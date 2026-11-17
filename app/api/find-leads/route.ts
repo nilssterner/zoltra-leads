@@ -11,6 +11,7 @@ import { suggestIndustries } from '@/lib/searchSuggestions'
 import { isMockMode } from '@/lib/mockMode'
 import { logApiCosts, CostEntry } from '@/lib/apiCosts'
 import { activeLeadSource, LEAD_SOURCE_NOT_CONFIGURED, logLeadSourceNotConfigured } from '@/lib/leads/sources'
+import { maskLeadResults } from '@/lib/leads/suppression'
 import { searchLeadsScb } from '@/lib/leads/scbSearch'
 import { mockGeocode, mockSearchPlaces, mockRankLeads, mockExtractEmail } from '@/lib/mock/external'
 
@@ -434,6 +435,9 @@ async function searchLeads(req: NextRequest, userId: string) {
     await Promise.all(leads.map(async lead => {
       if (lead.website) lead.email = mock ? await mockExtractEmail(lead.website) : await extractEmailFromWebsite(lead.website)
     }))
+    // Spärrade kontaktuppgifter (invändning mot direktmarknadsföring) lämnas inte ut. Kan spärrlistan inte
+    // kontrolleras visas företagen utan telefon och e-post (lib/leads/suppression.ts).
+    leads = (await maskLeadResults(leads)).leads
     if (leads.length > 0) leads[0].isBestMatch = true
 
     succeeded = true

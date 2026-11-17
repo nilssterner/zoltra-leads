@@ -14,6 +14,7 @@
     "testkonto": "tsc -p tests/tsconfig.json && node .test-build/tests/seed-test-user.seed.js",
     "build:check": "NEXT_DIST_DIR=.next-build-check next build",
     "db:orphans": "tsc -p tests/tsconfig.json && node .test-build/tests/orphans.run.js",
+    "db:suppress": "tsc -p tests/tsconfig.json && node .test-build/tests/suppression.run.js",
     "db:places-inventory": "tsc -p tests/tsconfig.json && node .test-build/tests/places-inventory.run.js",
     "stripe:sync": "tsc -p tests/tsconfig.json && node .test-build/tests/stripe-sync.run.js"
   },

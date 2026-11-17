@@ -4,6 +4,10 @@ import { getUserId } from '@/lib/db/session'
 import { query, queryOne } from '@/lib/db'
 import { LeadContact } from '@/lib/db/types'
 import { getUserPlan, serviceUnavailable } from '@/lib/usage'
+import { loadSuppressions, maskSavedLeads, SuppressionUnavailableError } from '@/lib/leads/suppression'
+
+// Spärrade kontaktuppgifter (invändning mot direktmarknadsföring, lib/leads/suppression.ts) döljs i alla svar och
+// sparas inte på nytt. Kundens sparade lead, övriga uppgifter och anteckningar ändras inte i databasen.
 
 /** Planen läses från databasen. Returnerar ett nekande svar, eller null om pipelinen ingår. */
 async function pipelineCheck(userId: string): Promise<NextResponse | null> {
@@ -23,12 +27,13 @@ export async function GET(req: NextRequest) {
   const denied = await pipelineCheck(userId)
   if (denied) return denied
 
-  const leads = await query<LeadContact>(
+  const rows = await query<LeadContact>(
     'SELECT * FROM lead_contacts WHERE user_id=$1 ORDER BY updated_at DESC',
     [userId]
   ).catch(() => [] as LeadContact[])
+  const { leads, hidden } = await maskSavedLeads(rows)
 
-  return NextResponse.json({ leads })
+  return NextResponse.json({ leads, ...(hidden ? { contactsHidden: true } : {}) })
 }
 
 export async function POST(req: NextRequest) {
@@ -54,6 +59,16 @@ export async function POST(req: NextRequest) {
   if (lead.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(lead.email)) {
     return NextResponse.json({ error: 'Ogiltig e-postadress' }, { status: 400 })
   }
+  // Spärrade uppgifter sparas inte (t.ex. från en äldre flik med resultat från före spärren). Leadet sparas ändå.
+  const suppressed: ('email' | 'phone')[] = []
+  try {
+    const check = await loadSuppressions([['email', lead.email], ['phone', lead.phone]])
+    if (check.has('email', lead.email)) { lead.email = ''; suppressed.push('email') }
+    if (check.has('phone', lead.phone)) { lead.phone = ''; suppressed.push('phone') }
+  } catch (err) {
+    if (err instanceof SuppressionUnavailableError) return NextResponse.json({ error: 'Leadet kunde inte sparas just nu. Försök igen senare.' }, { status: 503 })
+    throw err
+  }
 
   try {
     // Samma plats/arbetsställe sparas bara en gång per användare. Sparas det igen (t.ex. när kontaktuppgifterna
@@ -70,7 +85,8 @@ export async function POST(req: NextRequest) {
        RETURNING *`,
       [userId, lead.name, lead.email, lead.company, lead.notes, lead.placeId, lead.website, lead.phone, lead.address, lead.source]
     )
-    return NextResponse.json({ lead: saved }, { status: 201 })
+    const { leads: [masked], hidden } = await maskSavedLeads(saved ? [saved] : [])
+    return NextResponse.json({ lead: masked ?? null, ...(suppressed.length ? { suppressed } : {}), ...(hidden ? { contactsHidden: true } : {}) }, { status: 201 })
   } catch {
     return serviceUnavailable()
   }
