@@ -27,16 +27,32 @@ function clip(value: string | undefined, max: number): string {
   return text.length > max ? `${text.slice(0, max)}…` : text
 }
 
+const EMAIL_ADDRESS = /[^\s@<>()[\]",;:]+@[^\s@<>()[\]",;:]+\.[a-z]{2,}/gi
+
+/**
+ * Dataminimering: leadets e-postadress och telefonnummer behövs inte för mejlets innehåll och skickas inte till AI:n.
+ * Leadkontexten kommer från klienten, så rader med telefon eller e-post (t.ex. från en äldre version av sidan)
+ * tas bort här, och e-postadresser i övrig text ersätts.
+ */
+export function withoutContactDetails(leadContext: string | undefined): string {
+  return (leadContext ?? '')
+    .split('\n')
+    .filter(line => !/^\s*-?\s*(telefon|tel|phone|e-?post|e-?mail|mejl)\s*:/i.test(line))
+    .map(line => line.replace(EMAIL_ADDRESS, '[e-postadress borttagen]'))
+    .join('\n')
+}
+
 export function buildSalesEmailPrompt(data: FormData, leadContext?: string, previousSubjects: string[] = []): string {
   const en = data.language === 'Engelska'
   const langInstruction = en
     ? 'Write EVERYTHING (subjects, emails, analysis, LinkedIn message, follow-up) in English.'
     : 'Skriv ALLT på svenska (ämnesrader, mejl, analys, LinkedIn-meddelande och uppföljning).'
 
-  const leadBlock = clip(leadContext, 1500)
+  const leadData = clip(withoutContactDetails(leadContext), 1500)
+  const leadBlock = leadData
     ? `
-LEAD DATA (from the lead source, e.g. SCB's business register or Google Places). Name, address, industry and size are facts – but nothing beyond them. Contact details (phone, email, website) are marked with source and certainty; they are only for reaching the prospect, not facts to build the email on:
-${clip(leadContext, 1500)}
+LEAD DATA (from the lead source, e.g. SCB's business register or Google Places). Name, address, industry and size are facts – but nothing beyond them. The website is marked with source and certainty; it is not a fact to build the email on:
+${leadData}
 `
     : ''
 
@@ -75,7 +91,7 @@ FACT RULES (most important):
 - SENDER FACTS: describe the sender ONLY with what is stated under SENDER COMPANY. Never invent or imply the sender's experience, specialisation or focus on the prospect's industry ("vi arbetar specifikt med byggföretag", "vi har lång erfarenhet av…", "we specialise in…"), existing customers or references ("många av våra kunder…", "companies like yours"), results, guarantees or previous assignments, unless the sender's own description states it explicitly.
 - Never claim knowledge of the prospect's internal operations (their routines, systems, staff, finances or current suppliers).
 - Do not claim to have visited their website or premises, read reviews or spoken to anyone.
-- Contact details (phone, email, website) are not facts about the prospect. Never draw conclusions from them (e.g. about size, offering, locations or online presence) and never mention them as facts. Details marked as unconfirmed may belong to another company, and company-level details do not necessarily apply to this specific workplace.
+- Contact details (website) are not facts about the prospect. Never draw conclusions from them (e.g. about size, offering, locations or online presence) and never mention them as facts. Details marked as unconfirmed may belong to another company, and company-level details do not necessarily apply to this specific workplace.
 - The sender's reason for reaching out is an assumption: phrase it as a question or possibility, never as a fact.
 - Keep verified facts and possible needs apart: anything not stated above is at most a possible need and must be phrased as a question or possibility, never as a fact about the prospect.
 - Possible needs are hypotheses, everywhere (customer analysis, all 3 emails, LinkedIn message and follow-up): phrase them with "kan", "kanske", "skulle kunna" / "may", "might", "could", or as a question. Acceptable: "ni kan ha behov av löpande lönehantering". Not acceptable: "ni behöver hjälp med lönehantering", "företaget behöver…", "you need…".

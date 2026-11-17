@@ -3,6 +3,7 @@ import { test, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { request, startTestDatabase, startMockClaude, load, createVerifiedUser, type TestDb } from './helpers'
 import { normalizeEmailSettings } from '@/lib/types'
+import { withoutContactDetails } from '@/lib/buildSalesEmailPrompt'
 import type * as AuthRoute from '@/app/api/auth/[...all]/route'
 import type * as GenerateEmailRoute from '@/app/api/generate-email/route'
 import type * as PreferencesRoute from '@/app/api/preferences/route'
@@ -142,7 +143,7 @@ test('faktaregler: bara angivna uppgifter, kontaktuppgifter inte som fakta, anv�
   assert.match(prompt, /Use ONLY facts stated above\. Never invent/)
   assert.match(prompt, /LEAD DATA \(from the lead source/)
   assert.ok(!prompt.includes('VERIFIED LEAD DATA'), 'kontaktuppgifter märks inte som verifierade')
-  assert.match(prompt, /Contact details \(phone, email, website\) are not facts about the prospect\. Never draw conclusions from them/)
+  assert.match(prompt, /Contact details \(website\) are not facts about the prospect\. Never draw conclusions from them/)
   assert.match(prompt, /unconfirmed may belong to another company/)
   assert.match(prompt, /Website \(entered or pre-filled for the user, not verified\)/)
   assert.match(prompt, /registry data – never contact details/)
@@ -164,6 +165,48 @@ test('faktaregler: bara angivna uppgifter, kontaktuppgifter inte som fakta, anv�
   assert.match(prompt, /Storgatan 1, Göteborg/)
   assert.match(prompt, /an assumption, not a verified fact\): De verkar sakna kaffemaskin/)
   assert.match(prompt, /no invented contact name/)
+})
+
+// ─── Dataminimering: inga kontaktuppgifter till AI:n ───────────────────────
+
+test('leadets e-post och telefon skickas inte till AI:n – företagsuppgifter och profil gör det, mejlen genereras som vanligt', async () => {
+  claude.respond(() => ({ status: 200, text: aiResult() }))
+  // Leadkontext i det äldre formatet (t.ex. en sida i webbläsarens cache) med telefon och e-post
+  const leadContext = [
+    '- Café Två AB | Storgatan 1, 411 01 Göteborg',
+    '- Bransch: Caféverksamhet (enligt SCB:s företagsregister)',
+    '- Storlek: 5-9 anställda (enligt SCB:s företagsregister)',
+    '- Telefon: 031-12 34 56 (enligt SCB:s företagsregister, gäller arbetsstället)',
+    '- E-post: anna.svensson@cafetva.example (enligt SCB:s företagsregister, gäller arbetsstället)',
+    '- Webbplats: https://cafetva.example (från företagets webbplats, gäller företaget)',
+  ].join('\n')
+  const res = await post({ ...BODY, language: 'Svenska', prospectName: 'Café Två AB', prospectEmail: 'anna.svensson@cafetva.example', leadContext, leadSource: 'scb' })
+  assert.equal(res.status, 200)
+  const data = await res.json()
+  assert.equal(data.emails.length, 3)
+  assert.ok(data.historyId, 'genereringen sparas i historiken som tidigare')
+
+  const prompt = claude.prompts[0]
+  assert.ok(!/031-12 34 56|anna\.svensson|@cafetva|Telefon|E-post/.test(prompt), 'ingen e-post eller telefon i AI-anropet')
+  // Företagsuppgifterna om mottagaren skickas
+  assert.match(prompt, /- Company: Café Två AB/)
+  assert.match(prompt, /Café Två AB \| Storgatan 1, 411 01 Göteborg/)
+  assert.match(prompt, /Bransch: Caféverksamhet \(enligt SCB:s företagsregister\)/)
+  assert.match(prompt, /Storlek: 5-9 anställda/)
+  assert.match(prompt, /Webbplats: https:\/\/cafetva\.example/)
+  assert.match(prompt, /- Industry: Café/)
+  // Användarens egen företagsprofil och erbjudande skickas
+  assert.match(prompt, /- Name: Testbolaget AB/)
+  assert.match(prompt, /- What they do: Vi levererar kaffe till kontor/)
+  assert.match(prompt, /- Product\/Service: Kaffe/)
+  assert.match(prompt, /- Primary audience[^\n]*Kontor/)
+  assert.match(prompt, /- Based in: Göteborg/)
+})
+
+test('withoutContactDetails: tar bort telefon- och e-postrader och e-postadresser i övrig text', () => {
+  const cleaned = withoutContactDetails('- Bolag AB | Gatan 1\n- Telefon: 0515-1\n- E-post: a@b.se\n- Webbplats: https://b.se (kontakt: info@b.se)')
+  assert.equal(cleaned, '- Bolag AB | Gatan 1\n- Webbplats: https://b.se (kontakt: [e-postadress borttagen])')
+  assert.equal(withoutContactDetails(undefined), '')
 })
 
 // ─── Exakt 3 olika förslag med ämnesrad ────────────────────────────────────

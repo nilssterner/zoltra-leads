@@ -38,21 +38,18 @@ function contactNote(lead: LeadResult, meta: ContactMeta): string {
 
 /**
  * Leadkällans uppgifter som leadkontext till mejlförslagen (inte AI:ns rankningsmotivering).
- * Registeruppgifter anges som fakta; kontaktuppgifter märks med källa, omfattning och om de är obekräftade.
+ * Registeruppgifter anges som fakta; webbplatsen märks med källa, omfattning och om den är obekräftad.
+ * Dataminimering: e-postadress och telefonnummer behövs inte för mejlets innehåll och skickas aldrig till AI:n.
  */
 export function buildLeadContext(lead: LeadResult | undefined): string {
   if (!lead) return ''
   const scb = lead.sourceId === 'scb'
-  const emailNote = scb ? contactNote(lead, { source: lead.emailSource, status: lead.emailStatus, scope: lead.emailScope })
-    : 'hittad på företagets webbplats, gäller företaget'
   return [
     // Reservtexten för saknat namn är inget företagsnamn och skickas inte
     [isMissingCompanyName(lead.name) ? '' : lead.name, lead.address].filter(Boolean).join(' | '),
     scb && lead.industry ? `Bransch: ${lead.industry} (enligt SCB:s företagsregister)` : '',
     scb && lead.sizeClass ? `Storlek: ${lead.sizeClass} (enligt SCB:s företagsregister)` : '',
     lead.rating && !scb ? `Betyg på Google: ${lead.rating} (${lead.reviewCount ?? 0} omdömen)` : '',
-    lead.phone ? `Telefon: ${lead.phone} (${contactNote(lead, { source: lead.phoneSource, status: lead.phoneStatus, scope: lead.phoneScope })})` : '',
-    lead.email ? `E-post: ${lead.email} (${emailNote})` : '',
     lead.website ? `Webbplats: ${lead.website} (${contactNote(lead, { source: lead.websiteSource, status: lead.websiteStatus, scope: 'company' })})` : '',
   ].filter(Boolean).map(line => `- ${line}`).join('\n')
 }

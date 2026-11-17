@@ -1553,8 +1553,9 @@ test('valt lead identifieras med id: två arbetsställen med samma namn ger rät
   assert.equal(chosen?.id, 'scb:2002')
   const context = buildLeadContext(chosen)
   assert.match(context, /Hamngatan 9/)
-  assert.match(context, /031-222 22 22/)
-  assert.ok(!context.includes('Storgatan 1') && !context.includes('031-111 11 11'), 'inget från det andra arbetsstället')
+  assert.ok(!context.includes('Storgatan 1'), 'inget från det andra arbetsstället')
+  // Telefonnummer skickas aldrig till AI:n (dataminimering)
+  assert.ok(!context.includes('031-222 22 22') && !context.includes('031-111 11 11'))
   // Ändrat mottagarnamn eller inget val: ingen leadkontext alls (aldrig ett annat företag)
   assert.equal(findSelectedLead(leads, 'scb:2002', 'Ett annat företag AB'), undefined)
   assert.equal(findSelectedLead(leads, null, 'Pizzeria Kedjan AB'), undefined)
@@ -1588,7 +1589,7 @@ test('SCB-resultat: ingen "Bästa matchningen" och sorteringstexten beskriver fa
   assert.ok(page.includes('sourcePolicy(leadResults[0].sourceId).sortLabel') && !page.includes('Störst först'))
 })
 
-test('leadkontext: kontaktuppgifter märks med källa, omfattning och osäkerhet – registeruppgifter som fakta', () => {
+test('leadkontext: registeruppgifter som fakta, webbplatsen märkt med källa – aldrig e-post eller telefon', () => {
   const lead: LeadResult = { id: 'scb:3002', name: 'Bygg Exempel AB', address: 'Industrivägen 2, 521 40 Falköping', sourceId: 'scb',
     source: 'SCB:s företagsregister', rating: null, reviewCount: null, googleMapsUrl: '', distanceKm: null, isBestMatch: false, matchReason: null,
     industry: 'Byggande av bostadshus', sizeClass: '5-9 anställda', contactStatus: 'loaded',
@@ -1598,15 +1599,17 @@ test('leadkontext: kontaktuppgifter märks med källa, omfattning och osäkerhet
   const context = buildLeadContext(lead)
   assert.match(context, /^- Bygg Exempel AB \| Industrivägen 2, 521 40 Falköping$/m)
   assert.match(context, /Bransch: Byggande av bostadshus \(enligt SCB:s företagsregister\)/)
-  assert.match(context, /Telefon: 0515-12 34 56 \(enligt SCB:s företagsregister, gäller arbetsstället\)$/m)
-  assert.match(context, /E-post: info@bygg\.example \(från företagets webbplats, gäller företaget, inte nödvändigtvis detta arbetsställe\)$/m)
+  assert.match(context, /Storlek: 5-9 anställda \(enligt SCB:s företagsregister\)/)
+  // Dataminimering: e-postadress och telefonnummer behövs inte för mejlets innehåll
+  assert.ok(!/Telefon|0515-12 34 56|E-post|info@bygg\.example/.test(context), 'ingen e-post eller telefon i leadkontexten')
   assert.match(context, /Webbplats: https:\/\/bygg\.example \(från företagets webbplats, gäller företaget, inte nödvändigtvis detta arbetsställe, obekräftad, kan tillhöra ett annat företag\)$/m)
-  // Obekräftad uppgift från registret märks också; utan status räknas den aldrig som bekräftad
-  assert.match(buildLeadContext({ ...lead, phoneStatus: 'unconfirmed' }), /Telefon: .*gäller arbetsstället, obekräftad/)
+  // Utan status räknas webbplatsen aldrig som bekräftad
   assert.match(buildLeadContext({ ...lead, websiteStatus: undefined }), /Webbplats: .*obekräftad/)
-  // Google Places: källan anges, kontaktuppgifterna gäller företaget
-  const google = buildLeadContext({ ...lead, sourceId: 'google_places', source: 'Google Places', industry: null, sizeClass: null, email: null })
-  assert.match(google, /Telefon: 0515-12 34 56 \(enligt Google Places, gäller företaget\)/)
+  // Google Places: källan anges, och inte heller här skickas telefon eller e-post
+  const google = buildLeadContext({ ...lead, sourceId: 'google_places', source: 'Google Places', industry: null, sizeClass: null, rating: 4.5, reviewCount: 12, email: 'info@bygg.example' })
+  assert.match(google, /Webbplats: https:\/\/bygg\.example \(enligt Google Places, gäller företaget\)/)
+  assert.match(google, /Betyg på Google: 4\.5 \(12 omdömen\)/)
+  assert.ok(!/Telefon|0515|E-post|@/.test(google))
   assert.ok(!/SCB/.test(google))
 })
 
