@@ -5,6 +5,7 @@ import { createStatusSaver, SaveState } from '@/lib/pipelineStatus'
 import { deleteSavedLead } from '@/lib/leads/leadDeletion'
 import ConfirmDeleteDialog from '@/components/ConfirmDeleteDialog'
 import SavedLeadDetails from './SavedLeadDetails'
+import { filterPipeline, followUpState, FOLLOW_UP_FILTERS, FOLLOW_UP_SORTS, localToday, type FollowUpFilter, type FollowUpSort } from '@/lib/pipelineFilters'
 
 const SAVED_VISIBLE_MS = 2000
 
@@ -38,6 +39,10 @@ export default function PipelineView({ onRemoved, onCreateEmail }: PipelineViewP
   const [removeError, setRemoveError] = useState<string | null>(null)
   // Sparat lead som visas i detaljvyn (stängs automatiskt om leadet tas bort)
   const [openId, setOpenId] = useState<string | null>(null)
+  // Filter och sortering i listan (påverkar inte vad som sparas)
+  const [statusFilter, setStatusFilter] = useState<LeadStatus | 'alla'>('alla')
+  const [followUpFilter, setFollowUpFilter] = useState<FollowUpFilter>('alla')
+  const [sort, setSort] = useState<FollowUpSort>('standard')
   const saver = useRef(createStatusSaver<LeadStatus, LeadContact>(putStatus, {
     onState: (id, state) => {
       clearTimeout(hideTimers.current.get(id))
@@ -154,8 +159,34 @@ export default function PipelineView({ onRemoved, onCreateEmail }: PipelineViewP
     )
   }
 
+  const today = localToday()
+  const visible = filterPipeline(leads, { status: statusFilter, followUp: followUpFilter, sort }, today)
+  const selectClass = 'rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500'
+
   return (
     <>
+    <div className="mb-3 flex flex-wrap items-end gap-3">
+      <div>
+        <label htmlFor="pipeline-status-filter" className="block text-xs font-medium text-slate-500 mb-1">Status</label>
+        <select id="pipeline-status-filter" value={statusFilter} onChange={e => setStatusFilter(e.target.value as LeadStatus | 'alla')} className={selectClass}>
+          <option value="alla">Alla</option>
+          {LEAD_STATUSES.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
+        </select>
+      </div>
+      <div>
+        <label htmlFor="pipeline-follow-up-filter" className="block text-xs font-medium text-slate-500 mb-1">Uppföljning</label>
+        <select id="pipeline-follow-up-filter" value={followUpFilter} onChange={e => setFollowUpFilter(e.target.value as FollowUpFilter)} className={selectClass}>
+          {FOLLOW_UP_FILTERS.map(f => <option key={f.value} value={f.value}>{f.label}</option>)}
+        </select>
+      </div>
+      <div>
+        <label htmlFor="pipeline-sort" className="block text-xs font-medium text-slate-500 mb-1">Sortering</label>
+        <select id="pipeline-sort" value={sort} onChange={e => setSort(e.target.value as FollowUpSort)} className={selectClass}>
+          {FOLLOW_UP_SORTS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+        </select>
+      </div>
+      <p className="text-xs text-slate-500 pb-1.5" role="status">{visible.length} av {leads.length} leads</p>
+    </div>
     <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
       <table className="min-w-full text-sm">
         <thead className="bg-slate-50 border-b border-slate-100">
@@ -163,12 +194,16 @@ export default function PipelineView({ onRemoved, onCreateEmail }: PipelineViewP
             <th className="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">Lead</th>
             <th className="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">Kontaktuppgifter</th>
             <th className="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">Status</th>
+            <th className="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">Nästa uppföljning</th>
             <th className="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">Uppdaterad</th>
             <th className="px-4 py-3"><span className="sr-only">Åtgärder</span></th>
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100">
-          {leads.map(lead => (
+          {!visible.length && (
+            <tr><td colSpan={6} className="px-4 py-8 text-center text-sm text-slate-500">Inga leads matchar filtren.</td></tr>
+          )}
+          {visible.map(lead => (
             <tr key={lead.id} className="hover:bg-slate-50">
               <td className="px-4 py-3">
                 <button type="button" onClick={() => setOpenId(lead.id)} aria-label={`Visa detaljer för ${lead.name}`}
@@ -186,6 +221,12 @@ export default function PipelineView({ onRemoved, onCreateEmail }: PipelineViewP
               </td>
               <td className="px-4 py-3">
                 {statusControl(lead)}
+              </td>
+              <td className="px-4 py-3 text-xs whitespace-nowrap">
+                {!lead.next_follow_up ? <span className="text-slate-500">–</span>
+                  : followUpState(lead.next_follow_up, today) === 'forsenade'
+                    ? <span className="font-medium text-red-700">{lead.next_follow_up} <span className="rounded bg-red-50 px-1.5 py-0.5 text-[10px]">Försenad</span></span>
+                    : <span className="text-slate-700">{lead.next_follow_up}</span>}
               </td>
               <td className="px-4 py-3 text-xs text-slate-500">
                 {new Date(lead.updated_at).toLocaleDateString('sv-SE')}

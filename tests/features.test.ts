@@ -18,6 +18,8 @@ import ConfirmDeleteDialog from '@/components/ConfirmDeleteDialog'
 import ConfirmSignOutDialog from '@/components/ConfirmSignOutDialog'
 import { deleteSavedLead } from '@/lib/leads/leadDeletion'
 import { withoutSavedLead } from '@/lib/leads/selection'
+import { filterPipeline, followUpState, localToday } from '@/lib/pipelineFilters'
+import type { LeadContact } from '@/lib/db/types'
 import LeadCard from '@/components/LeadCard'
 
 // Historik, sparade leads, pipeline/statistik, glömt lösenord och personlig licens (max 2 inloggningar).
@@ -282,6 +284,24 @@ test('pipeline: tydlig Ta bort-knapp och tillgänglig bekräftelsedialog med fö
   assert.match(view, /border border-red-200[^"]*text-red-700/)
   assert.match(view, /\{pendingRemove\.name\}<\/span> tas bort/)
   assert.match(view, /onConfirm=\{\(\) => void confirmRemove\(\)\}/)
+})
+
+test('pipeline: filter på status och uppföljning, datumsortering med leads utan datum sist och lokalt datum', () => {
+  assert.equal(localToday(new Date(2026, 0, 5, 23, 30)), '2026-01-05', 'lokal dag, ingen UTC-förskjutning')
+  const today = '2026-11-20'
+  assert.equal(followUpState('2026-11-19', today), 'forsenade')
+  assert.equal(followUpState('2026-11-20', today), 'idag')
+  assert.equal(followUpState('2026-12-01', today), 'kommande')
+  assert.equal(followUpState(null, today), 'utan_datum')
+  const lead = (id: string, status: string, next_follow_up: string | null) => ({ id, status, next_follow_up }) as LeadContact
+  const list = [lead('a', 'ny', null), lead('b', 'kontaktad', '2026-12-01'), lead('c', 'ny', '2026-11-01'), lead('d', 'ny', '2026-11-20')]
+  const ids = (o: Parameters<typeof filterPipeline>[1]) => filterPipeline(list, o, today).map(l => l.id).join('')
+  assert.equal(ids({ status: 'alla', followUp: 'alla', sort: 'standard' }), 'abcd', 'standard: oförändrad ordning')
+  assert.equal(ids({ status: 'alla', followUp: 'alla', sort: 'tidigast' }), 'cdba')
+  assert.equal(ids({ status: 'alla', followUp: 'alla', sort: 'senast' }), 'bdca', 'utan datum sist även här')
+  assert.equal(ids({ status: 'ny', followUp: 'alla', sort: 'tidigast' }), 'cda')
+  assert.equal(ids({ status: 'ny', followUp: 'forsenade', sort: 'standard' }), 'c')
+  assert.equal(ids({ status: 'alla', followUp: 'utan_datum', sort: 'senast' }), 'a')
 })
 
 test('pipeline: borttaget lead visas direkt som ej sparat i Hitta leads; sökresultaten ligger kvar', () => {
