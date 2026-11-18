@@ -1,3 +1,4 @@
+import type { SavedContactMeta } from '@/lib/leads/selection'
 export type Provider = 'gmail' | 'outlook'
 export type OutboxStatus = 'sent' | 'failed' | 'replied'
 export type EnrollmentStatus = 'active' | 'replied' | 'completed' | 'cancelled'
@@ -67,6 +68,13 @@ export interface LeadContact {
   website: string
   phone: string
   address: string
+  /** Datakälla ('scb' eller 'google_places'); null för äldre sparade leads */
+  source?: string | null
+  /** SCB: bransch och storleksklass när leadet sparades; null för äldre sparade leads och Google Places */
+  industry?: string | null
+  size_class?: string | null
+  /** Kontaktuppgifternas källa och säkerhet när leadet sparades (lib/leads/selection.ts); null för äldre leads */
+  contact_meta?: SavedContactMeta | null
   created_at: Date
   updated_at: Date
   /** Endast i API-svar: kontaktuppgifter som döljs efter en invändning (lib/leads/suppression.ts) */

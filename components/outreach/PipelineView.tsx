@@ -4,6 +4,7 @@ import { LeadContact, LeadStatus, LEAD_STATUSES } from '@/lib/db/types'
 import { createStatusSaver, SaveState } from '@/lib/pipelineStatus'
 import { deleteSavedLead } from '@/lib/leads/leadDeletion'
 import ConfirmDeleteDialog from '@/components/ConfirmDeleteDialog'
+import SavedLeadDetails from './SavedLeadDetails'
 
 const SAVED_VISIBLE_MS = 2000
 
@@ -20,9 +21,11 @@ async function putStatus(id: string, status: LeadStatus): Promise<LeadContact | 
 interface PipelineViewProps {
   /** Anropas när ett lead har tagits bort, så att Hitta leads kan visa det som ej sparat */
   onRemoved?: (lead: LeadContact) => void
+  /** Öppnar mejlvyn med det sparade leadets uppgifter ifyllda */
+  onCreateEmail?: (lead: LeadContact) => void
 }
 
-export default function PipelineView({ onRemoved }: PipelineViewProps = {}) {
+export default function PipelineView({ onRemoved, onCreateEmail }: PipelineViewProps = {}) {
   const [leads, setLeads] = useState<LeadContact[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -33,6 +36,8 @@ export default function PipelineView({ onRemoved }: PipelineViewProps = {}) {
   const [pendingRemove, setPendingRemove] = useState<LeadContact | null>(null)
   const [removing, setRemoving] = useState(false)
   const [removeError, setRemoveError] = useState<string | null>(null)
+  // Sparat lead som visas i detaljvyn (stängs automatiskt om leadet tas bort)
+  const [openId, setOpenId] = useState<string | null>(null)
   const saver = useRef(createStatusSaver<LeadStatus, LeadContact>(putStatus, {
     onState: (id, state) => {
       clearTimeout(hideTimers.current.get(id))
@@ -104,6 +109,50 @@ export default function PipelineView({ onRemoved }: PipelineViewProps = {}) {
     avböjt: 'bg-red-100 text-red-700',
   }
 
+  // Statusväljaren med sparstatus – samma i listan och i detaljvyn
+  const statusControl = (lead: LeadContact) => (
+    <div className="flex items-center gap-2">
+      <select
+        value={lead.status}
+        onChange={e => updateStatus(lead.id, e.target.value as LeadStatus)}
+        className={`text-xs font-medium px-2 py-1 rounded-full border-0 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500 ${statusColor[lead.status]}`}
+      >
+        {LEAD_STATUSES.map(s => (
+          <option key={s.value} value={s.value}>{s.label}</option>
+        ))}
+      </select>
+      {saveState[lead.id] === 'saving' && <span className="text-xs text-slate-500 whitespace-nowrap">Sparar…</span>}
+      {saveState[lead.id] === 'saved' && (
+        <span role="status" className="inline-flex items-center gap-1 text-xs font-medium text-green-600 whitespace-nowrap">
+          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3} aria-hidden="true">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+          </svg>
+          Ändring sparad
+        </span>
+      )}
+      {saveState[lead.id] === 'error' && <span role="alert" className="text-xs text-red-600 whitespace-nowrap">Kunde inte spara ändringen</span>}
+    </div>
+  )
+
+  const openLead = leads.find(l => l.id === openId)
+  const removeDialog = pendingRemove && (
+    <ConfirmDeleteDialog idPrefix="delete-lead" title="Ta bort leadet?" confirmLabel="Ta bort" busyLabel="Tar bort…"
+      message={<><span className="font-medium">{pendingRemove.name}</span> tas bort från din pipeline och statistik. Det går inte att ångra.</>}
+      busy={removing} error={removeError} onConfirm={() => void confirmRemove()}
+      onCancel={() => { setPendingRemove(null); setRemoveError(null) }} />
+  )
+
+  if (openLead) {
+    return (
+      <>
+        <SavedLeadDetails lead={openLead} statusControl={statusControl(openLead)} onClose={() => setOpenId(null)}
+          onRemove={() => { setRemoveError(null); setPendingRemove(openLead) }}
+          onCreateEmail={onCreateEmail && (() => onCreateEmail(openLead))} />
+        {removeDialog}
+      </>
+    )
+  }
+
   return (
     <>
     <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
@@ -121,7 +170,10 @@ export default function PipelineView({ onRemoved }: PipelineViewProps = {}) {
           {leads.map(lead => (
             <tr key={lead.id} className="hover:bg-slate-50">
               <td className="px-4 py-3">
-                <p className="font-medium text-slate-900">{lead.name}</p>
+                <button type="button" onClick={() => setOpenId(lead.id)} aria-label={`Visa detaljer för ${lead.name}`}
+                  className="text-left font-medium text-slate-900 hover:text-blue-600 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded">
+                  {lead.name}
+                </button>
                 <p className="text-xs text-slate-500">{lead.email || (lead.suppressed?.includes('email') ? <span className="italic">E-postadressen visas inte efter en invändning</span> : 'Ingen e-post hittad')}</p>
               </td>
               <td className="px-4 py-3 text-xs text-slate-500">
@@ -132,27 +184,7 @@ export default function PipelineView({ onRemoved }: PipelineViewProps = {}) {
                 )}
               </td>
               <td className="px-4 py-3">
-                <div className="flex items-center gap-2">
-                <select
-                  value={lead.status}
-                  onChange={e => updateStatus(lead.id, e.target.value as LeadStatus)}
-                  className={`text-xs font-medium px-2 py-1 rounded-full border-0 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500 ${statusColor[lead.status]}`}
-                >
-                  {LEAD_STATUSES.map(s => (
-                    <option key={s.value} value={s.value}>{s.label}</option>
-                  ))}
-                </select>
-                {saveState[lead.id] === 'saving' && <span className="text-xs text-slate-500 whitespace-nowrap">Sparar…</span>}
-                {saveState[lead.id] === 'saved' && (
-                  <span role="status" className="inline-flex items-center gap-1 text-xs font-medium text-green-600 whitespace-nowrap">
-                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3} aria-hidden="true">
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                    </svg>
-                    Ändring sparad
-                  </span>
-                )}
-                {saveState[lead.id] === 'error' && <span role="alert" className="text-xs text-red-600 whitespace-nowrap">Kunde inte spara ändringen</span>}
-                </div>
+                {statusControl(lead)}
               </td>
               <td className="px-4 py-3 text-xs text-slate-500">
                 {new Date(lead.updated_at).toLocaleDateString('sv-SE')}
@@ -168,12 +200,7 @@ export default function PipelineView({ onRemoved }: PipelineViewProps = {}) {
         </tbody>
       </table>
     </div>
-    {pendingRemove && (
-      <ConfirmDeleteDialog idPrefix="delete-lead" title="Ta bort leadet?" confirmLabel="Ta bort" busyLabel="Tar bort…"
-        message={<><span className="font-medium">{pendingRemove.name}</span> tas bort från din pipeline och statistik. Det går inte att ångra.</>}
-        busy={removing} error={removeError} onConfirm={() => void confirmRemove()}
-        onCancel={() => { setPendingRemove(null); setRemoveError(null) }} />
-    )}
+    {removeDialog}
     </>
   )
 }

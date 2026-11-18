@@ -2,6 +2,7 @@
 import { useState, useEffect, useRef } from 'react'
 import LeadForm from '@/components/LeadForm'
 import LeadContactDetails from '@/components/LeadContactDetails'
+import type { LeadContact } from '@/lib/db/types'
 import ResultCards from '@/components/ResultCards'
 import LeadCard from '@/components/LeadCard'
 import { sourcePolicy } from '@/lib/leads/sources'
@@ -598,6 +599,21 @@ export default function Home() {
 
   // Det valda leadet (samma urval som AI-kontexten) – visas som kontaktuppgifter i mejlvyn
   const chosenLead = findSelectedLead(leadResults, selectedLeadId, formData.prospectName)
+
+  /** Skapa AI-mejl från pipelinen: mejlvyn fylls i med det sparade leadets uppgifter. Finns leadet bland de aktuella
+   *  sökresultaten (place_id = resultatets id) väljs det också där, så att dess kontaktuppgifter och källor används. */
+  const handleCreateEmailFromSaved = (saved: LeadContact) => {
+    const match = saved.place_id ? leadResults.find(l => l.id === saved.place_id && l.name === saved.name) : undefined
+    setSelectedLeadId(match?.id ?? null)
+    setFormData({
+      ...formData,
+      prospectName: saved.name,
+      prospectEmail: saved.email ?? '',
+      prospectWebsite: saved.website ?? '',
+      prospectIndustry: match ? prospectIndustryFor(match, formData.leadIndustry) : saved.industry ?? '',
+    })
+    setActiveTab('email')
+  }
 
   /** previousSubjects skickas när användaren begär 3 nya förslag, så att de nya skiljer sig från de gamla. */
   const handleGenerate = async (previousSubjects?: string[]) => {
@@ -1225,6 +1241,7 @@ export default function Home() {
               prospectName={formData.prospectName}
               prospectEmail={formData.prospectEmail}
               draft={selectedDraft}
+              onCreateEmail={handleCreateEmailFromSaved}
               onLeadRemoved={removed => {
                 // Borttaget i pipelinen: visas som ej sparat i Hitta leads (sökresultaten ligger kvar)
                 setSavedLeadIds(prev => withoutSavedLead(prev, removed.place_id))

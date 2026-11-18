@@ -150,6 +150,33 @@ test('sparade leads: ogiltig indata avvisas', async () => {
   assert.equal((await leads.POST(request('/api/leads', { body: { name: 'X', email: 'inte-en-adress' }, cookie: anna }))).status, 400)
 })
 
+test('sparade leads: SCB-leadets bransch, storlek och kontaktuppgifternas källa sparas; okända värden och äldre leads fungerar', async () => {
+  const scbLead = {
+    name: 'Bageri Två AB', placeId: 'scb:detalj-1', source: 'scb', email: 'info@bageri.example', phone: '031-456', address: 'Gatan 2',
+    industry: 'Bageriverksamhet', sizeClass: '5–9 anställda',
+    contactMeta: { email: { source: 'scb', status: 'verified', scope: 'workplace' }, phone: { source: 'hittepå', status: 'unconfirmed', scope: 'company', extra: 'x' }, website: { status: 'påhittad' } },
+  }
+  const saved = await (await leads.POST(request('/api/leads', { body: scbLead, cookie: anna }))).json()
+  // Sparas igen utan uppgifterna (t.ex. äldre klient): de sparade värdena skrivs inte över
+  await leads.POST(request('/api/leads', { body: { name: scbLead.name, placeId: scbLead.placeId, source: 'scb' }, cookie: anna }))
+  const google = await (await leads.POST(request('/api/leads', { body: { name: 'Kafé Tre', placeId: 'places/tre', industry: 'Kafé', contactMeta: scbLead.contactMeta }, cookie: anna }))).json()
+
+  const { leads: list } = await (await leads.GET(request('/api/leads', { cookie: anna }))).json()
+  const row = list.find((l: { id: string }) => l.id === saved.lead.id)
+  assert.equal(row.industry, 'Bageriverksamhet')
+  assert.equal(row.size_class, '5–9 anställda')
+  assert.deepEqual(row.contact_meta, { email: { source: 'scb', status: 'verified', scope: 'workplace' }, phone: { status: 'unconfirmed', scope: 'company' } })
+  const other = list.find((l: { id: string }) => l.id === google.lead.id)
+  assert.equal(other.industry, null, 'bara SCB-leads får bransch och källor')
+  assert.equal(other.contact_meta, null)
+  const older = list.find((l: { id: string }) => l.id === leadId)
+  assert.equal(older.contact_meta, null, 'äldre lead utan uppgifterna')
+
+  for (const id of [saved.lead.id, google.lead.id]) {
+    await leadItem.DELETE(request(`/api/leads/${id}`, { method: 'DELETE', cookie: anna }), params(id))
+  }
+})
+
 test('sparade leads: andra konton ser dem inte och kan inte ta bort dem', async () => {
   assert.deepEqual((await (await leads.GET(request('/api/leads', { cookie: bertil }))).json()).leads, [])
   assert.equal((await leadItem.DELETE(request(`/api/leads/${leadId}`, { method: 'DELETE', cookie: bertil }), params(leadId))).status, 404)
@@ -257,7 +284,7 @@ test('pipeline: borttaget lead visas direkt som ej sparat i Hitta leads; sökres
   const confirm = view.slice(view.indexOf('const confirmRemove'), view.indexOf('if (loading)'))
   assert.ok(confirm.indexOf('onRemoved?.(removed)') > confirm.indexOf('if (failure)'), 'inte vid fel')
   const tab = readFileSync(path.join(PROJECT_ROOT, 'components/outreach/OutreachTab.tsx'), 'utf8')
-  assert.equal((tab.match(/<PipelineView onRemoved=\{onLeadRemoved\} \/>/g) ?? []).length, 2)
+  assert.equal((tab.match(/<PipelineView onRemoved=\{onLeadRemoved\} onCreateEmail=\{onCreateEmail\} \/>/g) ?? []).length, 2)
   const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
   const handler = page.slice(page.indexOf('onLeadRemoved={removed =>'), page.indexOf('onLeadRemoved={removed =>') + 400)
   assert.match(handler, /setSavedLeadIds\(prev => withoutSavedLead\(prev, removed\.place_id\)\)/)

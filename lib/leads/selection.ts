@@ -56,10 +56,52 @@ export function buildLeadContext(lead: LeadResult | undefined): string {
 
 /** Det som sparas i pipelinen för ett lead (samma id som i sökresultatet, så att det kan uppdateras). */
 export function savedLeadPayload(lead: LeadResult) {
+  const scb = lead.sourceId === 'scb'
   return {
     name: lead.name, email: lead.email ?? '', placeId: lead.id,
     website: lead.website, phone: lead.phone, address: lead.address, source: lead.sourceId ?? 'google_places',
+    // SCB: bransch, storlek och kontaktuppgifternas källa och säkerhet sparas så att pipelinen kan visa dem igen
+    industry: scb ? lead.industry ?? null : null,
+    sizeClass: scb ? lead.sizeClass ?? null : null,
+    contactMeta: scb && lead.contactStatus === 'loaded' ? {
+      phone: { source: lead.phoneSource, status: lead.phoneStatus, scope: lead.phoneScope },
+      email: { source: lead.emailSource, status: lead.emailStatus, scope: lead.emailScope },
+      website: { source: lead.websiteSource, status: lead.websiteStatus },
+    } : null,
   }
+}
+
+/** Källa, säkerhet och omfattning för ett sparat leads kontaktuppgifter (samma värden som i sökresultatet). */
+export interface SavedContactMeta {
+  phone?: { source?: LeadResult['phoneSource']; status?: LeadResult['phoneStatus']; scope?: LeadResult['phoneScope'] }
+  email?: { source?: LeadResult['emailSource']; status?: LeadResult['emailStatus']; scope?: LeadResult['emailScope'] }
+  website?: { source?: LeadResult['websiteSource']; status?: LeadResult['websiteStatus'] }
+}
+
+const oneOf = <T extends string>(value: unknown, allowed: readonly T[]): T | undefined =>
+  allowed.includes(value as T) ? value as T : undefined
+const CONTACT_STATUSES = ['verified', 'unconfirmed', 'missing', 'blocked', 'suppressed'] as const
+const CONTACT_SOURCES = ['scb', 'website'] as const
+const SCOPES = ['workplace', 'company'] as const
+
+/** Kontrollerar contactMeta från klienten: bara kända värden sparas, allt annat tas bort. Null om inget finns kvar. */
+export function parseSavedContactMeta(value: unknown): SavedContactMeta | null {
+  if (!value || typeof value !== 'object') return null
+  const raw = value as Record<string, Record<string, unknown> | null | undefined>
+  const contact = (field: 'phone' | 'email') => {
+    const f = raw[field]
+    if (!f || typeof f !== 'object') return undefined
+    const meta = { source: oneOf(f.source, CONTACT_SOURCES), status: oneOf(f.status, CONTACT_STATUSES), scope: oneOf(f.scope, SCOPES) }
+    return meta.source || meta.status || meta.scope ? meta : undefined
+  }
+  const w = raw.website && typeof raw.website === 'object' ? raw.website : null
+  const website = w ? { source: oneOf(w.source, ['website'] as const), status: oneOf(w.status, ['verified', 'unconfirmed'] as const) } : null
+  const meta: SavedContactMeta = {
+    ...(contact('phone') ? { phone: contact('phone') } : {}),
+    ...(contact('email') ? { email: contact('email') } : {}),
+    ...(website && (website.source || website.status) ? { website } : {}),
+  }
+  return Object.keys(meta).length ? meta : null
 }
 
 /** Sparade lead-id efter att ett lead tagits bort i pipelinen (place_id är sökresultatets lead-id). */
