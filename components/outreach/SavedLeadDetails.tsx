@@ -83,7 +83,7 @@ export default function SavedLeadDetails({ lead, statusControl, onClose, onRemov
         {onCreateEmail && (
           <button type="button" onClick={onCreateEmail}
             className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
-            Skapa AI-mejl
+            Skapa mejl
           </button>
         )}
         <button type="button" onClick={onClose}
