@@ -75,6 +75,8 @@ export interface LeadContact {
   size_class?: string | null
   /** Kontaktuppgifternas källa och säkerhet när leadet sparades (lib/leads/selection.ts); null för äldre leads */
   contact_meta?: SavedContactMeta | null
+  /** Nästa uppföljning, ÅÅÅÅ-MM-DD; null om inget datum är satt */
+  next_follow_up?: string | null
   created_at: Date
   updated_at: Date
   /** Endast i API-svar: kontaktuppgifter som döljs efter en invändning (lib/leads/suppression.ts) */

@@ -177,6 +177,25 @@ test('sparade leads: SCB-leadets bransch, storlek och kontaktuppgifternas källa
   }
 })
 
+test('sparade leads: anteckningar och nästa uppföljning sparas, kan rensas och bara av kontoinnehavaren', async () => {
+  const patch = (body: unknown, cookie = anna) => leadItem.PATCH(request(`/api/leads/${leadId}`, { method: 'PATCH', body, cookie }), params(leadId))
+  const saved = await patch({ notes: '  Ring efter lunch  ', nextFollowUp: '2026-12-01' })
+  assert.equal(saved.status, 200)
+  assert.equal((await saved.json()).lead.next_follow_up, '2026-12-01')
+  let { leads: list } = await (await leads.GET(request('/api/leads', { cookie: anna }))).json()
+  assert.equal(list[0].notes, 'Ring efter lunch')
+  assert.equal(list[0].next_follow_up, '2026-12-01')
+
+  assert.equal((await patch({ notes: 'X', nextFollowUp: '2026-02-30' })).status, 400, 'ogiltigt datum')
+  assert.equal((await patch({ nextFollowUp: null })).status, 400, 'anteckningar krävs som text')
+  assert.equal((await patch({ notes: 'Bertils', nextFollowUp: null }, bertil)).status, 404, 'annat konto')
+
+  assert.equal((await patch({ notes: '', nextFollowUp: null })).status, 200)
+  ;({ leads: list } = await (await leads.GET(request('/api/leads', { cookie: anna }))).json())
+  assert.equal(list[0].notes, '')
+  assert.equal(list[0].next_follow_up, null, 'datumet kan rensas')
+})
+
 test('sparade leads: andra konton ser dem inte och kan inte ta bort dem', async () => {
   assert.deepEqual((await (await leads.GET(request('/api/leads', { cookie: bertil }))).json()).leads, [])
   assert.equal((await leadItem.DELETE(request(`/api/leads/${leadId}`, { method: 'DELETE', cookie: bertil }), params(leadId))).status, 404)

@@ -147,7 +147,8 @@ export default function PipelineView({ onRemoved, onCreateEmail }: PipelineViewP
       <>
         <SavedLeadDetails lead={openLead} statusControl={statusControl(openLead)} onClose={() => setOpenId(null)}
           onRemove={() => { setRemoveError(null); setPendingRemove(openLead) }}
-          onCreateEmail={onCreateEmail && (() => onCreateEmail(openLead))} />
+          onCreateEmail={onCreateEmail && (() => onCreateEmail(openLead))}
+          onSaved={saved => setLeads(prev => prev.map(l => l.id === saved.id ? { ...l, notes: saved.notes, next_follow_up: saved.next_follow_up, updated_at: saved.updated_at } : l))} />
         {removeDialog}
       </>
     )
