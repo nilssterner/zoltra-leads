@@ -14,10 +14,10 @@ interface LeadCardProps {
 
 // Märkning: kontaktuppgifter = "Registrerad hos SCB" eller "Från företagets webbplats", AI:ns relevansmotivering = "AI-bedömning", beräknade värden märks,
 // och saknade uppgifter skrivs ut som saknade i stället för att utelämnas.
-const PHONE_TEXT = { missing: 'Telefon saknas i registret', blocked: 'Telefon spärrad för marknadsföring' }
-const EMAIL_TEXT = { missing: 'E-post saknas i registret', blocked: 'E-post spärrad för marknadsföring' }
+export const PHONE_TEXT = { missing: 'Telefon saknas i registret', blocked: 'Telefon spärrad för marknadsföring' }
+export const EMAIL_TEXT = { missing: 'E-post saknas i registret', blocked: 'E-post spärrad för marknadsföring' }
 // Spärrad i Zoltra efter en invändning mot direktmarknadsföring (lib/leads/suppression.ts). Värdet visas aldrig.
-const SUPPRESSED_TEXT = { phone: 'Telefonnumret visas inte efter en invändning', email: 'E-postadressen visas inte efter en invändning' }
+export const SUPPRESSED_TEXT = { phone: 'Telefonnumret visas inte efter en invändning', email: 'E-postadressen visas inte efter en invändning' }
 // Var uppgiften kommer ifrån – inte att den är kontrollerad (t.ex. att e-post faktiskt levereras)
 const SOURCE_TEXT = { scb: 'Registrerad hos SCB', website: 'Från företagets webbplats' }
 // Orsakskoder från kontaktuppslaget när ingen webbplats visas
@@ -28,7 +28,7 @@ const WEBSITE_TEXT: Record<string, string> = {
   not_confirmed: 'Webbplats hittad men inte bekräftad som företagets',
   email_blocked: 'Ingen webbplats (e-post spärrad)',
 }
-function SourceTag({ source, status, scope }: { source?: 'scb' | 'website'; status?: string; scope?: 'workplace' | 'company' }) {
+export function SourceTag({ source, status, scope }: { source?: 'scb' | 'website'; status?: string; scope?: 'workplace' | 'company' }) {
   if (!source) return null
   return (
     <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">

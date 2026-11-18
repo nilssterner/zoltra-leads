@@ -1,6 +1,7 @@
 'use client'
 import { useState, useEffect, useRef } from 'react'
 import LeadForm from '@/components/LeadForm'
+import LeadContactDetails from '@/components/LeadContactDetails'
 import ResultCards from '@/components/ResultCards'
 import LeadCard from '@/components/LeadCard'
 import { sourcePolicy } from '@/lib/leads/sources'
@@ -595,6 +596,9 @@ export default function Home() {
     setActiveTab('email')
   }
 
+  // Det valda leadet (samma urval som AI-kontexten) – visas som kontaktuppgifter i mejlvyn
+  const chosenLead = findSelectedLead(leadResults, selectedLeadId, formData.prospectName)
+
   /** previousSubjects skickas när användaren begär 3 nya förslag, så att de nya skiljer sig från de gamla. */
   const handleGenerate = async (previousSubjects?: string[]) => {
     setError(null)
@@ -1172,6 +1176,7 @@ export default function Home() {
                     loading={loading}
                     error={error}
                     submitLabel={`Generera 3 mejlförslag (${CREDIT_COSTS.emailGeneration} kredit)`}
+                    recipientDetails={chosenLead && <LeadContactDetails lead={chosenLead} />}
                   />
                 </div>
                 <HistoryPanel

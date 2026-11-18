@@ -10,6 +10,8 @@ interface LeadFormProps {
   loading: boolean
   error: string | null
   submitLabel?: string
+  /** Skrivskyddade uppgifter om det valda leadet, visas under rubriken Mottagare */
+  recipientDetails?: React.ReactNode
 }
 
 const CTAS: CTA[] = ['Boka möte', 'Svara på mejlet', 'Besöka hemsida', 'Telefonsamtal']
@@ -37,7 +39,7 @@ function Field({ id, label, hint, group, children }: { id: string; label: string
 const inputClass = "w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 bg-white text-slate-900 shadow-sm placeholder:text-slate-500 hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition"
 const textareaClass = inputClass + " resize-none"
 
-export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoadExample, loading, error, submitLabel = 'Generera mejlförslag' }: LeadFormProps) {
+export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoadExample, loading, error, submitLabel = 'Generera mejlförslag', recipientDetails }: LeadFormProps) {
   const set = (key: keyof FormData) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
     onChange({ ...formData, [key]: e.target.value })
 
@@ -60,6 +62,7 @@ export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoad
       <section>
         <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-3">Mottagare</h3>
         <div className="space-y-3">
+          {recipientDetails}
           <Field id="lead-prospect-name" label="Företagets namn *" hint="Fylls i automatiskt när du väljer ett lead">
             <input
               id="lead-prospect-name"
