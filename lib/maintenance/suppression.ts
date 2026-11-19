@@ -1,17 +1,27 @@
+import { randomUUID } from 'crypto'
 import type { PoolClient } from 'pg'
-import { normalizeSuppressionEmail, normalizeSuppressionPhone, suppressionHash, type SuppressionKind } from '@/lib/leads/suppression'
+import {
+  databaseEndpoint, normalizeSuppressionEmail, normalizeSuppressionPhone, suppressionHash, suppressionKeyId, type SuppressionKind,
+} from '@/lib/leads/suppression'
+import { activeEntries, anchorStore, parseAnchor, suppressionDigest, type AnchorEntry, type AnchorStore, type SuppressionAnchor } from '@/lib/leads/suppressionAnchor'
 
-// Administrativ registrering av en spärr efter en verifierad invändning mot direktmarknadsföring
+// Administrativ hantering av spärrlistan efter verifierade invändningar mot direktmarknadsföring
 // (rutinen: docs/gdpr-invandningar.md). Körs bara via skriptet tests/suppression.run.ts – det finns ingen endpoint.
 //
 // - Spärren sparas som HMAC-hash med ärendereferens och verifieringssätt. Värdet sparas, loggas och returneras aldrig.
 // - Zoltras egna kopior (sökhistoriken, lead_searches) rensas: uppgiften ersätts med status 'suppressed'.
 // - Kundernas egna uppgifter (sparade leads, mejlhistorik, utkorg, uppföljningar) ändras INTE – de döljs vid läsning.
 //   De räknas bara, som underlag för underrättelse till kunderna (GDPR artikel 19).
+// - Etapp 2: varje ändring görs i en transaktion med ett lås (bara en administratör åt gången). Ankaret skrivs med
+//   ifMatch före COMMIT: misslyckas skrivningen ändras ingenting, och misslyckas COMMIT efter skrivningen skiljer sig
+//   ankaret och databasen – då lämnas inga kontaktuppgifter ut förrän reconcile har körts. Inget raderas automatiskt.
 
 export const VERIFICATION_METHODS = ['email_reply', 'sms_code', 'phone_callback', 'company_representative'] as const
 export type VerificationMethod = typeof VERIFICATION_METHODS[number]
 export const REQUEST_REF = /^INV-\d{4}-\d{3,6}$/
+
+/** Lås för alla ändringar av spärrlistan (pg_advisory_xact_lock, släpps vid COMMIT/ROLLBACK). */
+const ADMIN_LOCK = 72184400210
 
 export interface SuppressionRequest {
   kind: SuppressionKind
@@ -29,14 +39,86 @@ export interface SuppressionReport {
   customerCopies: { savedLeads: number; emailHistory: number; outbox: number; followUps: number; accounts: number }
 }
 
+/** Ankarlager och databasens endpoint. Standard: miljöns ankarlager och DATABASE_URL. */
+export interface AdminTarget { store?: AnchorStore | null; endpoint?: string | null }
+
 /** Kontrollerar begäran och returnerar det normaliserade värdet. Kastar ett fel utan att visa värdet. */
+function normalizedValue(kind: SuppressionKind, value: string): string {
+  if (kind !== 'email' && kind !== 'phone') throw new Error('Typen måste vara email eller phone')
+  const normalized = kind === 'email' ? normalizeSuppressionEmail(value) : normalizeSuppressionPhone(value)
+  if (!normalized) throw new Error(kind === 'email' ? 'E-postadressen kunde inte tolkas' : 'Telefonnumret kunde inte tolkas')
+  return normalized
+}
+
 function validate(req: SuppressionRequest): string {
-  if (req.kind !== 'email' && req.kind !== 'phone') throw new Error('Typen måste vara email eller phone')
   if (!REQUEST_REF.test(req.requestRef)) throw new Error('Ärendereferensen måste ha formen INV-ÅÅÅÅ-NNN')
   if (!VERIFICATION_METHODS.includes(req.verifiedBy)) throw new Error(`Verifieringssättet måste vara ett av: ${VERIFICATION_METHODS.join(', ')}`)
-  const normalized = req.kind === 'email' ? normalizeSuppressionEmail(req.value) : normalizeSuppressionPhone(req.value)
-  if (!normalized) throw new Error(req.kind === 'email' ? 'E-postadressen kunde inte tolkas' : 'Telefonnumret kunde inte tolkas')
-  return normalized
+  return normalizedValue(req.kind, req.value)
+}
+
+type Row = { value_hash: string; kind: 'email' | 'phone'; request_ref: string; verified_by: string; created_at: Date | string }
+
+interface State {
+  store: AnchorStore
+  endpoint: string | null
+  anchor: SuppressionAnchor | null
+  etag: string | null
+  dbId: string | null
+  rows: Row[]
+}
+
+/** Läser ankaret (utan cache) och databasens läge. Kastar om ankaret finns men har fel form eller kontrollsumma. */
+async function readState(client: PoolClient, target: AdminTarget): Promise<State> {
+  const store = target.store === undefined ? anchorStore() : target.store
+  if (!store) throw new Error('Inget ankarlager är konfigurerat för den här miljön – avbryter')
+  const read = await store.read()
+  const anchor = read ? parseAnchor(read.anchor) : null
+  if (read && !anchor) throw new Error('Ankaret har fel form eller stämmer inte med sin kontrollsumma – avbryter')
+  const { rows: states } = await client.query<{ db_id: string }>('SELECT db_id::text AS db_id FROM suppression_state')
+  if (states.length > 1) throw new Error('suppression_state har mer än en rad – avbryter')
+  const { rows } = await client.query<Row>('SELECT value_hash, kind, request_ref, verified_by, created_at FROM contact_suppressions')
+  return { store, endpoint: target.endpoint === undefined ? databaseEndpoint() : target.endpoint, anchor, etag: read?.etag ?? null, dbId: states[0]?.db_id ?? null, rows }
+}
+
+/** Avvikelser mellan ankaret och databasen (orsakskoder). Tom lista = samma spärrlista. */
+function differences(state: State): string[] {
+  const { anchor } = state
+  if (!anchor) return ['anchor_missing']
+  const reasons: string[] = []
+  if (!state.dbId) reasons.push('state_missing')
+  else if (state.dbId !== anchor.dbId) reasons.push('db_mismatch')
+  if (anchor.keyId !== suppressionKeyId()) reasons.push('key_mismatch')
+  if (!state.endpoint || anchor.endpoint !== state.endpoint) reasons.push('endpoint_mismatch')
+  if (suppressionDigest(state.rows) !== anchor.digest) reasons.push('digest_mismatch')
+  return reasons
+}
+
+function requireConsistent(state: State): asserts state is State & { anchor: SuppressionAnchor; etag: string } {
+  const reasons = differences(state)
+  if (reasons.length) throw new Error(`Ankaret och databasen stämmer inte (${reasons.join(', ')}) – kör verify och reconcile först`)
+}
+
+const toEntry = (row: Row): AnchorEntry => ({
+  value_hash: row.value_hash, kind: row.kind, request_ref: row.request_ref, verified_by: row.verified_by,
+  created_at: new Date(row.created_at).toISOString(),
+})
+
+function withEntries(anchor: Omit<SuppressionAnchor, 'digest' | 'entries'>, entries: AnchorEntry[]): SuppressionAnchor {
+  return { ...anchor, entries, digest: suppressionDigest(entries.filter(e => !e.withdrawn)) }
+}
+
+/** Kör fn i en transaktion med administratörslåset. Commit bara om fn returnerar commit: true. */
+async function locked<T>(client: PoolClient, fn: () => Promise<{ result: T; commit: boolean }>): Promise<T> {
+  await client.query('BEGIN')
+  try {
+    await client.query('SELECT pg_advisory_xact_lock($1)', [ADMIN_LOCK])
+    const { result, commit } = await fn()
+    await client.query(commit ? 'COMMIT' : 'ROLLBACK')
+    return result
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => null)
+    throw err
+  }
 }
 
 const SUPPRESSED = { value: null, status: 'suppressed' }
@@ -66,10 +148,10 @@ function cleanSearch(row: { contacts: Record<string, unknown>; results: unknown[
 }
 
 /**
- * Registrerar spärren och rensar sökhistoriken i en transaktion (execute), eller räknar bara (torrkörning).
- * Kräver ZOLTRA_SUPPRESSION_KEY – samma nyckel som i den driftsättning som läser databasen.
+ * Registrerar spärren, rensar sökhistoriken och uppdaterar ankaret (execute), eller räknar bara (torrkörning).
+ * Kräver att ankaret och databasen stämmer överens innan något ändras.
  */
-export async function addSuppression(client: PoolClient, req: SuppressionRequest, { execute }: { execute: boolean }): Promise<SuppressionReport> {
+export async function addSuppression(client: PoolClient, req: SuppressionRequest, { execute, ...target }: { execute: boolean } & AdminTarget): Promise<SuppressionReport> {
   const normalized = validate(req)
   const hash = suppressionHash(req.kind, normalized)!
   const normalize = req.kind === 'email' ? normalizeSuppressionEmail : normalizeSuppressionPhone
@@ -81,8 +163,9 @@ export async function addSuppression(client: PoolClient, req: SuppressionRequest
   const textFilter = (column: string) => req.kind === 'email' ? `lower(${column}) LIKE $1` : digits(column)
   const param = req.kind === 'email' ? like : tail
 
-  await client.query('BEGIN')
-  try {
+  return locked(client, async () => {
+    const state = await readState(client, target)
+    requireConsistent(state)
     const { rowCount: inserted } = execute
       ? await client.query(
         `INSERT INTO contact_suppressions (value_hash, kind, request_ref, verified_by) VALUES ($1, $2, $3, $4) ON CONFLICT (value_hash) DO NOTHING`,
@@ -118,10 +201,159 @@ export async function addSuppression(client: PoolClient, req: SuppressionRequest
       ? await count(`SELECT user_id, lead_email AS value FROM sequence_enrollments WHERE ${textFilter('lead_email')}`, row => row.value)
       : 0
 
-    await client.query(execute ? 'COMMIT' : 'ROLLBACK')
-    return { added: (inserted ?? 0) > 0, searchHistoryRows, customerCopies: { savedLeads, emailHistory, outbox, followUps, accounts: users.size } }
-  } catch (err) {
-    await client.query('ROLLBACK').catch(() => null)
-    throw err
+    const added = (inserted ?? 0) > 0
+    if (execute && added) {
+      // Ankaret skrivs före COMMIT och bara om ingen annan har ändrat det (ifMatch)
+      const entry: AnchorEntry = { value_hash: hash, kind: req.kind, request_ref: req.requestRef, verified_by: req.verifiedBy, created_at: new Date().toISOString() }
+      await state.store.write(withEntries(state.anchor, [...state.anchor.entries.filter(e => e.value_hash !== hash), entry]), { ifMatch: state.etag })
+    }
+    return { result: { added, searchHistoryRows, customerCopies: { savedLeads, emailHistory, outbox, followUps, accounts: users.size } }, commit: execute }
+  })
+}
+
+/** Återkallar en spärr efter beslut (ärendereferens krävs). Posten ligger kvar i ankaret som återkallad. */
+export async function withdrawSuppression(client: PoolClient, req: { kind: SuppressionKind; value: string; requestRef: string }, { execute, ...target }: { execute: boolean } & AdminTarget): Promise<{ removed: boolean }> {
+  if (!REQUEST_REF.test(req.requestRef)) throw new Error('Ärendereferensen måste ha formen INV-ÅÅÅÅ-NNN')
+  const hash = suppressionHash(req.kind, normalizedValue(req.kind, req.value))!
+  return locked(client, async () => {
+    const state = await readState(client, target)
+    requireConsistent(state)
+    const { rowCount } = await client.query('DELETE FROM contact_suppressions WHERE value_hash = $1', [hash])
+    const removed = (rowCount ?? 0) > 0
+    if (execute && removed) {
+      const entries = state.anchor.entries.map(e => e.value_hash === hash ? { ...e, withdrawn: { request_ref: req.requestRef, at: new Date().toISOString() } } : e)
+      await state.store.write(withEntries(state.anchor, entries), { ifMatch: state.etag })
+    }
+    return { result: { removed }, commit: execute }
+  })
+}
+
+export interface VerifyReport {
+  /** true = ankaret och databasen stämmer; kontaktuppgifter lämnas ut */
+  ok: boolean
+  reasons: string[]
+  anchorActive: number
+  databaseRows: number
+  /** Aktiva spärrar i ankaret som saknas i databasen (läggs tillbaka av reconcile) */
+  missingInDatabase: number
+  /** Rader i databasen som inte är aktiva i ankaret (raderas aldrig automatiskt) */
+  extraInDatabase: number
+}
+
+/** Jämför ankaret och databasen utan att ändra något. Visar bara antal och orsakskoder. */
+export async function verifySuppressions(client: PoolClient, target: AdminTarget = {}): Promise<VerifyReport> {
+  const state = await readState(client, target)
+  const active = new Set(state.anchor ? activeEntries(state.anchor).map(e => e.value_hash) : [])
+  const inDb = new Set(state.rows.map(r => r.value_hash))
+  const reasons = differences(state)
+  return {
+    ok: !reasons.length, reasons, anchorActive: active.size, databaseRows: inDb.size,
+    missingInDatabase: Array.from(active).filter(h => !inDb.has(h)).length,
+    extraInDatabase: Array.from(inDb).filter(h => !active.has(h)).length,
   }
+}
+
+/**
+ * Första starten: skapar databasens identitet och ankaret. Bara om ankaret saknas – det skrivs aldrig över.
+ * Finns spärrar eller en identitet i databasen krävs adoptExisting (efter manuell kontroll); inget raderas.
+ */
+export async function initSuppressions(client: PoolClient, { adoptExisting = false, ...target }: { adoptExisting?: boolean } & AdminTarget = {}): Promise<{ dbId: string; entries: number }> {
+  return locked(client, async () => {
+    const state = await readState(client, target)
+    if (state.anchor) throw new Error('Ankaret finns redan – använd verify och reconcile')
+    if (!state.endpoint) throw new Error('Databasens endpoint kunde inte avgöras – avbryter')
+    if ((state.dbId || state.rows.length) && !adoptExisting) {
+      throw new Error('Databasen har redan en identitet eller spärrar men ankaret saknas – kontrollera manuellt och kör init med --adopt-existing')
+    }
+    const dbId = state.dbId ?? randomUUID()
+    if (!state.dbId) await client.query('INSERT INTO suppression_state (db_id) VALUES ($1)', [dbId])
+    const anchor = withEntries({ version: 1, dbId, endpoint: state.endpoint, keyId: suppressionKeyId() }, state.rows.map(toEntry))
+    await state.store.write(anchor, { create: true })
+    return { result: { dbId, entries: anchor.entries.length }, commit: true }
+  })
+}
+
+export interface ReconcileReport {
+  /** suppression_state återskapades från ankaret (databasen var återställd till en tid före init) */
+  stateCreated: boolean
+  /** Spärrar som lades tillbaka från ankaret */
+  restored: number
+  /** Återkallade spärrar som togs bort (bara med applyWithdrawals) */
+  withdrawalsApplied: number
+  /** Återkallade i ankaret men kvar i databasen – tas bara bort med applyWithdrawals */
+  pendingWithdrawals: number
+  /** Rader i databasen som saknas i ankaret: ärendereferenser för manuell kontroll (adopt eller withdraw) */
+  unknownInDatabase: { count: number; requestRefs: string[] }
+  /** true = ankaret och databasen stämmer efter körningen */
+  consistent: boolean
+}
+
+/**
+ * Återställer databasen mot ankaret efter en återställning eller ett avbrutet COMMIT. Lägger bara TILL spärrar från
+ * ankaret. Raderar aldrig en spärr som inte uttryckligen är återkallad i ankaret, och då bara med applyWithdrawals.
+ * Ändrar aldrig ankaret.
+ */
+export async function reconcileSuppressions(client: PoolClient, { execute, applyWithdrawals = false, ...target }: { execute: boolean; applyWithdrawals?: boolean } & AdminTarget): Promise<ReconcileReport> {
+  return locked(client, async () => {
+    const state = await readState(client, target)
+    const { anchor } = state
+    if (!anchor) throw new Error('Ankaret saknas – inget att återställa från. Kontrollera manuellt och kör init med --adopt-existing')
+    if (anchor.keyId !== suppressionKeyId()) throw new Error('Fel spärrnyckel (fingeravtrycket stämmer inte med ankaret) – avbryter')
+    if (anchor.endpoint !== state.endpoint) throw new Error('Ankaret hör till en annan databas (endpoint) – avbryter')
+    if (state.dbId && state.dbId !== anchor.dbId) throw new Error('Ankaret hör till en annan databas (identitet) – kontrollera manuellt')
+
+    const stateCreated = !state.dbId
+    if (stateCreated) await client.query('INSERT INTO suppression_state (db_id) VALUES ($1)', [anchor.dbId])
+    const inDb = new Map(state.rows.map(r => [r.value_hash, r]))
+    const byHash = new Map(anchor.entries.map(e => [e.value_hash, e]))
+    let restored = 0
+    for (const entry of activeEntries(anchor)) {
+      if (inDb.has(entry.value_hash)) continue
+      await client.query(
+        `INSERT INTO contact_suppressions (value_hash, kind, request_ref, verified_by, created_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (value_hash) DO NOTHING`,
+        [entry.value_hash, entry.kind, entry.request_ref, entry.verified_by, entry.created_at])
+      restored++
+    }
+    let withdrawalsApplied = 0
+    let pendingWithdrawals = 0
+    const unknown: Row[] = []
+    for (const row of state.rows) {
+      const entry = byHash.get(row.value_hash)
+      if (entry && !entry.withdrawn) continue
+      if (!entry) { unknown.push(row); continue }
+      if (!applyWithdrawals) { pendingWithdrawals++; continue }
+      await client.query('DELETE FROM contact_suppressions WHERE value_hash = $1', [row.value_hash])
+      withdrawalsApplied++
+    }
+    return {
+      result: {
+        stateCreated, restored, withdrawalsApplied, pendingWithdrawals,
+        unknownInDatabase: { count: unknown.length, requestRefs: Array.from(new Set(unknown.map(r => r.request_ref))).sort() },
+        consistent: !unknown.length && !pendingWithdrawals,
+      },
+      commit: execute,
+    }
+  })
+}
+
+/**
+ * Tar in spärrar som finns i databasen men saknas i ankaret, efter manuell kontroll mot ärenderegistret.
+ * Bara rader med den angivna ärendereferensen. Raderar ingenting.
+ */
+export async function adoptSuppressions(client: PoolClient, { requestRef, ...target }: { requestRef: string } & AdminTarget): Promise<{ adopted: number }> {
+  if (!REQUEST_REF.test(requestRef)) throw new Error('Ärendereferensen måste ha formen INV-ÅÅÅÅ-NNN')
+  return locked(client, async () => {
+    const state = await readState(client, target)
+    const { anchor } = state
+    if (!anchor || !state.etag) throw new Error('Ankaret saknas – kör init')
+    const reasons = differences(state).filter(r => r !== 'digest_mismatch')
+    if (reasons.length) throw new Error(`Ankaret och databasen stämmer inte (${reasons.join(', ')}) – avbryter`)
+    const known = new Set(anchor.entries.filter(e => !e.withdrawn).map(e => e.value_hash))
+    const adopt = state.rows.filter(r => r.request_ref === requestRef && !known.has(r.value_hash))
+    if (adopt.length) {
+      const hashes = new Set(adopt.map(r => r.value_hash))
+      await state.store.write(withEntries(anchor, [...anchor.entries.filter(e => !hashes.has(e.value_hash)), ...adopt.map(toEntry)]), { ifMatch: state.etag })
+    }
+    return { result: { adopted: adopt.length }, commit: true }
+  })
 }

@@ -14,6 +14,8 @@ import type EmbeddedPostgresType from 'embedded-postgres'
 import MIGRATIONS from '../lib/db/migrations.json'
 
 import type * as DbModule from '@/lib/db'
+import type * as SuppressionAdmin from '@/lib/maintenance/suppression'
+import { memoryAnchorStore, setAnchorStoreForTests } from '@/lib/leads/suppressionAnchor'
 
 export const BASE = 'http://localhost:3000'
 
@@ -50,7 +52,26 @@ function freePort(): Promise<number> {
  * Annars: PGlite i minnet. Måste köras innan appens moduler laddas (poolen skapas vid import).
  */
 export async function startTestDatabase(): Promise<{ db: TestDb; stop: () => Promise<void> }> {
-  return process.env.TEST_DB === 'postgres' ? startEmbeddedPostgres() : startPglite()
+  const started = process.env.TEST_DB === 'postgres' ? await startEmbeddedPostgres() : await startPglite()
+  await initSuppressionAnchor()
+  return started
+}
+
+/**
+ * Simulerat ankare för spärrlistan (lib/leads/suppressionAnchor.ts) – ingen riktig Blob. Initieras med
+ * administrationskoden mot testdatabasen, som i drift. Spärrlistan och suppression_state måste vara tomma.
+ */
+export async function initSuppressionAnchor() {
+  const store = memoryAnchorStore()
+  setAnchorStoreForTests(store)
+  const { pool } = load<typeof DbModule>('@/lib/db')
+  const client = await pool!.connect()
+  try {
+    await load<typeof SuppressionAdmin>('@/lib/maintenance/suppression').initSuppressions(client)
+  } finally {
+    client.release()
+  }
+  return store
 }
 
 async function closeAppPool() {

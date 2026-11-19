@@ -1,10 +1,9 @@
 # Invändningar mot direktmarknadsföring (GDPR artikel 21.2–3) – spärrade kontaktuppgifter
 
-> **Production får INTE aktiveras ännu.** Etapp 1 saknar skydd vid återställning av databasen: återställs en äldre
-> säkerhetskopia försvinner spärrar som lagts in efter kopian, och Zoltra kan då börja lämna ut spärrade uppgifter igen.
-> Production aktiveras först när etapp 2 är klar: ett externt ankare (löpnummer utanför databasen) och en grind som
-> stoppar utlämning tills spärrlistan har återställts och kontrollerats. Till dess används funktionen bara i Preview
-> och lokalt.
+> **Production får INTE aktiveras ännu.** Etapp 2 (externt ankare och spärr vid återställning) är implementerad,
+> med privat Vercel Blob via OIDC som ankare, men den är inte prövad mot det riktiga Blob-lagret. Production aktiveras
+> först när Preview har initierats och en övning med återställning av databasen har godkänts. Utan Blob-lager
+> (`BLOB_STORE_ID`) lämnas inga kontaktuppgifter ut på Vercel (fail closed).
 
 ## Vad spärren gör
 
@@ -39,6 +38,24 @@ Leadkortet och pipelinen visar en diskret text: "E-postadressen visas inte efter
 - **Loggar:** varken värden, hashar eller nyckeln loggas.
 - **Kod:** `lib/leads/suppression.ts` (kontroll och maskering) och `lib/maintenance/suppression.ts` (registrering).
 
+## Etapp 2: externt ankare och spärr vid återställning
+
+- **Ankaret** (`lib/leads/suppressionAnchor.ts`) ligger utanför databasen och följer inte med vid en återställning.
+  Det innehåller databasens identitet (`suppression_state.db_id`), Neon-endpointen, nyckelns fingeravtryck, en
+  kontrollsumma över de aktiva spärrarna och alla spärrar (återkallade markeras med `withdrawn`). Inga klartextvärden.
+- **Kontrollen** görs vid varje uppslag med kontaktuppgifter, utan cache: ankaret läses och databasens identitet,
+  kontrollsumma och träffar hämtas i en och samma fråga. Vid minsta avvikelse lämnas inga kontaktuppgifter ut, och
+  loggen visar bara en orsakskod (`anchor_missing`, `digest_mismatch`, `key_mismatch`, `db_mismatch`, …).
+- **Ändringar** (`add`, `withdraw`, `adopt`) görs med ett lås i databasen och skriver ankaret med `ifMatch` före COMMIT.
+  Misslyckas skrivningen ändras inget; misslyckas COMMIT efteråt stängs utlämningen tills `reconcile` har körts.
+- **`reconcile`** lägger bara tillbaka spärrar från ankaret. Den raderar aldrig okända rader (de rapporteras med
+  ärendereferens för `adopt` eller `withdraw`), och återkallade spärrar tas bort bara med `--apply-withdrawals`.
+- **`init`** skapar ankaret bara om det saknas och skriver aldrig över det. Finns spärrar eller en identitet i
+  databasen krävs `--adopt-existing` efter manuell kontroll.
+
+**Efter en återställning av databasen:** kör `verify` (visar antal och orsakskoder), sedan `reconcile` som torrkörning
+och därefter med `--execute`. Kontaktuppgifter visas igen automatiskt när ankaret och databasen stämmer.
+
 ## Rutin för en invändning
 
 1. **Ta emot** begäran på kontakt@zoltra.se, gärna med ämnet "Personuppgifter".
@@ -53,8 +70,9 @@ Leadkortet och pipelinen visar en diskret text: "E-postadressen visas inte efter
    | Telefonnummer, om sms inte går | Ring upp numret | `phone_callback` |
    | Företagets allmänna adress eller växelnummer (info@, växel) | Bara på begäran av en verifierad företrädare för företaget, som en frivillig åtgärd. Hänvisa i första hand till reklamspärr hos SCB | `company_representative` |
 
-3. **Registrera spärren.** I etapp 1 går det bara mot den lokala databasen:
-   - Kommando: `ZOLTRA_SUPPRESSION_KEY=… npm run db:suppress -- --kind email --ref INV-2026-001 --verified-by email_reply`.
+3. **Registrera spärren.** Lokalt med ankaret i en lokal fil, eller mot Preview med `--target preview --blob-store <id>`
+   (anslutningssträng, spärrnyckel och OIDC-token skrivs in dolt; bara endpoint `ep-bitter-sound-b9h6ltgt` godtas):
+   - Kommando: `ZOLTRA_SUPPRESSION_KEY=… ZOLTRA_SUPPRESSION_ANCHOR_FILE=… npm run db:suppress -- add --kind email --ref INV-2026-001 --verified-by email_reply`.
    - Värdet skrivs in vid frågan och tas aldrig emot som argument.
    - Kör först utan `--execute` (torrkörning). Kör sedan med `--execute`.
    - Skriptet skriver bara ut ärendereferens och antal rader:
@@ -82,7 +100,7 @@ Leadkortet och pipelinen visar en diskret text: "E-postadressen visas inte efter
 
 ## Före Production (etapp 2 och beslut)
 
-- [ ] Externt ankare och grind vid återställning av databasen (se rutan överst).
+- [ ] Godkänd övning med återställning i Preview, och ett beslut om skriptet för Production (egen endpoint och eget Blob-lager) (se rutan överst).
 - [ ] Juridiskt beslut: ska kundernas fält i sparade leads och mejlhistorik raderas eller bara maskeras? Behövs ett biträdesavtal i villkoren?
 - [ ] Juridiskt beslut: ska kunderna underrättas med mejl utöver informationen i appen?
 - [ ] Beslut om vem som får köra registreringen mot Production, och hur körningen loggas.

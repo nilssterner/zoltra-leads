@@ -19,4 +19,11 @@ const nextConfig = {
     }]
   },
 }
-module.exports = nextConfig
+// Tillfällig spärr (GDPR etapp 2, tests/suppression-preview.check.ts): ingen next build på Vercel förrän ankaret är
+// initierat och verifierat – oavsett byggkommando. Tas bort först när etapp 2 ska driftsättas.
+module.exports = (phase) => {
+  if (phase === 'phase-production-build' && process.env.VERCEL) {
+    throw new Error('[suppression-check] next build är spärrat på Vercel tills GDPR etapp 2 är aktiverad.')
+  }
+  return nextConfig
+}

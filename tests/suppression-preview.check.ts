@@ -1,0 +1,70 @@
+import './alias'
+import { Pool } from 'pg'
+import { verifySuppressions } from '../lib/maintenance/suppression'
+import { databaseEndpoint, suppressionKeyConfigured, suppressionKeyId } from '../lib/leads/suppression'
+import { blobAnchorStore, type AnchorStore } from '../lib/leads/suppressionAnchor'
+
+// Tillfällig byggkontroll för GDPR etapp 2 (docs/gdpr-invandningar.md). Körs av vercel-build före next build.
+//   Preview-bygge av grenen stripe-preview: kör verify (bara läsning) mot Neon stripe-preview och Preview-lagret
+//     med bygget egen OIDC-token, loggar status och orsakskoder och avbryter sedan alltid bygget.
+//   Alla andra byggen på Vercel avbryts utan kontroll, så etapp 2 driftsätts inte ännu. next.config.js stoppar
+//   dessutom varje next build på Vercel, även om byggkommandot har ändrats.
+//   Lokalt (utan VERCEL) händer inget.
+// Ingen init eller annan skrivning: databasen läses i en READ ONLY-transaktion och ankarlagret kan bara läsas.
+
+const PREVIEW_ENDPOINT = 'ep-bitter-sound-b9h6ltgt'
+const PREVIEW_DATABASE = 'neondb'
+const PREVIEW_BLOB_STORE_ID = 'store_AipKWjCJ4Q8vvnX8'
+
+export function previewCheckMode(env: Record<string, string | undefined>): 'local' | 'verify' | 'block' {
+  if (!env.VERCEL) return 'local'
+  return env.VERCEL_ENV === 'preview' && env.VERCEL_GIT_COMMIT_REF === 'stripe-preview' ? 'verify' : 'block'
+}
+
+/** Ankarlagret utan skrivning – verify ska aldrig skriva, och gör den det ändå stoppas den här. */
+const readOnly = (store: AnchorStore): AnchorStore => ({
+  read: () => store.read(),
+  write: async () => { throw new Error('Skrivning är inte tillåten i byggkontrollen') },
+})
+
+async function verifyPreview(env: NodeJS.ProcessEnv): Promise<string> {
+  if (env.BLOB_READ_WRITE_TOKEN) return 'static_blob_token'
+  if (!env.VERCEL_OIDC_TOKEN) return 'oidc_token_missing'
+  if (env.BLOB_STORE_ID?.trim() !== PREVIEW_BLOB_STORE_ID) return 'blob_store_mismatch'
+  if (!env.DATABASE_URL || databaseEndpoint(env.DATABASE_URL) !== PREVIEW_ENDPOINT) return 'endpoint_mismatch'
+  if (!suppressionKeyConfigured()) return 'key_missing'
+  console.log(`[suppression-check] Nyckelns fingeravtryck: ${suppressionKeyId().slice(0, 8)}…`)
+
+  const pool = new Pool({ connectionString: env.DATABASE_URL, max: 1 })
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN READ ONLY')
+    const { rows } = await client.query<{ db: string }>('SELECT current_database() AS db')
+    if (rows[0].db !== PREVIEW_DATABASE) return 'database_mismatch'
+    const report = await verifySuppressions(client, {
+      store: readOnly(blobAnchorStore({ storeId: PREVIEW_BLOB_STORE_ID })), endpoint: PREVIEW_ENDPOINT,
+    })
+    console.log(`[suppression-check] ok=${report.ok} reasons=${report.reasons.join(',') || '-'} anchorActive=${report.anchorActive}`
+      + ` databaseRows=${report.databaseRows} missingInDatabase=${report.missingInDatabase} extraInDatabase=${report.extraInDatabase}`)
+    const expected = report.reasons.join(',') === 'anchor_missing' && report.anchorActive === 0 && report.databaseRows === 0
+    return expected ? 'expected' : 'unexpected'
+  } finally {
+    await client.query('ROLLBACK').catch(() => {})
+    client.release()
+    await pool.end()
+  }
+}
+
+async function main() {
+  const mode = previewCheckMode(process.env)
+  if (mode === 'local') return
+  if (mode === 'verify') {
+    // Felmeddelanden skrivs inte ut (de kan innehålla adresser) – bara feltypen
+    const result = await verifyPreview(process.env).catch((err: Error) => `error:${err?.constructor?.name ?? 'Error'}`)
+    console.log(`[suppression-check] Resultat: ${result === 'expected' ? 'FÖRVÄNTAT (anchor_missing, 0 spärrar)' : result}`)
+  }
+  console.error('[suppression-check] Bygget avbryts: GDPR etapp 2 är inte aktiverad för driftsättning.')
+  process.exit(1)
+}
+
+if (require.main === module) void main()

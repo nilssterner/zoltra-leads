@@ -5,8 +5,9 @@ import { readFileSync, readdirSync } from 'fs'
 import path from 'path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { request, startTestDatabase, load, createVerifiedUser, PROJECT_ROOT, type TestDb } from './helpers'
+import { request, startTestDatabase, load, createVerifiedUser, initSuppressionAnchor, PROJECT_ROOT, type TestDb } from './helpers'
 import { mockScbResponse } from '@/lib/mock/scb'
+import type * as PreviewCheck from './suppression-preview.check'
 import LeadCard from '@/components/LeadCard'
 import type * as AuthRoute from '@/app/api/auth/[...all]/route'
 import type * as ContactRoute from '@/app/api/find-leads/contact/route'
@@ -38,6 +39,7 @@ let maintenance: typeof Maintenance
 let scb: typeof Scb
 let override: ((path: string) => Response | Promise<Response> | undefined) | null = null
 const WEBSITES: Record<string, string> = {}
+let anchor: Awaited<ReturnType<typeof initSuppressionAnchor>>
 
 before(async () => {
   const started = await startTestDatabase()
@@ -62,6 +64,8 @@ beforeEach(async () => {
   scb.clearScbCache()
   load<typeof WebsiteContact>('@/lib/leads/websiteContact').clearRobotsCache()
   await db.query('DELETE FROM contact_suppressions')
+  await db.query('DELETE FROM suppression_state')
+  anchor = await initSuppressionAnchor()
   mockFetch(url => {
     if (WEBSITES[url] !== undefined) return new Response(WEBSITES[url], { headers: { 'content-type': 'text/html' } })
     if (!url.startsWith(SCB)) return undefined
@@ -76,6 +80,16 @@ async function suppress(kind: 'email' | 'phone', value: string, requestRef = 'IN
   const client = await pool!.connect()
   try {
     return await maintenance.addSuppression(client, { kind, value, requestRef, verifiedBy: 'email_reply' }, { execute: true })
+  } finally {
+    client.release()
+  }
+}
+
+async function admin<T>(fn: (client: import('pg').PoolClient) => Promise<T>): Promise<T> {
+  const { pool } = load<typeof Db>('@/lib/db')
+  const client = await pool!.connect()
+  try {
+    return await fn(client)
   } finally {
     client.release()
   }
@@ -268,9 +282,11 @@ test('gammal sökning i sökhistoriken: spärrade uppgifter döljs, övriga lead
   const cookie = await createVerifiedUser(authRoute, email)
   const id = await oldSearch(email)
   const route = load<typeof SearchRoute>('@/app/api/searches/[id]/route')
-  // Spärren läggs in direkt i listan – utan administratörens rensning – så att läsfiltret prövas
+  // Spärren läggs in direkt i listan – utan administratörens rensning – så att läsfiltret prövas. Raderna tas sedan in
+  // i ankaret (adopt), som när en spärr har kontrollerats manuellt.
   await db.query(`INSERT INTO contact_suppressions (value_hash, kind, request_ref, verified_by) VALUES ($1, 'phone', 'INV-2026-002', 'sms_code'), ($2, 'email', 'INV-2026-002', 'email_reply')`,
     [suppression.suppressionHash('phone', '+46515123456'), suppression.suppressionHash('email', 'anna.svensson@hamnen.example')])
+  await admin(client => maintenance.adoptSuppressions(client, { requestRef: 'INV-2026-002' }))
 
   const data = await (await route.GET(request(`/api/searches/${id}`, { cookie }), { params: Promise.resolve({ id }) })).json()
   assert.equal(data.contactsHidden, undefined)
@@ -490,4 +506,211 @@ test('ingen publik endpoint för spärrar och inga värden i loggar', () => {
       assert.ok(!/\b(value|normalized|hash|hashes|suppressionKey|ZOLTRA_SUPPRESSION_KEY|email|phone)\b/.test(code), `${file}: ${line.trim()}`)
     }
   }
+})
+
+// ─── Etapp 2: externt ankare (lib/leads/suppressionAnchor.ts) ──────────────
+
+const CHECK: [Suppression.SuppressionKind, string][] = [['email', 'kund@exempel.example']]
+const open = () => suppression.loadSuppressions(CHECK)
+const closed = () => assert.rejects(open(), suppression.SuppressionUnavailableError)
+
+test('ankare: stämmer det lämnas uppgifter ut; saknat, oläsbart eller ändrat ankare stoppar utlämningen', async () => {
+  await suppress('email', 'sparrad@exempel.example')
+  assert.equal((await open()).has('email', 'kund@exempel.example'), false)
+  assert.equal((await suppression.loadSuppressions([['email', 'sparrad@exempel.example']])).has('email', 'sparrad@exempel.example'), true)
+
+  const text = anchor.text
+  const manipulated = JSON.parse(text!)
+  manipulated.entries = []
+  anchor.text = JSON.stringify(manipulated)
+  await closed() // kontrollsumman stämmer inte med ankarets egna poster
+  manipulated.digest = 'f'.repeat(64)
+  anchor.text = JSON.stringify(manipulated)
+  await closed()
+  anchor.text = null
+  await closed() // ankaret saknas
+  const realRead = anchor.read
+  anchor.text = text
+  anchor.read = async () => { throw new Error('nätverksfel') }
+  await closed() // ankaret kan inte läsas
+  anchor.read = realRead
+  await open()
+  // Det simulerade ankaret gäller aldrig på Vercel eller i ett produktionsbygge
+  process.env.VERCEL = '1'
+  await closed()
+  delete process.env.VERCEL
+  load<typeof import('@/lib/leads/suppressionAnchor')>('@/lib/leads/suppressionAnchor').setAnchorStoreForTests(null)
+  await closed() // inget ankarlager konfigurerat
+})
+
+test('ankare: fel nyckel, fel databas eller saknad databasidentitet stoppar utlämningen', async () => {
+  process.env.ZOLTRA_SUPPRESSION_KEY = 'en-annan-nyckel-som-ocksa-ar-minst-32-tecken'
+  await closed()
+  process.env.ZOLTRA_SUPPRESSION_KEY = KEY
+  const url = process.env.DATABASE_URL!
+  process.env.DATABASE_URL = url.replace('127.0.0.1', 'localhost')
+  await closed() // samma databas nås via ett annat namn: räknas som en annan endpoint
+  process.env.DATABASE_URL = url
+  await db.query(`UPDATE suppression_state SET db_id = '00000000-0000-4000-8000-000000000000'`)
+  await closed()
+  await db.query('DELETE FROM suppression_state')
+  await closed()
+  assert.deepEqual((await admin(c => maintenance.verifySuppressions(c))).reasons, ['state_missing'])
+  // reconcile återskapar identiteten från ankaret
+  const report = await admin(c => maintenance.reconcileSuppressions(c, { execute: true }))
+  assert.equal(report.stateCreated, true)
+  await open()
+  assert.equal(suppression.databaseEndpoint('postgres://u:p@ep-cool-sound-123-pooler.c-2.eu-central-1.aws.neon.tech/neondb'), 'ep-cool-sound-123')
+})
+
+test('återställd databas: förlorade spärrar upptäcks, inga uppgifter lämnas ut, reconcile lägger tillbaka dem', async () => {
+  await suppress('email', 'sparrad@exempel.example')
+  await suppress('phone', '070-174 06 05', 'INV-2026-002')
+  await db.query(`DELETE FROM contact_suppressions WHERE kind = 'phone'`) // som en återställning till en tid före spärren
+  await closed()
+  const verify = await admin(c => maintenance.verifySuppressions(c))
+  assert.deepEqual([verify.ok, verify.reasons, verify.missingInDatabase, verify.extraInDatabase], [false, ['digest_mismatch'], 1, 0])
+  const dry = await admin(c => maintenance.reconcileSuppressions(c, { execute: false }))
+  assert.equal(dry.restored, 1)
+  await closed() // torrkörning ändrar inget
+  const report = await admin(c => maintenance.reconcileSuppressions(c, { execute: true }))
+  assert.deepEqual([report.restored, report.consistent], [1, true])
+  assert.equal((await suppression.loadSuppressions([['phone', '+46 70 174 06 05']])).has('phone', '+46 70 174 06 05'), true)
+  assert.ok(!/0701740605|sparrad@/.test(JSON.stringify(report) + JSON.stringify(verify)), 'rapporterna visar bara antal')
+})
+
+test('ändrat innehåll med samma antal upptäcks; okända rader raderas aldrig automatiskt', async () => {
+  await suppress('email', 'sparrad@exempel.example')
+  const other = suppression.suppressionHash('email', 'annan@exempel.example')
+  await db.query('UPDATE contact_suppressions SET value_hash = $1', [other])
+  await closed() // samma antal rader, annat innehåll
+  const report = await admin(c => maintenance.reconcileSuppressions(c, { execute: true }))
+  assert.deepEqual([report.restored, report.unknownInDatabase, report.consistent], [1, { count: 1, requestRefs: ['INV-2026-001'] }, false])
+  assert.equal((await db.query('SELECT 1 FROM contact_suppressions WHERE value_hash = $1', [other])).rows.length, 1, 'den okända raden finns kvar')
+  await closed()
+  // Efter manuell kontroll mot ärenderegistret tas raden in i ankaret
+  assert.equal((await admin(c => maintenance.adoptSuppressions(c, { requestRef: 'INV-2026-001' }))).adopted, 1)
+  await open()
+})
+
+test('återkallad spärr: tas bort i båda, och återskapas inte av reconcile; kvarvarande rad raderas bara uttryckligen', async () => {
+  await suppress('email', 'sparrad@exempel.example')
+  const withdraw = (execute: boolean) => admin(c => maintenance.withdrawSuppression(c, { kind: 'email', value: 'Sparrad@exempel.example', requestRef: 'INV-2026-009' }, { execute }))
+  assert.equal((await withdraw(false)).removed, true)
+  assert.equal((await db.query('SELECT 1 FROM contact_suppressions')).rows.length, 1, 'torrkörning')
+  assert.equal((await withdraw(true)).removed, true)
+  assert.equal((await suppression.loadSuppressions([['email', 'sparrad@exempel.example']])).has('email', 'sparrad@exempel.example'), false)
+  assert.equal(JSON.parse(anchor.text!).entries[0].withdrawn.request_ref, 'INV-2026-009')
+  // Databasen återställs till en tid före återkallelsen: raden finns igen
+  await db.query(`INSERT INTO contact_suppressions (value_hash, kind, request_ref, verified_by) VALUES ($1, 'email', 'INV-2026-001', 'email_reply')`,
+    [suppression.suppressionHash('email', 'sparrad@exempel.example')])
+  await closed()
+  const kept = await admin(c => maintenance.reconcileSuppressions(c, { execute: true }))
+  assert.deepEqual([kept.pendingWithdrawals, kept.withdrawalsApplied, kept.consistent], [1, 0, false])
+  assert.equal((await db.query('SELECT 1 FROM contact_suppressions')).rows.length, 1, 'inget raderat utan uttryckligt beslut')
+  const applied = await admin(c => maintenance.reconcileSuppressions(c, { execute: true, applyWithdrawals: true }))
+  assert.deepEqual([applied.withdrawalsApplied, applied.consistent], [1, true])
+  await open()
+})
+
+test('samtidiga ändringar: ifMatch stoppar en krock, och ett avbrott efter skrivningen av ankaret stänger utlämningen', async () => {
+  // Någon annan ändrar ankaret mellan läsning och skrivning: inget sparas i databasen
+  const realWrite = anchor.write
+  anchor.write = async function (next, condition) {
+    const current = JSON.parse(this.text!)
+    this.text = JSON.stringify({ ...current }) + ' '
+    return realWrite.call(this, next, condition)
+  }
+  await assert.rejects(suppress('email', 'sparrad@exempel.example'), /ändrats/)
+  assert.equal((await db.query('SELECT 1 FROM contact_suppressions')).rows.length, 0)
+  anchor.write = realWrite
+  anchor.text = anchor.text!.trim()
+
+  // Ankaret skrivs men transaktionen avbryts före COMMIT: ankaret ligger före databasen → fail closed → reconcile
+  anchor.write = async function (next, condition) {
+    await realWrite.call(this, next, condition)
+    throw new Error('avbrott före COMMIT')
+  }
+  await assert.rejects(suppress('email', 'sparrad@exempel.example'), /avbrott/)
+  anchor.write = realWrite
+  assert.equal((await db.query('SELECT 1 FROM contact_suppressions')).rows.length, 0)
+  await closed()
+  assert.equal((await admin(c => maintenance.reconcileSuppressions(c, { execute: true }))).restored, 1)
+  await open()
+
+  // Två administratörer samtidigt: låset gör dem efter varandra, båda spärrarna finns i ankaret
+  await Promise.all([suppress('email', 'forsta@exempel.example', 'INV-2026-010'), suppress('email', 'andra@exempel.example', 'INV-2026-011')])
+  assert.equal(JSON.parse(anchor.text!).entries.length, 3)
+  assert.equal((await admin(c => maintenance.verifySuppressions(c))).ok, true)
+})
+
+test('init: skriver aldrig över ett ankare och tar bara in befintliga spärrar efter uttryckligt beslut', async () => {
+  await assert.rejects(admin(c => maintenance.initSuppressions(c)), /Ankaret finns redan/)
+  await suppress('email', 'sparrad@exempel.example')
+  const text = anchor.text
+  anchor.text = null // ankaret har försvunnit
+  await closed()
+  await assert.rejects(admin(c => maintenance.initSuppressions(c, { store: anchor })), /adopt-existing/)
+  assert.equal(anchor.text, null)
+  const init = await admin(c => maintenance.initSuppressions(c, { store: anchor, adoptExisting: true }))
+  assert.equal(init.entries, 1)
+  assert.equal(JSON.parse(anchor.text!).dbId, JSON.parse(text!).dbId, 'samma databasidentitet')
+  assert.equal((await suppression.loadSuppressions([['email', 'sparrad@exempel.example']])).has('email', 'sparrad@exempel.example'), true)
+  // Ändringar kräver att ankaret och databasen stämmer
+  await db.query('DELETE FROM contact_suppressions')
+  await assert.rejects(suppress('email', 'ny@exempel.example'), /verify och reconcile/)
+})
+
+test('Blob-adaptern: på Vercel bara privat Blob via OIDC – ingen fil, inget simulerat ankare, ingen statisk token', async () => {
+  const anchors = load<typeof import('@/lib/leads/suppressionAnchor')>('@/lib/leads/suppressionAnchor')
+  const saved = { ...process.env }
+  try {
+    process.env.VERCEL = '1'
+    process.env.ZOLTRA_SUPPRESSION_ANCHOR_FILE = '/tmp/finns-inte.json'
+    delete process.env.BLOB_STORE_ID
+    assert.equal(anchors.anchorStore(), null, 'utan lager: ingen fil som reserv')
+    await closed()
+    process.env.BLOB_STORE_ID = 'store_test'
+    process.env.BLOB_READ_WRITE_TOKEN = 'vercel_blob_rw_test'
+    const store = anchors.anchorStore()!
+    assert.notEqual(store, anchor, 'aldrig det simulerade ankaret')
+    // En statisk token stoppar anropet innan något skickas (SDK:n skulle annars kunna nå ett annat lager)
+    resetFetchCalls()
+    await assert.rejects(store.read(), /bara OIDC/)
+    await assert.rejects(store.write(JSON.parse(anchor.text!), { create: true }), /bara OIDC/)
+    await closed()
+    assert.equal(fetchCalls.length, 0, 'inga anrop')
+  } finally {
+    for (const key of ['VERCEL', 'ZOLTRA_SUPPRESSION_ANCHOR_FILE', 'BLOB_STORE_ID', 'BLOB_READ_WRITE_TOKEN']) {
+      if (saved[key] === undefined) delete process.env[key]
+      else process.env[key] = saved[key]
+    }
+  }
+  const source = readFileSync(path.join(PROJECT_ROOT, 'lib/leads/suppressionAnchor.ts'), 'utf8')
+  assert.match(source, /get\(ANCHOR_PATH, \{ access: 'private', useCache: false/)
+  assert.match(source, /'create' in condition \? \{ allowOverwrite: false \} : \{ ifMatch: condition\.ifMatch \}/)
+  const script = readFileSync(path.join(PROJECT_ROOT, 'tests/suppression.run.ts'), 'utf8')
+  assert.match(script, /PREVIEW_ENDPOINT = 'ep-bitter-sound-b9h6ltgt'/)
+  assert.match(script, /databaseEndpoint\(url\) !== PREVIEW_ENDPOINT/)
+  assert.doesNotMatch(script, /production'/, 'ingen väg till Production')
+})
+
+test('byggkontrollen: verify bara i Preview för stripe-preview, alla andra Vercel-byggen spärras', () => {
+  // Laddas först här: modulen läser in lib/db, som annars skulle läsas in innan testdatabasen startat
+  const { previewCheckMode } = require('./suppression-preview.check') as typeof PreviewCheck
+  assert.equal(previewCheckMode({}), 'local')
+  assert.equal(previewCheckMode({ VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'stripe-preview' }), 'verify')
+  assert.equal(previewCheckMode({ VERCEL: '1', VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'stripe-preview' }), 'block')
+  assert.equal(previewCheckMode({ VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'main' }), 'block')
+  assert.equal(previewCheckMode({ VERCEL: '1', VERCEL_ENV: 'preview' }), 'block')
+  const config = require(path.join(PROJECT_ROOT, 'next.config.js')) as (phase: string) => unknown
+  const vercel = process.env.VERCEL
+  try {
+    process.env.VERCEL = '1'
+    assert.throws(() => config('phase-production-build'), /spärrat på Vercel/)
+    assert.ok(config('phase-development-server'))
+  } finally {
+    if (vercel === undefined) delete process.env.VERCEL; else process.env.VERCEL = vercel
+  }
+  assert.ok(config('phase-production-build'))
 })

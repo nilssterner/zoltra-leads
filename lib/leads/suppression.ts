@@ -1,5 +1,6 @@
 import { createHmac } from 'crypto'
-import { query } from '@/lib/db'
+import { queryOne } from '@/lib/db'
+import { ACTIVE_DIGEST_SQL, anchorStore, parseAnchor } from '@/lib/leads/suppressionAnchor'
 import type { LeadResult } from '@/lib/types'
 
 // Spärrade kontaktuppgifter (tabellen contact_suppressions): e-postadresser och telefonnummer som en registrerad person
@@ -10,6 +11,9 @@ import type { LeadResult } from '@/lib/types'
 //   andra hemligheter: byts eller försvinner nyckeln slutar listan att fungera (se docs/gdpr-invandningar.md).
 // - Fail closed: saknas nyckeln eller kan listan inte läsas kastas SuppressionUnavailableError, och anroparen lämnar
 //   inte ut några kontaktuppgifter.
+// - Externt ankare (etapp 2, lib/leads/suppressionAnchor.ts): varje kontroll jämför ankaret – läst utan cache – med
+//   databasens identitet och en kontrollsumma över alla aktiva spärrar. En återställd eller ändrad spärrlista, fel
+//   nyckel eller fel databas stoppar utlämningen tills administratören har kört reconcile.
 // - Värden, hashar och nyckeln loggas aldrig.
 
 export type SuppressionKind = 'email' | 'phone'
@@ -27,6 +31,22 @@ function suppressionKey(): string {
   const key = process.env.ZOLTRA_SUPPRESSION_KEY ?? ''
   if (key.length < MIN_KEY_LENGTH) throw new SuppressionUnavailableError('ZOLTRA_SUPPRESSION_KEY saknas eller är för kort')
   return key
+}
+
+/** Nyckelns fingeravtryck (16 hex-tecken). Avslöjar inte nyckeln, men visar om två miljöer har exakt samma nyckel. */
+export function suppressionKeyId(): string {
+  return createHmac('sha256', suppressionKey()).update('zoltra-suppression:key-check:v1').digest('hex').slice(0, 16)
+}
+
+/** Databasens endpoint ur DATABASE_URL: Neons endpoint-id (utan -pooler), annars värdnamnet. Inget annat läses. */
+export function databaseEndpoint(url = process.env.DATABASE_URL): string | null {
+  try {
+    const host = new URL(url ?? '').hostname
+    const first = host.split('.')[0]
+    return first.startsWith('ep-') ? first.replace(/-pooler$/, '') : host || null
+  } catch {
+    return null
+  }
 }
 
 /** E-post: utan mailto:, trimmad och med gemener. +taggar behålls – spärren gäller exakt den adress personen har. */
@@ -84,14 +104,7 @@ export async function loadSuppressions(values: [SuppressionKind, unknown][]): Pr
     if (normalized && !hashes.has(`${kind}:${normalized}`)) hashes.set(`${kind}:${normalized}`, suppressionHash(kind, value)!)
   }
   if (!hashes.size) return NOTHING_SUPPRESSED
-  let rows: { value_hash: string }[]
-  try {
-    rows = await query<{ value_hash: string }>('SELECT value_hash FROM contact_suppressions WHERE value_hash = ANY($1::text[])', [Array.from(hashes.values())])
-  } catch (err) {
-    console.error('[zoltra] Spärrlistan kunde inte läsas:', (err as Error)?.name ?? 'okänt fel')
-    throw new SuppressionUnavailableError('Spärrlistan kunde inte läsas')
-  }
-  const suppressed = new Set(rows.map(r => r.value_hash))
+  const suppressed = await verifiedHits(Array.from(hashes.values()))
   return {
     has(kind, value) {
       const normalized = normalize(kind, value)
@@ -99,6 +112,36 @@ export async function loadSuppressions(values: [SuppressionKind, unknown][]): Pr
       return hash != null && suppressed.has(hash)
     },
   }
+}
+
+// Databasens identitet, kontrollsumma och träffar i en och samma fråga – samma ögonblicksbild, så att en
+// återställning inte kan ske mellan kontrollen och uppslaget.
+const GATE_SQL = `SELECT
+  (SELECT count(*) FROM suppression_state) AS states,
+  (SELECT db_id::text FROM suppression_state LIMIT 1) AS db_id,
+  (SELECT ${ACTIVE_DIGEST_SQL} FROM contact_suppressions) AS digest,
+  ARRAY(SELECT value_hash FROM contact_suppressions WHERE value_hash = ANY($1::text[])) AS hits`
+
+/**
+ * Spärrade hashar bland de givna, efter kontroll mot ankaret. Ingen cache: ankaret läses och databasen frågas vid
+ * varje anrop. Kastar SuppressionUnavailableError vid minsta avvikelse; loggen visar bara orsakskoden.
+ */
+async function verifiedHits(candidates: string[]): Promise<Set<string>> {
+  const fail = (reason: string): never => {
+    console.error('[zoltra] Spärrlistan kunde inte kontrolleras:', reason)
+    throw new SuppressionUnavailableError('Spärrlistan kunde inte kontrolleras')
+  }
+  const store = anchorStore() ?? fail('anchor_store_missing')
+  const read = await store.read().catch(() => fail('anchor_unreadable')) ?? fail('anchor_missing')
+  const anchor = parseAnchor(read.anchor) ?? fail('anchor_invalid')
+  if (anchor.keyId !== suppressionKeyId()) fail('key_mismatch')
+  if (anchor.endpoint !== databaseEndpoint()) fail('endpoint_mismatch')
+  const row = await queryOne<{ states: string; db_id: string | null; digest: string; hits: string[] }>(GATE_SQL, [candidates])
+    .catch((err: Error) => fail(`db_error:${err?.name ?? 'okänt'}`))
+  if (!row || Number(row.states) !== 1) fail('state_missing')
+  if (row!.db_id !== anchor.dbId) fail('db_mismatch')
+  if (row!.digest !== anchor.digest) fail('digest_mismatch')
+  return new Set(row!.hits)
 }
 
 // ─── Maskering av sparade uppgifter ────────────────────────────────────────
