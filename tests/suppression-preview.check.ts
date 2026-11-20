@@ -14,6 +14,8 @@ import { blobAnchorStore, type AnchorStore } from '../lib/leads/suppressionAncho
 
 const PREVIEW_ENDPOINT = 'ep-bitter-sound-b9h6ltgt'
 const PREVIEW_DATABASE = 'neondb'
+/** Bara för diagnostiken: känd Production-endpoint, godtas aldrig */
+const PRODUCTION_ENDPOINT = 'ep-proud-feather-b9f7me80'
 const PREVIEW_BLOB_STORE_ID = 'store_AipKWjCJ4Q8vvnX8'
 
 export function previewCheckMode(env: Record<string, string | undefined>): 'local' | 'verify' | 'block' {
@@ -36,7 +38,8 @@ async function verifyPreview(env: NodeJS.ProcessEnv): Promise<string> {
   const endpoint = databaseEndpoint(env.DATABASE_URL)
   if (!endpoint) return 'database_url_invalid'
   // Bara en klass loggas (ingen anslutning öppnas för detta): rätt endpoint, annan Neon-endpoint eller annan värd
-  const kind = endpoint === PREVIEW_ENDPOINT ? 'stripe_preview' : endpoint.startsWith('ep-') ? 'other_neon_endpoint' : 'non_neon_host'
+  const kind = endpoint === PREVIEW_ENDPOINT ? 'stripe_preview' : endpoint === PRODUCTION_ENDPOINT ? 'production_endpoint'
+    : endpoint.startsWith('ep-') ? 'unknown_neon_endpoint' : 'non_neon_host'
   console.log(`[suppression-check] Databasendpoint: ${kind}`)
   if (endpoint !== PREVIEW_ENDPOINT) return 'database_endpoint_mismatch'
   if (!suppressionKeyConfigured()) return 'key_missing'
