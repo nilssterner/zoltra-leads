@@ -35,6 +35,9 @@ async function verifyPreview(env: NodeJS.ProcessEnv): Promise<string> {
   if (!env.DATABASE_URL) return 'database_url_missing'
   const endpoint = databaseEndpoint(env.DATABASE_URL)
   if (!endpoint) return 'database_url_invalid'
+  // Bara en klass loggas (ingen anslutning öppnas för detta): rätt endpoint, annan Neon-endpoint eller annan värd
+  const kind = endpoint === PREVIEW_ENDPOINT ? 'stripe_preview' : endpoint.startsWith('ep-') ? 'other_neon_endpoint' : 'non_neon_host'
+  console.log(`[suppression-check] Databasendpoint: ${kind}`)
   if (endpoint !== PREVIEW_ENDPOINT) return 'database_endpoint_mismatch'
   if (!suppressionKeyConfigured()) return 'key_missing'
   console.log(`[suppression-check] Nyckelns fingeravtryck: ${suppressionKeyId().slice(0, 8)}…`)
