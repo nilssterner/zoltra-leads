@@ -48,6 +48,8 @@ async function identifyDatabase(url: string, endpoint: string): Promise<void> {
               CASE WHEN to_regclass('lead_contacts') IS NULL THEN NULL ELSE (SELECT count(*)::int FROM lead_contacts) END AS leads`)
     console.log(`[suppression-check] Databasidentitet: endpoint=${fingerprint(endpoint)} project=${fingerprint(r.project)}`
       + ` branch=${fingerprint(r.branch)} endpointSql=${fingerprint(r.endpoint)} leads=${r.leads ?? '-'}`)
+    // Neons projekt-id i klartext (ingen hemlighet, ger ingen åtkomst) – bara om det har id-format
+    console.log(`[suppression-check] Neon-projekt: ${r.project && /^[a-z0-9-]{1,64}$/.test(r.project) ? r.project : 'project_id_unavailable'}`)
   } finally {
     await client.query('ROLLBACK').catch(() => {})
     client.release()
