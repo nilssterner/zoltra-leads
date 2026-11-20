@@ -31,7 +31,11 @@ async function verifyPreview(env: NodeJS.ProcessEnv): Promise<string> {
   if (env.BLOB_READ_WRITE_TOKEN) return 'static_blob_token'
   if (!env.VERCEL_OIDC_TOKEN) return 'oidc_token_missing'
   if (env.BLOB_STORE_ID?.trim() !== PREVIEW_BLOB_STORE_ID) return 'blob_store_mismatch'
-  if (!env.DATABASE_URL || databaseEndpoint(env.DATABASE_URL) !== PREVIEW_ENDPOINT) return 'endpoint_mismatch'
+  // Bara orsakskoden loggas – aldrig adressen, värdnamnet eller den faktiska endpointen
+  if (!env.DATABASE_URL) return 'database_url_missing'
+  const endpoint = databaseEndpoint(env.DATABASE_URL)
+  if (!endpoint) return 'database_url_invalid'
+  if (endpoint !== PREVIEW_ENDPOINT) return 'database_endpoint_mismatch'
   if (!suppressionKeyConfigured()) return 'key_missing'
   console.log(`[suppression-check] Nyckelns fingeravtryck: ${suppressionKeyId().slice(0, 8)}…`)
 
