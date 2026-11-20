@@ -1,4 +1,5 @@
 import './alias'
+import { createHash } from 'crypto'
 import { Pool } from 'pg'
 import { verifySuppressions } from '../lib/maintenance/suppression'
 import { databaseEndpoint, suppressionKeyConfigured, suppressionKeyId } from '../lib/leads/suppression'
@@ -29,6 +30,31 @@ const readOnly = (store: AnchorStore): AnchorStore => ({
   write: async () => { throw new Error('Skrivning är inte tillåten i byggkontrollen') },
 })
 
+/** Kort, icke-reversibelt fingeravtryck (sha256, 8 tecken) – jämförs lokalt mot kända id:n i Neon-konsolen */
+const fingerprint = (value: string | null | undefined) => value ? createHash('sha256').update(value).digest('hex').slice(0, 8) : '-'
+
+/**
+ * Tillfällig diagnostik vid okänd endpoint: vilken Neon-databas DATABASE_URL tillhör. Bara fingeravtryck av id:n och
+ * antal sparade leads loggas – aldrig adress, värdnamn, användare, id i klartext eller innehåll. Bara läsning.
+ */
+async function identifyDatabase(url: string, endpoint: string): Promise<void> {
+  const pool = new Pool({ connectionString: url, max: 1 })
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN READ ONLY')
+    const { rows: [r] } = await client.query<{ project: string | null; branch: string | null; endpoint: string | null; leads: number | null }>(
+      `SELECT current_setting('neon.project_id', true) AS project, current_setting('neon.branch_id', true) AS branch,
+              current_setting('neon.endpoint_id', true) AS endpoint,
+              CASE WHEN to_regclass('lead_contacts') IS NULL THEN NULL ELSE (SELECT count(*)::int FROM lead_contacts) END AS leads`)
+    console.log(`[suppression-check] Databasidentitet: endpoint=${fingerprint(endpoint)} project=${fingerprint(r.project)}`
+      + ` branch=${fingerprint(r.branch)} endpointSql=${fingerprint(r.endpoint)} leads=${r.leads ?? '-'}`)
+  } finally {
+    await client.query('ROLLBACK').catch(() => {})
+    client.release()
+    await pool.end()
+  }
+}
+
 async function verifyPreview(env: NodeJS.ProcessEnv): Promise<string> {
   if (env.BLOB_READ_WRITE_TOKEN) return 'static_blob_token'
   if (!env.VERCEL_OIDC_TOKEN) return 'oidc_token_missing'
@@ -41,7 +67,11 @@ async function verifyPreview(env: NodeJS.ProcessEnv): Promise<string> {
   const kind = endpoint === PREVIEW_ENDPOINT ? 'stripe_preview' : endpoint === PRODUCTION_ENDPOINT ? 'production_endpoint'
     : endpoint.startsWith('ep-') ? 'unknown_neon_endpoint' : 'non_neon_host'
   console.log(`[suppression-check] Databasendpoint: ${kind}`)
-  if (endpoint !== PREVIEW_ENDPOINT) return 'database_endpoint_mismatch'
+  if (endpoint !== PREVIEW_ENDPOINT) {
+    await identifyDatabase(env.DATABASE_URL, endpoint).catch((err: Error) =>
+      console.log(`[suppression-check] Databasidentitet: error:${err?.constructor?.name ?? 'Error'}`))
+    return 'database_endpoint_mismatch'
+  }
   if (!suppressionKeyConfigured()) return 'key_missing'
   console.log(`[suppression-check] Nyckelns fingeravtryck: ${suppressionKeyId().slice(0, 8)}…`)
 
