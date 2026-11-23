@@ -106,3 +106,13 @@ och därefter med `--execute`. Kontaktuppgifter visas igen automatiskt när anka
 - [ ] Beslut om vem som får köra registreringen mot Production, och hur körningen loggas.
 - [ ] Integritetspolicyn: invändningar respekteras utan intresseavvägning, spärrlistan sparas som hash, och rutinen beskrivs.
 - [ ] Spärrkontroll i utskick och uppföljningar innan Gmail/Outlook aktiveras (`/api/send`, `/api/sequences/[id]/enroll`, cron-jobbet för uppföljningar).
+
+## Administration via skyddad route (etapp 2)
+
+`POST /api/admin/suppressions` kör `add`, `withdraw`, `verify` och `reconcile` mot miljöns egen databas, Blob-lager och nyckel.
+
+- Avstängd (404) utan `ZOLTRA_SUPPRESSION_ADMIN=1`. Bara användar-id i `ZOLTRA_ADMIN_USER_IDS` (per miljö), och lösenordet anges vid varje anrop.
+- Origin måste vara Zoltras egen och innehållet JSON (utöver `middleware.ts`). Max 20 anrop per 15 minuter.
+- `execute` saknas = torrkörning. `add`, `withdraw` och `reconcile` med `execute` kräver `requestRef`. `withdraw` och `reconcile` med `execute` kräver `confirm: "<action>:<requestRef>"`.
+- Auditlogg i två lager: miljöns privata Blob-lager (`suppression-audit/`, append-only med `allowOverwrite:false`, en start- och en resultatpost per åtgärd – överlever en återställning av databasen) och `suppression_audit` (migrering `suppression-audit-schema.sql`). Administratör, åtgärd, ärendereferens, miljö, tidpunkt och resultat; aldrig värdet, hashen eller nyckeln. Båda skrivs före åtgärden; kan någon inte skrivas utförs inget. Kan resultatet inte loggas efteråt visar svaret `auditComplete: false`.
+- Svaret innehåller bara antal, orsakskoder, miljö och nyckelns fingeravtryck (8 tecken).

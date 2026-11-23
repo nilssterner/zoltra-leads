@@ -146,11 +146,15 @@ export const ANCHOR_PATH = 'suppression-anchor.json'
  * Finns en statisk BLOB_READ_WRITE_TOKEN i miljön vägrar adaptern: SDK:n skulle annars kunna falla tillbaka på den
  * och nå ett annat lager. Alla fel kastas vidare – anroparen lämnar då inte ut något (fail closed).
  */
-export function blobAnchorStore({ storeId, oidcToken }: { storeId: string; oidcToken?: string }): AnchorStore {
-  const auth = () => {
+function blobAuth(storeId: string, oidcToken?: string) {
+  return () => {
     if (process.env.BLOB_READ_WRITE_TOKEN) throw new Error('Statisk Blob-token i miljön – bara OIDC är tillåtet')
     return { storeId, ...(oidcToken ? { oidcToken } : {}) }
   }
+}
+
+export function blobAnchorStore({ storeId, oidcToken }: { storeId: string; oidcToken?: string }): AnchorStore {
+  const auth = blobAuth(storeId, oidcToken)
   return {
     async read() {
       const result = await get(ANCHOR_PATH, { access: 'private', useCache: false, ...auth() })
@@ -168,6 +172,66 @@ export function blobAnchorStore({ storeId, oidcToken }: { storeId: string; oidcT
         return result.etag
       } catch (err) {
         if (err instanceof BlobPreconditionFailedError) throw new AnchorConflictError('Ankaret har ändrats')
+        throw err
+      }
+    },
+  }
+}
+
+// ─── Auditlogg utanför databasen ───────────────────────────────────────────
+// Administrationsroutens auditposter (app/api/admin/suppressions) sparas också i miljöns privata Blob-lager, så att
+// historiken överlever en återställning av databasen. Append-only: varje post är ett eget objekt med unikt namn och
+// skrivs med allowOverwrite:false – en befintlig post kan aldrig skrivas över. Bara administratörs-id, åtgärd,
+// ärendereferens, miljö, tidpunkt och resultat; aldrig värden, hashar eller nycklar.
+
+export interface AuditStore {
+  /** Skriver en ny post. Kastar om namnet redan finns eller skrivningen misslyckas. */
+  append(name: string, record: object): Promise<void>
+}
+
+export const AUDIT_PREFIX = 'suppression-audit/'
+const AUDIT_OVERRIDE = Symbol.for('zoltra.suppressionAuditStore')
+type AuditGlobal = typeof globalThis & { [AUDIT_OVERRIDE]?: AuditStore | null }
+
+/** Bara i tester (NODE_ENV=test): ersätter auditlagret med ett simulerat. */
+export function setAuditStoreForTests(store: AuditStore | null): void {
+  if (process.env.NODE_ENV !== 'test') throw new Error('Bara i tester')
+  ;(globalThis as AuditGlobal)[AUDIT_OVERRIDE] = store
+}
+
+/** Auditlagret för den här miljön: på Vercel samma privata Blob-lager som ankaret (BLOB_STORE_ID). Annars null. */
+export function auditStore(): AuditStore | null {
+  if (process.env.VERCEL) {
+    const storeId = process.env.BLOB_STORE_ID?.trim()
+    return storeId ? blobAuditStore({ storeId }) : null
+  }
+  const simulated = (globalThis as AuditGlobal)[AUDIT_OVERRIDE]
+  return simulated !== undefined && process.env.NODE_ENV !== 'production' ? simulated : null
+}
+
+/** Simulerat auditlager i minnet (tester): samma regel som Blob – ett befintligt namn skrivs aldrig över. */
+export function memoryAuditStore(): AuditStore & { records: Map<string, string> } {
+  return {
+    records: new Map(),
+    async append(name, record) {
+      if (this.records.has(name)) throw new AnchorConflictError('Auditposten finns redan')
+      this.records.set(name, JSON.stringify(record))
+    },
+  }
+}
+
+export function blobAuditStore({ storeId, oidcToken }: { storeId: string; oidcToken?: string }): AuditStore {
+  const auth = blobAuth(storeId, oidcToken)
+  return {
+    async append(name, record) {
+      const pathname = `${AUDIT_PREFIX}${name}`
+      try {
+        const result = await put(pathname, JSON.stringify(record), {
+          access: 'private', contentType: 'application/json', addRandomSuffix: false, allowOverwrite: false, ...auth(),
+        })
+        if (result.pathname !== pathname) throw new Error('Oväntat svar från Blob')
+      } catch (err) {
+        if (err instanceof BlobPreconditionFailedError) throw new AnchorConflictError('Auditposten finns redan')
         throw err
       }
     },

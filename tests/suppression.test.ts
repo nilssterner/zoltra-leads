@@ -5,7 +5,8 @@ import { readFileSync, readdirSync } from 'fs'
 import path from 'path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { request, startTestDatabase, load, createVerifiedUser, initSuppressionAnchor, PROJECT_ROOT, type TestDb } from './helpers'
+import { NextRequest } from 'next/server'
+import { request, startTestDatabase, load, createVerifiedUser, initSuppressionAnchor, BASE, PROJECT_ROOT, type TestDb } from './helpers'
 import { mockScbResponse } from '@/lib/mock/scb'
 import type * as PreviewCheck from './suppression-preview.check'
 import LeadCard from '@/components/LeadCard'
@@ -494,12 +495,13 @@ test('gränssnittet: diskret text när en kontaktuppgift är spärrad, värdet v
 
 test('ingen publik endpoint för spärrar och inga värden i loggar', () => {
   const routes = readdirSync(path.join(PROJECT_ROOT, 'app/api'), { recursive: true }) as string[]
-  assert.ok(!routes.some(f => /suppress|sparr|spärr/i.test(f)), 'ingen route för spärrar')
+  // Bara den skyddade administrationsrouten (testad nedan) – ingen annan route för spärrar
+  assert.deepEqual(routes.filter(f => /suppress|sparr|spärr/i.test(f) && /route\.ts$/.test(f)).map(f => f.split(path.sep).join('/')), ['admin/suppressions/route.ts'])
   const script = readFileSync(path.join(PROJECT_ROOT, 'tests/suppression.run.ts'), 'utf8')
   assert.match(script, /DEV_URL = 'postgres:\/\/zoltra:zoltra_local@127\.0\.0\.1:54329\/zoltra_dev/)
   assert.ok(!/process\.env\.DATABASE_URL/.test(script), 'skriptet når inte Preview eller Production')
   // Loggrader innehåller aldrig värden, hashar eller nyckeln (strängar räknas inte)
-  for (const file of ['lib/leads/suppression.ts', 'lib/maintenance/suppression.ts', 'tests/suppression.run.ts', 'app/api/find-leads/contact/route.ts']) {
+  for (const file of ['lib/leads/suppression.ts', 'lib/maintenance/suppression.ts', 'tests/suppression.run.ts', 'app/api/find-leads/contact/route.ts', 'app/api/admin/suppressions/route.ts']) {
     const lines = readFileSync(path.join(PROJECT_ROOT, file), 'utf8').split('\n').filter(l => /console\.(log|info|warn|error)/.test(l))
     for (const line of lines) {
       const code = line.replace(/'[^']*'|`[^`]*`/g, '')
@@ -792,4 +794,196 @@ test('byggkontrollens engångs-init: bara från tomt läge, sedan verify; upprep
   assert.equal(await admin(c => initFromEmpty(c, fresh, url)), 'init_precondition_failed')
   assert.equal(fresh.text, null)
   assert.equal(await states(), 0)
+})
+
+// ─── Administrationsrouten (app/api/admin/suppressions) ────────────────────
+
+const anchorMod = () => load<typeof import('@/lib/leads/suppressionAnchor')>('@/lib/leads/suppressionAnchor')
+
+test('administrationsrouten: avstängd, ursprung, inloggning, behörighet och lösenord krävs; middleware skyddar /api/admin', async () => {
+  const route = load<typeof import('@/app/api/admin/suppressions/route')>('@/app/api/admin/suppressions/route')
+  const { middleware, isCrossSiteMutation, config } = load<typeof import('@/middleware')>('@/middleware')
+  const PATH = '/api/admin/suppressions'
+  const admin = await createVerifiedUser(authRoute, 'admin-sparr@example.se')
+  const other = await createVerifiedUser(authRoute, 'kund-sparr@example.se')
+  const adminId = (await db.query<{ id: string }>(`SELECT id FROM users WHERE email = 'admin-sparr@example.se'`)).rows[0].id
+  const audits = async () => Number((await db.query<{ n: number }>('SELECT count(*)::int AS n FROM suppression_audit')).rows[0].n)
+  const body = { action: 'verify', password: 'säkert-lösenord-123' }
+
+  // Middleware omfattar /api/admin och stoppar anrop från andra webbplatser
+  assert.ok(new RegExp(`^${config.matcher[0]}$`).test(PATH))
+  const foreign = new NextRequest(`${BASE}${PATH}`, { method: 'POST', headers: { origin: 'https://ond.example', 'content-type': 'application/json' } })
+  assert.equal(isCrossSiteMutation(foreign), true)
+  assert.equal(middleware(foreign).status, 403)
+
+  // Avstängd utan ZOLTRA_SUPPRESSION_ADMIN=1
+  assert.equal((await route.POST(request(PATH, { body, cookie: admin }))).status, 404)
+  process.env.ZOLTRA_SUPPRESSION_ADMIN = '1'
+  process.env.ZOLTRA_ADMIN_USER_IDS = ` ${adminId} , annan-id`
+  const external = anchorMod().memoryAuditStore()
+  anchorMod().setAuditStoreForTests(external)
+  try {
+    // Origin krävs och måste vara Zoltras; JSON krävs
+    const noOrigin = new NextRequest(`${BASE}${PATH}`, { method: 'POST', headers: { cookie: admin, 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    assert.equal((await route.POST(noOrigin)).status, 403)
+    const wrongOrigin = new NextRequest(`${BASE}${PATH}`, { method: 'POST', headers: { cookie: admin, origin: 'https://ond.example', 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    assert.equal((await route.POST(wrongOrigin)).status, 403)
+    const form = new NextRequest(`${BASE}${PATH}`, { method: 'POST', headers: { cookie: admin, origin: BASE, 'content-type': 'text/plain' }, body: JSON.stringify(body) })
+    assert.equal((await route.POST(form)).status, 403)
+    // Inloggning, behörighet och lösenord
+    assert.equal((await route.POST(request(PATH, { body }))).status, 401)
+    assert.equal((await route.POST(request(PATH, { body, cookie: other }))).status, 403)
+    assert.equal((await route.POST(request(PATH, { body: { ...body, password: 'fel-lösenord' }, cookie: admin }))).status, 403)
+    assert.equal(await audits(), 0, 'nekade anrop utför inget och loggas inte som åtgärd')
+    // Rätt: verify
+    const ok = await route.POST(request(PATH, { body, cookie: admin }))
+    assert.equal(ok.status, 200)
+    const json = await ok.json() as { result: { ok: boolean }; environment: string }
+    assert.deepEqual([json.result.ok, json.environment], [true, 'local'])
+    assert.deepEqual((await db.query('SELECT admin_user_id, action, execute, result FROM suppression_audit')).rows,
+      [{ admin_user_id: adminId, action: 'verify', execute: false, result: 'ok:dry_run' }])
+    assert.equal(external.records.size, 2, 'start- och resultatpost i auditlagret')
+    // Utan auditlager utförs inget
+    anchorMod().setAuditStoreForTests(null)
+    assert.equal((await route.POST(request(PATH, { body, cookie: admin }))).status, 503)
+  } finally {
+    anchorMod().setAuditStoreForTests(null)
+    delete process.env.ZOLTRA_SUPPRESSION_ADMIN
+    delete process.env.ZOLTRA_ADMIN_USER_IDS
+  }
+})
+
+test('administrationsrouten: add och withdraw med ärendereferens och bekräftelse, auditlogg, fail closed och inga värden ut', async () => {
+  const route = load<typeof import('@/app/api/admin/suppressions/route')>('@/app/api/admin/suppressions/route')
+  const PATH = '/api/admin/suppressions'
+  const admin = await createVerifiedUser(authRoute, 'admin2-sparr@example.se')
+  const adminId = (await db.query<{ id: string }>(`SELECT id FROM users WHERE email = 'admin2-sparr@example.se'`)).rows[0].id
+  const password = 'säkert-lösenord-123'
+  const VALUE = 'sparrad-admin@exempel.example'
+  const HASH = suppression.suppressionHash('email', VALUE)!
+  const call = async (body: Record<string, unknown>) => {
+    const res = await route.POST(request(PATH, { body: { password, ...body }, cookie: admin }))
+    return { status: res.status, text: await res.text() }
+  }
+  const rows = async () => Number((await db.query<{ n: number }>('SELECT count(*)::int AS n FROM contact_suppressions')).rows[0].n)
+  const logged: string[] = []
+  const { log, error } = console
+  console.log = (...a: unknown[]) => { logged.push(a.join(' ')) }
+  console.error = (...a: unknown[]) => { logged.push(a.join(' ')) }
+  process.env.ZOLTRA_SUPPRESSION_ADMIN = '1'
+  process.env.ZOLTRA_ADMIN_USER_IDS = adminId
+  const external = anchorMod().memoryAuditStore()
+  anchorMod().setAuditStoreForTests(external)
+  const responses: string[] = []
+  try {
+    // Externa auditloggen kan inte skrivas (t.ex. Blob/OIDC nekad): inget utförs, ingen databasrad
+    const realAppend = external.append
+    external.append = async () => { throw new Error('Blob nekade') }
+    const blocked = await call({ action: 'add', requestRef: 'INV-2026-010', kind: 'email', value: VALUE, verifiedBy: 'email_reply', execute: true })
+    external.append = realAppend
+    assert.equal(blocked.status, 503)
+    assert.equal(await rows(), 0)
+    assert.equal((await db.query('SELECT 1 FROM suppression_audit WHERE admin_user_id = $1', [adminId])).rows.length, 0)
+    // Append-only: ett befintligt namn skrivs aldrig över
+    await external.append('dubblett.json', { a: 1 })
+    await assert.rejects(external.append('dubblett.json', { a: 2 }), anchorMod().AnchorConflictError)
+    external.records.delete('dubblett.json')
+
+    // Validering: ärendereferens, typ, värde och verifieringssätt
+    assert.equal((await call({ action: 'add', kind: 'email', value: VALUE, verifiedBy: 'email_reply' })).status, 400)
+    assert.equal((await call({ action: 'add', requestRef: 'INV-2026-010', kind: 'fax', value: VALUE, verifiedBy: 'email_reply' })).status, 400)
+    assert.equal((await call({ action: 'add', requestRef: 'INV-2026-010', kind: 'email', value: 'inte en adress', verifiedBy: 'email_reply' })).status, 400)
+    assert.equal((await call({ action: 'add', requestRef: 'INV-2026-010', kind: 'email', value: VALUE, verifiedBy: 'gissning' })).status, 400)
+    assert.equal((await call({ action: 'drop' })).status, 400)
+
+    // Torrkörning ändrar inget
+    const dry = await call({ action: 'add', requestRef: 'INV-2026-010', kind: 'email', value: VALUE, verifiedBy: 'email_reply' })
+    responses.push(dry.text)
+    assert.equal(dry.status, 200)
+    assert.equal(await rows(), 0)
+
+    // Blob-fel vid skrivning: 503, inget i databasen, ankaret oförändrat, auditloggen visar felet
+    const before = anchor.text
+    const realWrite = anchor.write
+    anchor.write = async () => { throw new Error('OIDC/Blob nekade') }
+    const failed = await call({ action: 'add', requestRef: 'INV-2026-010', kind: 'email', value: VALUE, verifiedBy: 'email_reply', execute: true })
+    anchor.write = realWrite
+    responses.push(failed.text)
+    assert.equal(failed.status, 503)
+    assert.deepEqual([await rows(), anchor.text], [0, before])
+    // Oläsbart ankare (t.ex. OIDC nekad vid läsning): 503 och inget ändras
+    const realRead = anchor.read
+    anchor.read = async () => { throw new Error('OIDC nekad') }
+    assert.equal((await call({ action: 'add', requestRef: 'INV-2026-010', kind: 'email', value: VALUE, verifiedBy: 'email_reply', execute: true })).status, 503)
+    anchor.read = realRead
+    assert.equal(await rows(), 0)
+
+    // Auditloggen kan inte skrivas: inget utförs
+    await db.query('ALTER TABLE suppression_audit RENAME TO suppression_audit_x')
+    const noAudit = await call({ action: 'add', requestRef: 'INV-2026-010', kind: 'email', value: VALUE, verifiedBy: 'email_reply', execute: true })
+    await db.query('ALTER TABLE suppression_audit_x RENAME TO suppression_audit')
+    assert.deepEqual([noAudit.status, await rows()], [503, 0])
+
+    // Spärren registreras
+    const added = await call({ action: 'add', requestRef: 'INV-2026-010', kind: 'email', value: VALUE, verifiedBy: 'email_reply', execute: true })
+    responses.push(added.text)
+    assert.equal(added.status, 200)
+    assert.equal((await suppression.loadSuppressions([['email', VALUE]])).has('email', VALUE), true)
+
+    // Återkallelse och reconcile --execute kräver bekräftelse med åtgärd och ärendereferens
+    assert.equal((await call({ action: 'withdraw', requestRef: 'INV-2026-011', kind: 'email', value: VALUE, execute: true })).status, 400)
+    assert.equal((await call({ action: 'withdraw', requestRef: 'INV-2026-011', kind: 'email', value: VALUE, execute: true, confirm: 'withdraw:INV-2026-999' })).status, 400)
+    assert.equal(await rows(), 1)
+    assert.equal((await call({ action: 'reconcile', execute: true })).status, 400)
+    assert.equal((await call({ action: 'reconcile', requestRef: 'INV-2026-012', execute: true })).status, 400)
+    assert.equal((await call({ action: 'reconcile', applyWithdrawals: true })).status, 400)
+    const reconcile = await call({ action: 'reconcile' })
+    responses.push(reconcile.text)
+    assert.equal(reconcile.status, 200)
+    const withdrawn = await call({ action: 'withdraw', requestRef: 'INV-2026-011', kind: 'email', value: VALUE, execute: true, confirm: 'withdraw:INV-2026-011' })
+    responses.push(withdrawn.text)
+    assert.equal(withdrawn.status, 200)
+    assert.equal(await rows(), 0)
+
+    // Auditloggen: administratör, åtgärd, ärendereferens, tidpunkt och resultat – inga värden
+    const audit = (await db.query<{ action: string; execute: boolean; request_ref: string | null; result: string; admin_user_id: string }>(
+      'SELECT admin_user_id, action, execute, request_ref, result FROM suppression_audit WHERE admin_user_id = $1 ORDER BY id', [adminId])).rows
+    assert.ok(audit.every(a => !/@|e1:/.test(JSON.stringify(a))))
+    assert.deepEqual(audit.map(a => `${a.action}:${a.execute}:${a.request_ref}:${a.result}`), [
+      'add:false:INV-2026-010:ok:dry_run',
+      'add:true:INV-2026-010:error:Error',
+      'add:true:INV-2026-010:error:Error',
+      'add:true:INV-2026-010:ok',
+      'reconcile:false:null:ok:dry_run',
+      'withdraw:true:INV-2026-011:ok',
+    ])
+
+    // Simulerad återställning av databasen: auditraderna försvinner, men historiken finns kvar i auditlagret
+    await db.query('DELETE FROM suppression_audit')
+    const kept = Array.from(external.records.values()).map(r => JSON.parse(r) as { auditId: string; phase: string; adminUserId: string; action: string; requestRef: string | null; result?: string; at: string })
+    const results = kept.filter(r => r.phase === 'result')
+    assert.deepEqual(results.map(r => `${r.action}:${r.requestRef}:${r.result}`), [
+      'add:INV-2026-010:ok:dry_run',
+      'add:INV-2026-010:error:Error',
+      'add:INV-2026-010:error:Error',
+      'add:INV-2026-010:aborted:audit_db',
+      'add:INV-2026-010:ok',
+      'reconcile:null:ok:dry_run',
+      'withdraw:INV-2026-011:ok',
+    ])
+    assert.ok(kept.every(r => r.adminUserId === adminId && r.at), 'administratör och tidpunkt i varje post')
+    // Upprepade anrop: varje åtgärd har ett eget id och egna objekt (start + resultat)
+    assert.equal(new Set(kept.map(r => r.auditId)).size, 7)
+    assert.equal(external.records.size, 14)
+    responses.push(Array.from(external.records.keys()).join('\n'), Array.from(external.records.values()).join('\n'))
+  } finally {
+    anchorMod().setAuditStoreForTests(null)
+    console.log = log
+    console.error = error
+    delete process.env.ZOLTRA_SUPPRESSION_ADMIN
+    delete process.env.ZOLTRA_ADMIN_USER_IDS
+  }
+  // Inga kontaktuppgifter, hashar eller nyckeln i svar eller loggar
+  const out = responses.join('\n') + logged.join('\n')
+  assert.ok(!out.includes(VALUE) && !out.includes(HASH) && !out.includes(HASH.slice(3)) && !out.includes(KEY), 'inga värden ut')
 })
