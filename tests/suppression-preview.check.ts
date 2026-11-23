@@ -22,7 +22,7 @@ const PRODUCTION_ENDPOINT = 'ep-proud-feather-b9f7me80'
  * tillbaka till false direkt därefter. Gäller bara samma byggen som verify (Preview, stripe-preview, rätt identitet,
  * lager och nyckel) – aldrig lokalt eller i andra miljöer.
  */
-const INIT_ONCE = false
+const INIT_ONCE = true
 const PREVIEW_BLOB_STORE_ID = 'store_AipKWjCJ4Q8vvnX8'
 
 export function previewCheckMode(env: Record<string, string | undefined>): 'local' | 'verify' | 'block' {
