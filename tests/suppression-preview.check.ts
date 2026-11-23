@@ -1,6 +1,6 @@
 import './alias'
-import { Pool } from 'pg'
-import { verifySuppressions } from '../lib/maintenance/suppression'
+import { Pool, type PoolClient } from 'pg'
+import { initSuppressions, verifySuppressions, type VerifyReport } from '../lib/maintenance/suppression'
 import { databaseEndpoint, databaseIdentity, IDENTITY_SQL, suppressionKeyConfigured, suppressionKeyId, type IdentityRow } from '../lib/leads/suppression'
 import { blobAnchorStore, type AnchorStore } from '../lib/leads/suppressionAnchor'
 
@@ -11,11 +11,18 @@ import { blobAnchorStore, type AnchorStore } from '../lib/leads/suppressionAncho
 //   dessutom varje next build på Vercel, även om byggkommandot har ändrats.
 //   Lokalt (utan VERCEL) händer inget.
 // Ingen init eller annan skrivning: databasen läses i en READ ONLY-transaktion och ankarlagret kan bara läsas.
+// Undantag: engångskörningen av init (INIT_ONCE), se initFromEmpty.
 
 /** Databasidentiteten (Neon-projekt, gren, databas) som servern ska rapportera – se databaseIdentity */
 const PREVIEW_IDENTITY = 'neon:noisy-bar-83666831/br-broad-lake-b9847l48/neondb'
 /** Känd Production-endpoint: avvisas redan före anslutningen */
 const PRODUCTION_ENDPOINT = 'ep-proud-feather-b9f7me80'
+/**
+ * Engångskörning av init i Preview-bygget (GDPR etapp 2). Sätts till true i en enda, separat godkänd commit och
+ * tillbaka till false direkt därefter. Gäller bara samma byggen som verify (Preview, stripe-preview, rätt identitet,
+ * lager och nyckel) – aldrig lokalt eller i andra miljöer.
+ */
+const INIT_ONCE = false
 const PREVIEW_BLOB_STORE_ID = 'store_AipKWjCJ4Q8vvnX8'
 
 export function previewCheckMode(env: Record<string, string | undefined>): 'local' | 'verify' | 'block' {
@@ -28,6 +35,35 @@ const readOnly = (store: AnchorStore): AnchorStore => ({
   read: () => store.read(),
   write: async () => { throw new Error('Skrivning är inte tillåten i byggkontrollen') },
 })
+
+const log = (label: string, r: VerifyReport | null) => console.log(r
+  ? `[suppression-check] ${label}: ok=${r.ok} reasons=${r.reasons.join(',') || '-'} anchorActive=${r.anchorActive}`
+    + ` databaseRows=${r.databaseRows} missingInDatabase=${r.missingInDatabase} extraInDatabase=${r.extraInDatabase}`
+  : `[suppression-check] ${label}: kunde inte kontrolleras`)
+
+/**
+ * Init bara från exakt tomt läge: verify visar enbart anchor_missing, 0 spärrar i ankare och databas och ingen rad i
+ * suppression_state. Aldrig adopt-existing; ankaret skapas bara om det inte finns (ingen överskrivning). initSuppressions
+ * skriver databasraden och ankaret i samma transaktion och rullar tillbaka om Blob-skrivningen misslyckas. Därefter
+ * verify. Bara orsakskoder och antal loggas.
+ */
+export async function initFromEmpty(client: PoolClient, store: AnchorStore, url?: string): Promise<string> {
+  const before = await verifySuppressions(client, { store: readOnly(store), url })
+  const { rows: [{ states }] } = await client.query<{ states: number }>('SELECT count(*)::int AS states FROM suppression_state')
+  log('Före init', before)
+  if (before.reasons.join(',') !== 'anchor_missing' || before.anchorActive !== 0 || before.databaseRows !== 0 || states !== 0) {
+    return 'init_precondition_failed'
+  }
+  try {
+    await initSuppressions(client, { adoptExisting: false, store, url })
+  } catch (err) {
+    log('Efter misslyckad init', await verifySuppressions(client, { store: readOnly(store), url }).catch(() => null))
+    return `init_failed:${(err as Error)?.constructor?.name ?? 'Error'}`
+  }
+  const after = await verifySuppressions(client, { store: readOnly(store), url })
+  log('Efter init', after)
+  return after.ok && after.anchorActive === 0 && after.databaseRows === 0 ? 'init_ok' : 'init_unverified'
+}
 
 async function verifyPreview(env: NodeJS.ProcessEnv): Promise<string> {
   if (env.BLOB_READ_WRITE_TOKEN) return 'static_blob_token'
@@ -50,6 +86,10 @@ async function verifyPreview(env: NodeJS.ProcessEnv): Promise<string> {
     const id = databaseIdentity(rows[0], env.DATABASE_URL)
     console.log(`[suppression-check] Databasidentitet: ${'reason' in id ? id.reason : id.identity === PREVIEW_IDENTITY ? 'stripe_preview' : 'identity_mismatch'}`)
     if (!('identity' in id) || id.identity !== PREVIEW_IDENTITY) return 'database_identity_mismatch'
+    if (INIT_ONCE) {
+      await client.query('ROLLBACK')
+      return await initFromEmpty(client, blobAnchorStore({ storeId: PREVIEW_BLOB_STORE_ID }), env.DATABASE_URL)
+    }
     const report = await verifySuppressions(client, {
       store: readOnly(blobAnchorStore({ storeId: PREVIEW_BLOB_STORE_ID })), url: env.DATABASE_URL,
     })
@@ -70,7 +110,8 @@ async function main() {
   if (mode === 'verify') {
     // Felmeddelanden skrivs inte ut (de kan innehålla adresser) – bara feltypen
     const result = await verifyPreview(process.env).catch((err: Error) => `error:${err?.constructor?.name ?? 'Error'}`)
-    console.log(`[suppression-check] Resultat: ${result === 'expected' ? 'FÖRVÄNTAT (anchor_missing, 0 spärrar)' : result}`)
+    const labels: Record<string, string> = { expected: 'FÖRVÄNTAT (anchor_missing, 0 spärrar)', init_ok: 'INIT KLAR (verify ok, 0 spärrar)' }
+    console.log(`[suppression-check] Resultat: ${labels[result] ?? result}`)
   }
   console.error('[suppression-check] Bygget avbryts: GDPR etapp 2 är inte aktiverad för driftsättning.')
   process.exit(1)

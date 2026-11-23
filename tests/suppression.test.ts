@@ -753,3 +753,43 @@ test('databasidentitet: Neon-projekt, gren och databas från servern; klientstyr
   })
   assert.ok(reasons.includes('identity_untrusted'))
 })
+
+test('byggkontrollens engångs-init: bara från tomt läge, sedan verify; upprepning och Blob-fel lämnar inget halvt', async () => {
+  const { initFromEmpty } = require('./suppression-preview.check') as typeof PreviewCheck
+  const { memoryAnchorStore } = load<typeof import('@/lib/leads/suppressionAnchor')>('@/lib/leads/suppressionAnchor')
+  const url = process.env.DATABASE_URL
+  const states = async () => Number((await db.query<{ n: number }>('SELECT count(*)::int AS n FROM suppression_state')).rows[0].n)
+  // Init är avstängd som standard och körs aldrig lokalt
+  assert.match(readFileSync(path.join(PROJECT_ROOT, 'tests/suppression-preview.check.ts'), 'utf8'), /^const INIT_ONCE = false$/m)
+
+  // Tomt läge: init och verify lyckas
+  await db.query('DELETE FROM suppression_state')
+  const store = memoryAnchorStore()
+  assert.equal(await admin(c => initFromEmpty(c, store, url)), 'init_ok')
+  assert.equal(await states(), 1)
+  const created = store.text
+  assert.ok(created)
+  // Upprepad körning: ankaret finns – inget skrivs om
+  assert.equal(await admin(c => initFromEmpty(c, store, url)), 'init_precondition_failed')
+  assert.equal(store.text, created)
+  assert.equal(await states(), 1)
+
+  // Blob-fel vid skrivning: databasraden rullas tillbaka, inget ankare
+  await db.query('DELETE FROM suppression_state')
+  const failing = memoryAnchorStore()
+  failing.write = async () => { throw new Error('nätverksfel') }
+  assert.equal(await admin(c => initFromEmpty(c, failing, url)), 'init_failed:Error')
+  assert.equal(await states(), 0)
+  assert.equal(failing.text, null)
+
+  // Befintlig identitet utan ankare, eller spärrar i databasen: ingen init (aldrig adopt-existing)
+  await db.query(`INSERT INTO suppression_state (db_id) VALUES ('00000000-0000-4000-8000-000000000000')`)
+  const fresh = memoryAnchorStore()
+  assert.equal(await admin(c => initFromEmpty(c, fresh, url)), 'init_precondition_failed')
+  assert.equal(fresh.text, null)
+  await db.query('DELETE FROM suppression_state')
+  await db.query(`INSERT INTO contact_suppressions (value_hash, kind, request_ref, verified_by) VALUES ('e1:${'a'.repeat(64)}', 'email', 'INV-2026-001', 'email_reply')`)
+  assert.equal(await admin(c => initFromEmpty(c, fresh, url)), 'init_precondition_failed')
+  assert.equal(fresh.text, null)
+  assert.equal(await states(), 0)
+})
