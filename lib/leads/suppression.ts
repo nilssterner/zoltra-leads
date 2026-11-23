@@ -49,6 +49,33 @@ export function databaseEndpoint(url = process.env.DATABASE_URL): string | null 
   }
 }
 
+// Databasens identitet (GDPR etapp 2): Neons projekt, gren och databasnamn, rapporterade av servern. Grenen är stabil
+// även om Neon byter compute (endpoint). Klientstyrda värden godtas inte: neon.* måste vara riktiga serverinställningar
+// (finns i pg_settings, med en källa som klienten inte styr). En platshållare satt via anslutningens options eller SET
+// syns inte i pg_settings och räknas därför inte.
+const TRUSTED_SOURCES = `'default', 'environment variable', 'configuration file', 'command line', 'global', 'override'`
+export const IDENTITY_SQL = `current_database() AS db_name,
+  current_setting('neon.project_id', true) AS neon_project,
+  current_setting('neon.branch_id', true) AS neon_branch,
+  (SELECT count(*)::int FROM pg_settings WHERE name IN ('neon.project_id', 'neon.branch_id') AND source IN (${TRUSTED_SOURCES})) AS neon_trusted`
+
+export interface IdentityRow { db_name: string; neon_project: string | null; neon_branch: string | null; neon_trusted: number | string }
+
+/**
+ * neon:<projekt>/<gren>/<databas>. Utanför Neon (lokalt och i tester) local:<värd>/<databas> – aldrig på Vercel, där
+ * saknad identitet stoppar (fail closed). Returnerar annars en orsakskod. Inga hemligheter ingår.
+ */
+export function databaseIdentity(row: IdentityRow, url = process.env.DATABASE_URL): { identity: string } | { reason: string } {
+  if (row.neon_project || row.neon_branch) {
+    if (Number(row.neon_trusted) !== 2) return { reason: 'identity_untrusted' }
+    if (!/^[a-z0-9-]{1,64}$/.test(row.neon_project ?? '') || !/^br-[a-z0-9-]{1,64}$/.test(row.neon_branch ?? '')) return { reason: 'identity_invalid' }
+    return { identity: `neon:${row.neon_project}/${row.neon_branch}/${row.db_name}` }
+  }
+  if (process.env.VERCEL) return { reason: 'identity_missing' }
+  const host = databaseEndpoint(url)
+  return host ? { identity: `local:${host}/${row.db_name}` } : { reason: 'identity_missing' }
+}
+
 /** E-post: utan mailto:, trimmad och med gemener. +taggar behålls – spärren gäller exakt den adress personen har. */
 export function normalizeSuppressionEmail(value: unknown): string | null {
   if (typeof value !== 'string') return null
@@ -114,11 +141,12 @@ export async function loadSuppressions(values: [SuppressionKind, unknown][]): Pr
   }
 }
 
-// Databasens identitet, kontrollsumma och träffar i en och samma fråga – samma ögonblicksbild, så att en
+// Databasens identitet (db_id och Neon-identiteten), kontrollsumma och träffar i en och samma fråga – samma ögonblicksbild, så att en
 // återställning inte kan ske mellan kontrollen och uppslaget.
 const GATE_SQL = `SELECT
   (SELECT count(*) FROM suppression_state) AS states,
   (SELECT db_id::text FROM suppression_state LIMIT 1) AS db_id,
+  ${IDENTITY_SQL},
   (SELECT ${ACTIVE_DIGEST_SQL} FROM contact_suppressions) AS digest,
   ARRAY(SELECT value_hash FROM contact_suppressions WHERE value_hash = ANY($1::text[])) AS hits`
 
@@ -135,9 +163,11 @@ async function verifiedHits(candidates: string[]): Promise<Set<string>> {
   const read = await store.read().catch(() => fail('anchor_unreadable')) ?? fail('anchor_missing')
   const anchor = parseAnchor(read.anchor) ?? fail('anchor_invalid')
   if (anchor.keyId !== suppressionKeyId()) fail('key_mismatch')
-  if (anchor.endpoint !== databaseEndpoint()) fail('endpoint_mismatch')
-  const row = await queryOne<{ states: string; db_id: string | null; digest: string; hits: string[] }>(GATE_SQL, [candidates])
+  const row = await queryOne<{ states: string; db_id: string | null; digest: string; hits: string[] } & IdentityRow>(GATE_SQL, [candidates])
     .catch((err: Error) => fail(`db_error:${err?.name ?? 'okänt'}`))
+  const id = row ? databaseIdentity(row) : { reason: 'identity_missing' }
+  if ('reason' in id) fail(id.reason)
+  else if (id.identity !== anchor.endpoint) fail('identity_mismatch')
   if (!row || Number(row.states) !== 1) fail('state_missing')
   if (row!.db_id !== anchor.dbId) fail('db_mismatch')
   if (row!.digest !== anchor.digest) fail('digest_mismatch')

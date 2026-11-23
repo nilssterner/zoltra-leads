@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto'
 import type { PoolClient } from 'pg'
 import {
-  databaseEndpoint, normalizeSuppressionEmail, normalizeSuppressionPhone, suppressionHash, suppressionKeyId, type SuppressionKind,
+  databaseIdentity, IDENTITY_SQL, type IdentityRow, normalizeSuppressionEmail, normalizeSuppressionPhone, suppressionHash, suppressionKeyId, type SuppressionKind,
 } from '@/lib/leads/suppression'
 import { activeEntries, anchorStore, parseAnchor, suppressionDigest, type AnchorEntry, type AnchorStore, type SuppressionAnchor } from '@/lib/leads/suppressionAnchor'
 
@@ -39,8 +39,8 @@ export interface SuppressionReport {
   customerCopies: { savedLeads: number; emailHistory: number; outbox: number; followUps: number; accounts: number }
 }
 
-/** Ankarlager och databasens endpoint. Standard: miljöns ankarlager och DATABASE_URL. */
-export interface AdminTarget { store?: AnchorStore | null; endpoint?: string | null }
+/** Ankarlager och databasadress (bara för identiteten utanför Neon). Standard: miljöns ankarlager och DATABASE_URL. */
+export interface AdminTarget { store?: AnchorStore | null; url?: string }
 
 /** Kontrollerar begäran och returnerar det normaliserade värdet. Kastar ett fel utan att visa värdet. */
 function normalizedValue(kind: SuppressionKind, value: string): string {
@@ -60,7 +60,9 @@ type Row = { value_hash: string; kind: 'email' | 'phone'; request_ref: string; v
 
 interface State {
   store: AnchorStore
-  endpoint: string | null
+  /** Databasens identitet (databaseIdentity), eller orsakskoden om den inte kunde avgöras */
+  identity: string | null
+  identityReason: string | null
   anchor: SuppressionAnchor | null
   etag: string | null
   dbId: string | null
@@ -77,7 +79,9 @@ async function readState(client: PoolClient, target: AdminTarget): Promise<State
   const { rows: states } = await client.query<{ db_id: string }>('SELECT db_id::text AS db_id FROM suppression_state')
   if (states.length > 1) throw new Error('suppression_state har mer än en rad – avbryter')
   const { rows } = await client.query<Row>('SELECT value_hash, kind, request_ref, verified_by, created_at FROM contact_suppressions')
-  return { store, endpoint: target.endpoint === undefined ? databaseEndpoint() : target.endpoint, anchor, etag: read?.etag ?? null, dbId: states[0]?.db_id ?? null, rows }
+  const { rows: [idRow] } = await client.query<IdentityRow>(`SELECT ${IDENTITY_SQL}`)
+  const id = databaseIdentity(idRow, target.url)
+  return { store, identity: 'identity' in id ? id.identity : null, identityReason: 'reason' in id ? id.reason : null, anchor, etag: read?.etag ?? null, dbId: states[0]?.db_id ?? null, rows }
 }
 
 /** Avvikelser mellan ankaret och databasen (orsakskoder). Tom lista = samma spärrlista. */
@@ -88,7 +92,8 @@ function differences(state: State): string[] {
   if (!state.dbId) reasons.push('state_missing')
   else if (state.dbId !== anchor.dbId) reasons.push('db_mismatch')
   if (anchor.keyId !== suppressionKeyId()) reasons.push('key_mismatch')
-  if (!state.endpoint || anchor.endpoint !== state.endpoint) reasons.push('endpoint_mismatch')
+  if (!state.identity) reasons.push(state.identityReason ?? 'identity_missing')
+  else if (anchor.endpoint !== state.identity) reasons.push('identity_mismatch')
   if (suppressionDigest(state.rows) !== anchor.digest) reasons.push('digest_mismatch')
   return reasons
 }
@@ -261,13 +266,13 @@ export async function initSuppressions(client: PoolClient, { adoptExisting = fal
   return locked(client, async () => {
     const state = await readState(client, target)
     if (state.anchor) throw new Error('Ankaret finns redan – använd verify och reconcile')
-    if (!state.endpoint) throw new Error('Databasens endpoint kunde inte avgöras – avbryter')
+    if (!state.identity) throw new Error(`Databasens identitet kunde inte avgöras (${state.identityReason}) – avbryter`)
     if ((state.dbId || state.rows.length) && !adoptExisting) {
       throw new Error('Databasen har redan en identitet eller spärrar men ankaret saknas – kontrollera manuellt och kör init med --adopt-existing')
     }
     const dbId = state.dbId ?? randomUUID()
     if (!state.dbId) await client.query('INSERT INTO suppression_state (db_id) VALUES ($1)', [dbId])
-    const anchor = withEntries({ version: 1, dbId, endpoint: state.endpoint, keyId: suppressionKeyId() }, state.rows.map(toEntry))
+    const anchor = withEntries({ version: 1, dbId, endpoint: state.identity, keyId: suppressionKeyId() }, state.rows.map(toEntry))
     await state.store.write(anchor, { create: true })
     return { result: { dbId, entries: anchor.entries.length }, commit: true }
   })
@@ -299,7 +304,7 @@ export async function reconcileSuppressions(client: PoolClient, { execute, apply
     const { anchor } = state
     if (!anchor) throw new Error('Ankaret saknas – inget att återställa från. Kontrollera manuellt och kör init med --adopt-existing')
     if (anchor.keyId !== suppressionKeyId()) throw new Error('Fel spärrnyckel (fingeravtrycket stämmer inte med ankaret) – avbryter')
-    if (anchor.endpoint !== state.endpoint) throw new Error('Ankaret hör till en annan databas (endpoint) – avbryter')
+    if (!state.identity || anchor.endpoint !== state.identity) throw new Error('Ankaret hör till en annan databas (Neon-projekt, gren eller databas) – avbryter')
     if (state.dbId && state.dbId !== anchor.dbId) throw new Error('Ankaret hör till en annan databas (identitet) – kontrollera manuellt')
 
     const stateCreated = !state.dbId

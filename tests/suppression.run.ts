@@ -5,14 +5,15 @@ import {
   addSuppression, initSuppressions, reconcileSuppressions, verifySuppressions, withdrawSuppression,
   adoptSuppressions, REQUEST_REF, VERIFICATION_METHODS, type VerificationMethod,
 } from '../lib/maintenance/suppression'
-import { databaseEndpoint, suppressionKeyConfigured, suppressionKeyId } from '../lib/leads/suppression'
+import { databaseEndpoint, databaseIdentity, IDENTITY_SQL, suppressionKeyConfigured, suppressionKeyId, type IdentityRow } from '../lib/leads/suppression'
 import { anchorStore, blobAnchorStore } from '../lib/leads/suppressionAnchor'
 
 // Administration av spärrlistan (rutinen: docs/gdpr-invandningar.md).
 //   Lokalt (standard): den lokala databasen, ankaret i en lokal fil (ZOLTRA_SUPPRESSION_ANCHOR_FILE).
 //   --target preview --blob-store <store-id>: Neon stripe-preview och det privata Blob-lagret för Preview (OIDC).
 //     Anslutningssträngen, spärrnyckeln och OIDC-token skrivs in dolt vid frågor – aldrig som argument eller i miljön.
-//     Bara endpoint PREVIEW_ENDPOINT och databasen neondb godtas. Production stöds inte.
+//     Bara databasidentiteten PREVIEW_IDENTITY (Neon-projekt, gren, databas – rapporterad av servern) godtas.
+//     Production-endpointen avvisas redan före anslutningen. Production stöds inte.
 //   npm run db:suppress -- add --kind email --ref INV-2026-001 --verified-by email_reply [--execute]
 //   npm run db:suppress -- withdraw --kind email --ref INV-2026-002 [--execute]
 //   npm run db:suppress -- verify | init [--adopt-existing] | reconcile [--execute] [--apply-withdrawals] | adopt --ref INV-…
@@ -21,7 +22,8 @@ import { anchorStore, blobAnchorStore } from '../lib/leads/suppressionAnchor'
 // Databasadressen läses aldrig från miljön (DATABASE_URL), så skriptet kan inte av misstag nå Production.
 
 const DEV_URL = 'postgres://zoltra:zoltra_local@127.0.0.1:54329/zoltra_dev?sslmode=disable'
-const PREVIEW_ENDPOINT = 'ep-bitter-sound-b9h6ltgt'
+const PREVIEW_IDENTITY = 'neon:noisy-bar-83666831/br-broad-lake-b9847l48/neondb'
+const PRODUCTION_ENDPOINT = 'ep-proud-feather-b9f7me80'
 const COMMANDS = ['add', 'withdraw', 'verify', 'init', 'reconcile', 'adopt'] as const
 
 function arg(name: string): string | undefined {
@@ -68,7 +70,7 @@ async function main() {
     const storeId = arg('blob-store')
     if (!storeId) throw new Error('Ange --blob-store med Preview-lagrets id (zoltra-suppression-preview)')
     url = await askHidden('Anslutningssträng till Neon stripe-preview: ')
-    if (databaseEndpoint(url) !== PREVIEW_ENDPOINT) throw new Error('Anslutningen gäller inte Preview-endpointen – avbryter')
+    if (databaseEndpoint(url) === PRODUCTION_ENDPOINT) throw new Error('Anslutningen gäller Production – avbryter')
     process.env.ZOLTRA_SUPPRESSION_KEY = await askHidden('Spärrnyckel för Preview: ')
     const oidcToken = await askHidden('OIDC-token för Vercel Preview: ')
     if (!oidcToken) throw new Error('OIDC-token saknas – avbryter')
@@ -76,7 +78,7 @@ async function main() {
   }
   if (!suppressionKeyConfigured()) throw new Error('Spärrnyckeln saknas eller är för kort (minst 32 tecken)')
   if (!store) throw new Error('ZOLTRA_SUPPRESSION_ANCHOR_FILE saknas – ange en lokal fil för ankaret')
-  const target = { store, endpoint: databaseEndpoint(url) }
+  const target = { store, url }
 
   const kind = arg('kind')
   const requestRef = arg('ref') ?? ''
@@ -89,10 +91,11 @@ async function main() {
   const pool = new Pool({ connectionString: url, max: 1 })
   const client = await pool.connect()
   try {
-    const { rows } = await client.query<{ db: string; port: number }>('SELECT current_database() AS db, inet_server_port() AS port')
-    const expected = preview ? rows[0].db === 'neondb' : rows[0].db === 'zoltra_dev' && rows[0].port === 54329
-    if (!expected) throw new Error('Fel databas – avbryter')
-    console.log(`Miljö: ${preview ? `Preview (${PREVIEW_ENDPOINT})` : 'lokal'}`)
+    const { rows } = await client.query<IdentityRow & { port: number }>(`SELECT ${IDENTITY_SQL}, inet_server_port() AS port`)
+    const id = databaseIdentity(rows[0], url)
+    const expected = preview ? 'identity' in id && id.identity === PREVIEW_IDENTITY : rows[0].db_name === 'zoltra_dev' && rows[0].port === 54329
+    if (!expected) throw new Error(`Fel databas${'reason' in id ? ` (${id.reason})` : ''} – avbryter`)
+    console.log(`Miljö: ${preview ? `Preview (${PREVIEW_IDENTITY})` : 'lokal'}`)
     console.log(`Nyckelns fingeravtryck: ${suppressionKeyId().slice(0, 8)}…`)
     if (command === 'add') {
       const report = await addSuppression(client, { kind: kind as 'email' | 'phone', value, requestRef, verifiedBy }, { execute, ...target })

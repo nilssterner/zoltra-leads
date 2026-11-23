@@ -41,7 +41,7 @@ Leadkortet och pipelinen visar en diskret text: "E-postadressen visas inte efter
 ## Etapp 2: externt ankare och spärr vid återställning
 
 - **Ankaret** (`lib/leads/suppressionAnchor.ts`) ligger utanför databasen och följer inte med vid en återställning.
-  Det innehåller databasens identitet (`suppression_state.db_id`), Neon-endpointen, nyckelns fingeravtryck, en
+  Det innehåller databasens identitet (`suppression_state.db_id`), databasens Neon-identitet (projekt, gren och databas, rapporterade av servern – inte endpointen, som byts med compute), nyckelns fingeravtryck, en
   kontrollsumma över de aktiva spärrarna och alla spärrar (återkallade markeras med `withdrawn`). Inga klartextvärden.
 - **Kontrollen** görs vid varje uppslag med kontaktuppgifter, utan cache: ankaret läses och databasens identitet,
   kontrollsumma och träffar hämtas i en och samma fråga. Vid minsta avvikelse lämnas inga kontaktuppgifter ut, och
@@ -71,7 +71,7 @@ och därefter med `--execute`. Kontaktuppgifter visas igen automatiskt när anka
    | Företagets allmänna adress eller växelnummer (info@, växel) | Bara på begäran av en verifierad företrädare för företaget, som en frivillig åtgärd. Hänvisa i första hand till reklamspärr hos SCB | `company_representative` |
 
 3. **Registrera spärren.** Lokalt med ankaret i en lokal fil, eller mot Preview med `--target preview --blob-store <id>`
-   (anslutningssträng, spärrnyckel och OIDC-token skrivs in dolt; bara endpoint `ep-bitter-sound-b9h6ltgt` godtas):
+   (anslutningssträng, spärrnyckel och OIDC-token skrivs in dolt; bara identiteten `neon:noisy-bar-83666831/br-broad-lake-b9847l48/neondb` godtas, och Production-endpointen avvisas före anslutningen):
    - Kommando: `ZOLTRA_SUPPRESSION_KEY=… ZOLTRA_SUPPRESSION_ANCHOR_FILE=… npm run db:suppress -- add --kind email --ref INV-2026-001 --verified-by email_reply`.
    - Värdet skrivs in vid frågan och tas aldrig emot som argument.
    - Kör först utan `--execute` (torrkörning). Kör sedan med `--execute`.
@@ -100,7 +100,7 @@ och därefter med `--execute`. Kontaktuppgifter visas igen automatiskt när anka
 
 ## Före Production (etapp 2 och beslut)
 
-- [ ] Godkänd övning med återställning i Preview, och ett beslut om skriptet för Production (egen endpoint och eget Blob-lager) (se rutan överst).
+- [ ] Godkänd övning med återställning i Preview, och ett beslut om skriptet för Production (egen Neon-identitet och eget Blob-lager) (se rutan överst).
 - [ ] Juridiskt beslut: ska kundernas fält i sparade leads och mejlhistorik raderas eller bara maskeras? Behövs ett biträdesavtal i villkoren?
 - [ ] Juridiskt beslut: ska kunderna underrättas med mejl utöver informationen i appen?
 - [ ] Beslut om vem som får köra registreringen mot Production, och hur körningen loggas.

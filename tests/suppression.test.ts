@@ -690,8 +690,9 @@ test('Blob-adaptern: på Vercel bara privat Blob via OIDC – ingen fil, inget s
   assert.match(source, /get\(ANCHOR_PATH, \{ access: 'private', useCache: false/)
   assert.match(source, /'create' in condition \? \{ allowOverwrite: false \} : \{ ifMatch: condition\.ifMatch \}/)
   const script = readFileSync(path.join(PROJECT_ROOT, 'tests/suppression.run.ts'), 'utf8')
-  assert.match(script, /PREVIEW_ENDPOINT = 'ep-bitter-sound-b9h6ltgt'/)
-  assert.match(script, /databaseEndpoint\(url\) !== PREVIEW_ENDPOINT/)
+  assert.match(script, /PREVIEW_IDENTITY = 'neon:noisy-bar-83666831\/br-broad-lake-b9847l48\/neondb'/)
+  assert.match(script, /id\.identity === PREVIEW_IDENTITY/)
+  assert.match(script, /databaseEndpoint\(url\) === PRODUCTION_ENDPOINT/)
   assert.doesNotMatch(script, /production'/, 'ingen väg till Production')
 })
 
@@ -713,4 +714,42 @@ test('byggkontrollen: verify bara i Preview för stripe-preview, alla andra Verc
     if (vercel === undefined) delete process.env.VERCEL; else process.env.VERCEL = vercel
   }
   assert.ok(config('phase-production-build'))
+})
+
+test('databasidentitet: Neon-projekt, gren och databas från servern; klientstyrda värden godtas aldrig', async () => {
+  const row = { db_name: 'neondb', neon_project: 'noisy-bar-83666831', neon_branch: 'br-broad-lake-b9847l48', neon_trusted: 2 }
+  const neon = 'neon:noisy-bar-83666831/br-broad-lake-b9847l48/neondb'
+  // Ny compute på samma gren (annan endpoint i adressen) ger samma identitet
+  assert.deepEqual(suppression.databaseIdentity(row, 'postgres://u:p@ep-a-1-pooler.x.neon.tech/neondb'), { identity: neon })
+  assert.deepEqual(suppression.databaseIdentity(row, 'postgres://u:p@ep-b-2.x.neon.tech/neondb'), { identity: neon })
+  // Annan gren eller databas ger en annan identitet
+  assert.notDeepEqual(suppression.databaseIdentity({ ...row, neon_branch: 'br-other-1' }), { identity: neon })
+  assert.notDeepEqual(suppression.databaseIdentity({ ...row, db_name: 'other' }), { identity: neon })
+  // Inte serverinställningar (t.ex. satta via options eller SET), eller fel format
+  assert.deepEqual(suppression.databaseIdentity({ ...row, neon_trusted: 0 }), { reason: 'identity_untrusted' })
+  assert.deepEqual(suppression.databaseIdentity({ ...row, neon_trusted: 1 }), { reason: 'identity_untrusted' })
+  assert.deepEqual(suppression.databaseIdentity({ ...row, neon_branch: 'BR/../x' }), { reason: 'identity_invalid' })
+  // Utan Neon: lokal identitet, men aldrig på Vercel (fail closed)
+  const local = { db_name: 'neondb', neon_project: null, neon_branch: null, neon_trusted: 0 }
+  assert.ok('identity' in suppression.databaseIdentity(local, 'postgres://u:p@127.0.0.1:5432/neondb'))
+  process.env.VERCEL = '1'
+  try {
+    assert.deepEqual(suppression.databaseIdentity(local, 'postgres://u:p@127.0.0.1:5432/neondb'), { reason: 'identity_missing' })
+  } finally {
+    delete process.env.VERCEL
+  }
+
+  // Integrerat: en neon.*-inställning som klienten själv satt (SET) godtas inte – verify och init stoppar
+  const reasons = await admin(async c => {
+    await c.query(`SET neon.project_id = 'noisy-bar-83666831'`)
+    await c.query(`SET neon.branch_id = 'br-broad-lake-b9847l48'`)
+    try {
+      await assert.rejects(maintenance.initSuppressions(c, { adoptExisting: true }), /identity_untrusted|Ankaret finns redan/)
+      return (await maintenance.verifySuppressions(c)).reasons
+    } finally {
+      await c.query('RESET neon.project_id')
+      await c.query('RESET neon.branch_id')
+    }
+  })
+  assert.ok(reasons.includes('identity_untrusted'))
 })

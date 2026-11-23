@@ -25,7 +25,7 @@ export interface SuppressionAnchor {
   version: 1
   /** suppression_state.db_id – databasen som ankaret hör till */
   dbId: string
-  /** Neon-endpointens id (värdnamnets första del utan -pooler) */
+  /** Databasens identitet: neon:<projekt>/<gren>/<databas> (lib/leads/suppression.ts, databaseIdentity) */
   endpoint: string
   /** Fingeravtryck av ZOLTRA_SUPPRESSION_KEY (lib/leads/suppression.ts) */
   keyId: string
