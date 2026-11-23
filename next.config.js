@@ -19,11 +19,13 @@ const nextConfig = {
     }]
   },
 }
-// Tillfällig spärr (GDPR etapp 2, tests/suppression-preview.check.ts): ingen next build på Vercel förrän ankaret är
-// initierat och verifierat – oavsett byggkommando. Tas bort först när etapp 2 ska driftsättas.
+// Tillfällig spärr (GDPR etapp 2, tests/suppression-preview.check.ts): next build på Vercel bara för Preview av
+// stripe-preview (där byggkontrollen först kräver verify ok) – oavsett byggkommando. Production och andra grenar
+// spärras. Tas bort först när etapp 2 ska driftsättas i Production.
 module.exports = (phase) => {
-  if (phase === 'phase-production-build' && process.env.VERCEL) {
-    throw new Error('[suppression-check] next build är spärrat på Vercel tills GDPR etapp 2 är aktiverad.')
+  const previewBranch = process.env.VERCEL_ENV === 'preview' && process.env.VERCEL_GIT_COMMIT_REF === 'stripe-preview'
+  if (phase === 'phase-production-build' && process.env.VERCEL && !previewBranch) {
+    throw new Error('[suppression-check] next build är spärrat på Vercel utom för Preview av stripe-preview.')
   }
   return nextConfig
 }

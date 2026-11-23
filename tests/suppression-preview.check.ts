@@ -4,11 +4,12 @@ import { initSuppressions, verifySuppressions, type VerifyReport } from '../lib/
 import { databaseEndpoint, databaseIdentity, IDENTITY_SQL, suppressionKeyConfigured, suppressionKeyId, type IdentityRow } from '../lib/leads/suppression'
 import { blobAnchorStore, type AnchorStore } from '../lib/leads/suppressionAnchor'
 
-// Tillfällig byggkontroll för GDPR etapp 2 (docs/gdpr-invandningar.md). Körs av vercel-build före next build.
+// Byggkontroll för GDPR etapp 2 (docs/gdpr-invandningar.md). Körs av vercel-build före next build.
 //   Preview-bygge av grenen stripe-preview: kör verify (bara läsning) mot Neon stripe-preview och Preview-lagret
-//     med byggets egen OIDC-token, loggar status och orsakskoder och avbryter sedan alltid bygget.
-//   Alla andra byggen på Vercel avbryts utan kontroll, så etapp 2 driftsätts inte ännu. next.config.js stoppar
-//   dessutom varje next build på Vercel, även om byggkommandot har ändrats.
+//     med byggets egen OIDC-token och loggar status och orsakskoder. Bygget fortsätter bara om verify ger ok=true
+//     med 0 spärrar och 0 avvikelser (buildAllowed) – varje annat resultat eller fel avbryter bygget.
+//   Alla andra byggen på Vercel (Production, andra grenar) avbryts utan kontroll. next.config.js stoppar
+//   dessutom next build på Vercel utanför Preview för stripe-preview, även om byggkommandot har ändrats.
 //   Lokalt (utan VERCEL) händer inget.
 // Ingen init eller annan skrivning: databasen läses i en READ ONLY-transaktion och ankarlagret kan bara läsas.
 // Undantag: engångskörningen av init (INIT_ONCE), se initFromEmpty.
@@ -65,7 +66,12 @@ export async function initFromEmpty(client: PoolClient, store: AnchorStore, url?
   return after.ok && after.anchorActive === 0 && after.databaseRows === 0 ? 'init_ok' : 'init_unverified'
 }
 
-async function verifyPreview(env: NodeJS.ProcessEnv): Promise<string> {
+/** Bygget tillåts bara för Preview av stripe-preview när verify gav exakt det förväntade – aldrig efter init */
+export function buildAllowed(mode: ReturnType<typeof previewCheckMode>, result: string): boolean {
+  return mode === 'verify' && result === 'expected' && !INIT_ONCE
+}
+
+export async function verifyPreview(env: Record<string, string | undefined>): Promise<string> {
   if (env.BLOB_READ_WRITE_TOKEN) return 'static_blob_token'
   if (!env.VERCEL_OIDC_TOKEN) return 'oidc_token_missing'
   if (env.BLOB_STORE_ID?.trim() !== PREVIEW_BLOB_STORE_ID) return 'blob_store_mismatch'
@@ -114,6 +120,10 @@ async function main() {
     const result = await verifyPreview(process.env).catch((err: Error) => `error:${err?.constructor?.name ?? 'Error'}`)
     const labels: Record<string, string> = { expected: 'FÖRVÄNTAT (verify ok, 0 spärrar)', init_ok: 'INIT KLAR (verify ok, 0 spärrar)' }
     console.log(`[suppression-check] Resultat: ${labels[result] ?? result}`)
+    if (buildAllowed(mode, result)) {
+      console.log('[suppression-check] Bygget tillåts: Preview stripe-preview, verify ok.')
+      return
+    }
   }
   console.error('[suppression-check] Bygget avbryts: GDPR etapp 2 är inte aktiverad för driftsättning.')
   process.exit(1)

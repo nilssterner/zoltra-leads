@@ -707,15 +707,49 @@ test('byggkontrollen: verify bara i Preview för stripe-preview, alla andra Verc
   assert.equal(previewCheckMode({ VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'main' }), 'block')
   assert.equal(previewCheckMode({ VERCEL: '1', VERCEL_ENV: 'preview' }), 'block')
   const config = require(path.join(PROJECT_ROOT, 'next.config.js')) as (phase: string) => unknown
-  const vercel = process.env.VERCEL
+  const saved = { VERCEL: process.env.VERCEL, VERCEL_ENV: process.env.VERCEL_ENV, VERCEL_GIT_COMMIT_REF: process.env.VERCEL_GIT_COMMIT_REF }
+  const setEnv = (env: Record<string, string | undefined>) => {
+    for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k]; else process.env[k] = v
+  }
   try {
-    process.env.VERCEL = '1'
-    assert.throws(() => config('phase-production-build'), /spärrat på Vercel/)
-    assert.ok(config('phase-development-server'))
+    // Bara Preview av stripe-preview får köra next build på Vercel
+    setEnv({ VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'stripe-preview' })
+    assert.ok(config('phase-production-build'))
+    for (const [env, ref] of [['production', 'stripe-preview'], ['production', 'main'], ['preview', 'main'], ['development', 'stripe-preview'], [undefined, undefined]]) {
+      setEnv({ VERCEL: '1', VERCEL_ENV: env, VERCEL_GIT_COMMIT_REF: ref })
+      assert.throws(() => config('phase-production-build'), /spärrat på Vercel/, `${env}/${ref}`)
+      assert.ok(config('phase-development-server'))
+    }
   } finally {
-    if (vercel === undefined) delete process.env.VERCEL; else process.env.VERCEL = vercel
+    setEnv(saved)
   }
   assert.ok(config('phase-production-build'))
+})
+
+test('byggkontrollen: bygget tillåts bara när verify gav exakt förväntat i Preview; alla GDPR-fel stoppar', async () => {
+  const { buildAllowed, verifyPreview } = require('./suppression-preview.check') as typeof PreviewCheck
+  assert.equal(buildAllowed('verify', 'expected'), true)
+  for (const mode of ['block', 'local'] as const) assert.equal(buildAllowed(mode, 'expected'), false)
+  for (const result of ['unexpected', 'init_ok', 'init_unverified', 'init_precondition_failed', 'static_blob_token', 'oidc_token_missing',
+    'blob_store_mismatch', 'database_url_missing', 'database_url_invalid', 'production_endpoint', 'key_missing',
+    'database_identity_mismatch', 'error:Error', 'error:BlobError', 'error:SuppressionUnavailableError', '']) {
+    assert.equal(buildAllowed('verify', result), false, result)
+  }
+  // Kontrollerna före anslutningen ger orsakskoder (påhittade värden, ingen anslutning)
+  const base = { VERCEL_OIDC_TOKEN: 'oidc', BLOB_STORE_ID: 'store_AipKWjCJ4Q8vvnX8', DATABASE_URL: 'postgres://u:p@ep-preview-1.x.neon.tech/neondb' }
+  assert.equal(await verifyPreview({ ...base, BLOB_READ_WRITE_TOKEN: 'x' }), 'static_blob_token')
+  assert.equal(await verifyPreview({ ...base, VERCEL_OIDC_TOKEN: undefined }), 'oidc_token_missing')
+  assert.equal(await verifyPreview({ ...base, BLOB_STORE_ID: 'store_other' }), 'blob_store_mismatch')
+  assert.equal(await verifyPreview({ ...base, DATABASE_URL: undefined }), 'database_url_missing')
+  assert.equal(await verifyPreview({ ...base, DATABASE_URL: 'inte en adress' }), 'database_url_invalid')
+  assert.equal(await verifyPreview({ ...base, DATABASE_URL: 'postgres://u:p@ep-proud-feather-b9f7me80-pooler.x.neon.tech/neondb' }), 'production_endpoint')
+  const key = process.env.ZOLTRA_SUPPRESSION_KEY
+  try {
+    delete process.env.ZOLTRA_SUPPRESSION_KEY
+    assert.equal(await verifyPreview(base), 'key_missing')
+  } finally {
+    process.env.ZOLTRA_SUPPRESSION_KEY = key
+  }
 })
 
 test('databasidentitet: Neon-projekt, gren och databas från servern; klientstyrda värden godtas aldrig', async () => {
