@@ -869,6 +869,42 @@ test('administrationsrouten: avstängd, ursprung, inloggning, behörighet och l�
     assert.equal((await route.POST(request(PATH, { body, cookie: other }))).status, 403)
     assert.equal((await route.POST(request(PATH, { body: { ...body, password: 'fel-lösenord' }, cookie: admin }))).status, 403)
     assert.equal(await audits(), 0, 'nekade anrop utför inget och loggas inte som åtgärd')
+    // Tillfällig diagnostik: inte lokalt eller i Production, bara booleska värden i Preview av stripe-preview
+    const denied = async (env: Record<string, string>, cookie = other) => {
+      Object.assign(process.env, env)
+      try {
+        const res = await route.POST(request(PATH, { body, cookie }))
+        return { status: res.status, text: await res.text() }
+      } finally {
+        for (const k of Object.keys(env)) delete process.env[k]
+      }
+    }
+    const previewEnv = { VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'stripe-preview' }
+    assert.doesNotMatch((await denied({})).text, /diagnostics/)
+    assert.doesNotMatch((await denied({ VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'stripe-preview' })).text, /diagnostics/)
+    assert.doesNotMatch((await denied({ VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'main' })).text, /diagnostics/)
+    const diag = await denied(previewEnv)
+    assert.equal(diag.status, 403)
+    assert.deepEqual(JSON.parse(diag.text), { error: 'Saknar behörighet.', diagnostics: {
+      adminListConfigured: true, sessionUserInList: false, looseMatch: false, previewStripePreview: true } })
+    const ids = process.env.ZOLTRA_ADMIN_USER_IDS!
+    process.env.ZOLTRA_ADMIN_USER_IDS = `"${adminId.toUpperCase()}"`
+    const quoted = await denied(previewEnv, admin)
+    assert.equal(quoted.status, 403)
+    assert.deepEqual(JSON.parse(quoted.text).diagnostics, { adminListConfigured: true, sessionUserInList: false, looseMatch: true, previewStripePreview: true })
+    process.env.ZOLTRA_ADMIN_USER_IDS = ''
+    assert.equal(JSON.parse((await denied(previewEnv, admin)).text).diagnostics.adminListConfigured, false)
+    process.env.ZOLTRA_ADMIN_USER_IDS = ids
+    for (const r of [diag, quoted]) {
+      assert.ok(!r.text.includes(adminId) && !r.text.toLowerCase().includes(adminId.toLowerCase()) && !r.text.includes('annan-id') && !r.text.includes('@'), 'inga ID eller e-post')
+    }
+    // Obehöriga utan giltig session eller från fel ursprung får ingen diagnostik
+    for (const res of [await denied(previewEnv, ''), await (async () => { Object.assign(process.env, previewEnv); try {
+      return await (await route.POST(new NextRequest(`${BASE}${PATH}`, { method: 'POST', headers: { cookie: other, 'content-type': 'application/json' }, body: JSON.stringify(body) }))).text()
+    } finally { delete process.env.VERCEL_ENV; delete process.env.VERCEL_GIT_COMMIT_REF } })()]) {
+      assert.doesNotMatch(typeof res === 'string' ? res : res.text, /diagnostics/)
+    }
+    assert.equal(await audits(), 0, 'diagnostiken utför ingen åtgärd')
     // Rätt: verify
     const ok = await route.POST(request(PATH, { body, cookie: admin }))
     assert.equal(ok.status, 200)
