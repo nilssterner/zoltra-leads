@@ -95,7 +95,9 @@ async function verifyPreview(env: NodeJS.ProcessEnv): Promise<string> {
     })
     console.log(`[suppression-check] ok=${report.ok} reasons=${report.reasons.join(',') || '-'} anchorActive=${report.anchorActive}`
       + ` databaseRows=${report.databaseRows} missingInDatabase=${report.missingInDatabase} extraInDatabase=${report.extraInDatabase}`)
-    const expected = report.reasons.join(',') === 'anchor_missing' && report.anchorActive === 0 && report.databaseRows === 0
+    // Efter init: ankaret och databasen stämmer och båda är tomma. Allt annat är fel.
+    const expected = report.ok && !report.reasons.length && report.anchorActive === 0 && report.databaseRows === 0
+      && report.missingInDatabase === 0 && report.extraInDatabase === 0
     return expected ? 'expected' : 'unexpected'
   } finally {
     await client.query('ROLLBACK').catch(() => {})
@@ -110,7 +112,7 @@ async function main() {
   if (mode === 'verify') {
     // Felmeddelanden skrivs inte ut (de kan innehålla adresser) – bara feltypen
     const result = await verifyPreview(process.env).catch((err: Error) => `error:${err?.constructor?.name ?? 'Error'}`)
-    const labels: Record<string, string> = { expected: 'FÖRVÄNTAT (anchor_missing, 0 spärrar)', init_ok: 'INIT KLAR (verify ok, 0 spärrar)' }
+    const labels: Record<string, string> = { expected: 'FÖRVÄNTAT (verify ok, 0 spärrar)', init_ok: 'INIT KLAR (verify ok, 0 spärrar)' }
     console.log(`[suppression-check] Resultat: ${labels[result] ?? result}`)
   }
   console.error('[suppression-check] Bygget avbryts: GDPR etapp 2 är inte aktiverad för driftsättning.')
