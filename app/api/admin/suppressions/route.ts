@@ -36,27 +36,9 @@ const json = (body: unknown, status = 200) => NextResponse.json(body, { status, 
 /** Miljöns namn: på Vercel preview eller production, annars local. */
 const environment = () => (process.env.VERCEL ? process.env.VERCEL_ENV ?? 'unknown' : 'local')
 
-const adminIds = () => (process.env.ZOLTRA_ADMIN_USER_IDS ?? '').split(',').map(id => id.trim()).filter(Boolean)
-
 function isAdmin(userId: string): boolean {
-  return adminIds().includes(userId)
-}
-
-/**
- * Tillfällig diagnostik för nekad behörighet – bara i Preview av stripe-preview, aldrig Production. Bara sant/falskt:
- * aldrig ID, listans innehåll eller längd. Ges först efter giltig inloggning och ger ingen behörighet.
- */
-function adminDiagnostics(userId: string) {
-  if (process.env.VERCEL_ENV !== 'preview' || process.env.VERCEL_GIT_COMMIT_REF !== 'stripe-preview') return undefined
-  const ids = adminIds()
-  const loose = (id: string) => id.replace(/^["']+|["']+$/g, '').trim().toLowerCase()
-  return {
-    adminListConfigured: ids.length > 0,
-    sessionUserInList: ids.includes(userId),
-    // Matchar om citattecken och skiftläge ignoreras: tyder på formatfel i miljövariabeln
-    looseMatch: ids.some(id => loose(id) === userId.toLowerCase()),
-    previewStripePreview: true,
-  }
+  const ids = (process.env.ZOLTRA_ADMIN_USER_IDS ?? '').split(',').map(id => id.trim()).filter(Boolean)
+  return ids.includes(userId)
 }
 
 /** Origin krävs och måste vara Zoltras egen (BETTER_AUTH_URL eller förfrågans värd). */
@@ -80,10 +62,7 @@ export async function POST(req: NextRequest) {
   }
   const userId = await getUserId(req)
   if (!userId) return json({ error: 'Logga in.' }, 401)
-  if (!isAdmin(userId)) {
-    const diagnostics = adminDiagnostics(userId)
-    return json({ error: 'Saknar behörighet.', ...(diagnostics && { diagnostics }) }, 403)
-  }
+  if (!isAdmin(userId)) return json({ error: 'Saknar behörighet.' }, 403)
   const limited = await enforceRateLimit([`suppression-admin:${userId}`, `suppression-admin-ip:${clientIp(req)}`], LIMIT, WINDOW_MS)
   if (limited) return limited
 
