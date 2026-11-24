@@ -19,6 +19,29 @@ import { activeEntries, anchorStore, parseAnchor, suppressionDigest, type Anchor
 export const VERIFICATION_METHODS = ['email_reply', 'sms_code', 'phone_callback', 'company_representative'] as const
 export type VerificationMethod = typeof VERIFICATION_METHODS[number]
 export const REQUEST_REF = /^INV-\d{4}-\d{3,6}$/
+/**
+ * Övningsspärr (GDPR etapp 2): registreras uttryckligen som test, aldrig som verifierad begäran. Bara i Vercel Preview
+ * av stripe-preview, bara fiktiva adresser under TEST_DRILL_DOMAIN och ärendereferenser i den reserverade serien
+ * INV-ÅÅÅÅ-9xxxxx (som verkliga ärenden aldrig får använda).
+ */
+export const TEST_DRILL = 'test_drill'
+export const TEST_DRILL_REF = /^INV-\d{4}-9\d{5}$/
+export const TEST_DRILL_DOMAIN = 'exempel.example'
+
+export const testDrillEnvironment = (env: Record<string, string | undefined> = process.env) =>
+  env.VERCEL_ENV === 'preview' && env.VERCEL_GIT_COMMIT_REF === 'stripe-preview'
+
+/** Orsaken till att begäran inte godtas med hänsyn till övningsspärrar, eller null */
+export function testDrillProblem(req: { kind: unknown; value: unknown; requestRef: string; verifiedBy: unknown }): string | null {
+  if (req.verifiedBy !== TEST_DRILL) {
+    return TEST_DRILL_REF.test(req.requestRef) ? 'Serien INV-ÅÅÅÅ-9xxxxx är reserverad för övningsspärrar (test_drill)' : null
+  }
+  if (!testDrillEnvironment()) return 'test_drill tillåts bara i Preview av stripe-preview'
+  if (!TEST_DRILL_REF.test(req.requestRef)) return 'test_drill kräver en ärendereferens i serien INV-ÅÅÅÅ-9xxxxx'
+  const email = req.kind === 'email' ? normalizeSuppressionEmail(req.value) : null
+  if (!email || email.split('@')[1] !== TEST_DRILL_DOMAIN) return `test_drill kräver en fiktiv e-postadress under ${TEST_DRILL_DOMAIN}`
+  return null
+}
 
 /** Lås för alla ändringar av spärrlistan (pg_advisory_xact_lock, släpps vid COMMIT/ROLLBACK). */
 const ADMIN_LOCK = 72184400210
@@ -27,7 +50,7 @@ export interface SuppressionRequest {
   kind: SuppressionKind
   value: string
   requestRef: string
-  verifiedBy: VerificationMethod
+  verifiedBy: VerificationMethod | typeof TEST_DRILL
 }
 
 export interface SuppressionReport {
@@ -52,7 +75,11 @@ function normalizedValue(kind: SuppressionKind, value: string): string {
 
 function validate(req: SuppressionRequest): string {
   if (!REQUEST_REF.test(req.requestRef)) throw new Error('Ärendereferensen måste ha formen INV-ÅÅÅÅ-NNN')
-  if (!VERIFICATION_METHODS.includes(req.verifiedBy)) throw new Error(`Verifieringssättet måste vara ett av: ${VERIFICATION_METHODS.join(', ')}`)
+  if (req.verifiedBy !== TEST_DRILL && !VERIFICATION_METHODS.includes(req.verifiedBy)) {
+    throw new Error(`Verifieringssättet måste vara ett av: ${VERIFICATION_METHODS.join(', ')}`)
+  }
+  const drill = testDrillProblem(req)
+  if (drill) throw new Error(drill)
   return normalizedValue(req.kind, req.value)
 }
 

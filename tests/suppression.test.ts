@@ -887,6 +887,83 @@ test('administrationsrouten: avstängd, ursprung, inloggning, behörighet och l�
   }
 })
 
+test('övningsspärr (test_drill): bara Preview av stripe-preview, fiktiv adress, reserverad serie; registreras som test', async () => {
+  const route = load<typeof import('@/app/api/admin/suppressions/route')>('@/app/api/admin/suppressions/route')
+  const PATH = '/api/admin/suppressions'
+  const drillAdmin = await createVerifiedUser(authRoute, 'admin3-sparr@example.se')
+  const adminId = (await db.query<{ id: string }>(`SELECT id FROM users WHERE email = 'admin3-sparr@example.se'`)).rows[0].id
+  const REF = 'INV-2026-900001'
+  const drill = { action: 'add', requestRef: REF, kind: 'email', value: 'test@exempel.example', verifiedBy: 'test_drill' }
+  const call = async (body: Record<string, unknown>, env: Record<string, string> = {}) => {
+    Object.assign(process.env, env)
+    try {
+      const res = await route.POST(request(PATH, { body: { password: 'säkert-lösenord-123', ...body }, cookie: drillAdmin }))
+      return { status: res.status, json: await res.json() as Record<string, unknown> }
+    } finally {
+      for (const k of Object.keys(env)) delete process.env[k]
+    }
+  }
+  const preview = { VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'stripe-preview' }
+  const audits = async () => (await db.query<{ test_drill: boolean; execute: boolean; result: string }>(
+    'SELECT test_drill, execute, result FROM suppression_audit WHERE admin_user_id = $1 ORDER BY id', [adminId])).rows
+  const drillRows = async () => Number((await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM contact_suppressions WHERE verified_by = 'test_drill'`)).rows[0].n)
+  process.env.ZOLTRA_SUPPRESSION_ADMIN = '1'
+  process.env.ZOLTRA_ADMIN_USER_IDS = adminId
+  const external = anchorMod().memoryAuditStore()
+  anchorMod().setAuditStoreForTests(external)
+  try {
+    // Förbjudet: fel miljö (lokalt/Development, Production, annan gren) – även som torrkörning
+    for (const env of [{} as Record<string, string>, { VERCEL_ENV: 'development', VERCEL_GIT_COMMIT_REF: 'stripe-preview' },
+      { VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'stripe-preview' }, { VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'main' },
+      { VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'main' }]) {
+      const r = await call(drill, env)
+      assert.equal(r.status, 400, JSON.stringify(env))
+      assert.match(String(r.json.error), /bara i Preview av stripe-preview/)
+    }
+    // Förbjudet i Preview: annan domän, underdomän, telefon, fel serie
+    for (const body of [{ ...drill, value: 'test@exempel.se' }, { ...drill, value: 'test@sub.exempel.example' },
+      { ...drill, value: 'test@exempel.example.se' }, { ...drill, kind: 'phone', value: '070-123 45 67' },
+      { ...drill, requestRef: 'INV-2026-010' }, { ...drill, requestRef: 'INV-2026-90001' }, { ...drill, requestRef: 'INV-2026-800001' }]) {
+      assert.equal((await call(body, preview)).status, 400, JSON.stringify(body))
+    }
+    // Den reserverade serien får aldrig användas för en verklig verifiering
+    for (const env of [{} as Record<string, string>, preview]) {
+      const r = await call({ ...drill, verifiedBy: 'email_reply' }, env)
+      assert.equal(r.status, 400)
+      assert.match(String(r.json.error), /reserverad för övningsspärrar/)
+    }
+    assert.deepEqual(await audits(), [], 'nekade anrop loggas inte och utför inget')
+    assert.equal(await drillRows(), 0)
+    // Även direkt i underhållskoden och i databasen
+    await assert.rejects(admin(c => maintenance.addSuppression(c, { kind: 'email', value: 'test@exempel.example', requestRef: REF, verifiedBy: 'test_drill' }, { execute: true })), /bara i Preview/)
+    await assert.rejects(db.query(`INSERT INTO contact_suppressions (value_hash, kind, request_ref, verified_by) VALUES ('e1:${'0'.repeat(64)}', 'email', 'INV-2026-010', 'test_drill')`))
+    await assert.rejects(db.query(`INSERT INTO contact_suppressions (value_hash, kind, request_ref, verified_by) VALUES ('e1:${'0'.repeat(64)}', 'email', 'INV-2026-010', 'okänd')`))
+
+    // Tillåtet i Preview av stripe-preview: torrkörning och sedan spärr, uttryckligen som test
+    const dry = await call(drill, preview)
+    assert.deepEqual([dry.status, dry.json.testDrill, dry.json.execute], [200, true, false])
+    assert.equal(await drillRows(), 0)
+    const added = await call({ ...drill, execute: true }, preview)
+    assert.deepEqual([added.status, added.json.testDrill], [200, true])
+    assert.deepEqual((await db.query(`SELECT request_ref, verified_by FROM contact_suppressions WHERE verified_by = 'test_drill'`)).rows,
+      [{ request_ref: REF, verified_by: 'test_drill' }])
+    assert.deepEqual(await audits(), [{ test_drill: true, execute: false, result: 'ok:dry_run' }, { test_drill: true, execute: true, result: 'ok' }])
+    const records = Array.from(external.records.values()).map(r => JSON.parse(String(r)) as { testDrill: boolean })
+    assert.ok(records.length === 4 && records.every(r => r.testDrill === true), 'Blob-auditposterna markerade som test')
+    // Verifieringen godtar övningsspärren och ankaret stämmer
+    assert.equal(((await call({ action: 'verify' }, preview)).json.result as { ok: boolean }).ok, true)
+    // Städning: återkallas med bekräftelse (vanlig withdraw)
+    const withdrawn = await call({ action: 'withdraw', requestRef: REF, kind: 'email', value: drill.value, execute: true, confirm: `withdraw:${REF}` })
+    assert.equal(withdrawn.status, 200)
+    assert.equal(await drillRows(), 0)
+    assert.equal((await db.query('SELECT test_drill FROM suppression_audit WHERE admin_user_id = $1 AND action = $2', [adminId, 'withdraw'])).rows[0].test_drill, false)
+  } finally {
+    anchorMod().setAuditStoreForTests(null)
+    delete process.env.ZOLTRA_SUPPRESSION_ADMIN
+    delete process.env.ZOLTRA_ADMIN_USER_IDS
+  }
+})
+
 test('administrationsrouten: add och withdraw med ärendereferens och bekräftelse, auditlogg, fail closed och inga värden ut', async () => {
   const route = load<typeof import('@/app/api/admin/suppressions/route')>('@/app/api/admin/suppressions/route')
   const PATH = '/api/admin/suppressions'

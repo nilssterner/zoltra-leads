@@ -8,7 +8,7 @@ import { auditStore } from '@/lib/leads/suppressionAnchor'
 import { normalizeSuppressionEmail, normalizeSuppressionPhone, suppressionKeyId } from '@/lib/leads/suppression'
 import {
   addSuppression, reconcileSuppressions, verifySuppressions, withdrawSuppression,
-  REQUEST_REF, VERIFICATION_METHODS, type VerificationMethod,
+  REQUEST_REF, TEST_DRILL, VERIFICATION_METHODS, testDrillProblem, type VerificationMethod,
 } from '@/lib/maintenance/suppression'
 
 // Administration av spärrlistan (GDPR etapp 2, docs/gdpr-invandningar.md). Återanvänder add, withdraw, verify och
@@ -89,22 +89,26 @@ export async function POST(req: NextRequest) {
       && (kind === 'email' ? normalizeSuppressionEmail(body.value) : normalizeSuppressionPhone(body.value))
     if (!valid) return json({ error: kind === 'email' ? 'E-postadressen kunde inte tolkas.' : 'Telefonnumret kunde inte tolkas.' }, 400)
   }
-  if (action === 'add' && !VERIFICATION_METHODS.includes(body.verifiedBy as VerificationMethod)) {
+  if (action === 'add' && body.verifiedBy !== TEST_DRILL && !VERIFICATION_METHODS.includes(body.verifiedBy as VerificationMethod)) {
     return json({ error: `Ange verifiedBy: ${VERIFICATION_METHODS.join(', ')}.` }, 400)
   }
+  // Övningsspärr (test_drill): bara Preview av stripe-preview, fiktiv adress och reserverad ärendeserie
+  const drillProblem = action === 'add' ? testDrillProblem({ kind, value: body.value, requestRef: requestRef!, verifiedBy: body.verifiedBy }) : null
+  if (drillProblem) return json({ error: `${drillProblem}.` }, 400)
+  const testDrill = action === 'add' && body.verifiedBy === TEST_DRILL
 
   // Auditloggen skrivs först, i Blob och i databasen: utan båda utförs ingenting (fail closed)
   const external = auditStore()
   if (!external) return json({ error: 'Auditlagret saknas – inget har ändrats.' }, 503)
   const auditId = randomUUID()
   const startedAt = new Date().toISOString()
-  const record = { auditId, adminUserId: userId, action, execute, requestRef, environment: environment() }
+  const record = { auditId, adminUserId: userId, action, execute, requestRef, environment: environment(), testDrill }
   const name = (phase: string) => `${startedAt.replace(/[:.]/g, '-')}-${auditId}-${phase}.json`
   const started = await external.append(name('start'), { ...record, phase: 'start', at: startedAt }).then(() => true, () => false)
   if (!started) return json({ error: 'Auditloggen kunde inte skrivas – inget har ändrats.' }, 503)
   const inserted = await pool.query(
-    `INSERT INTO suppression_audit (audit_id, admin_user_id, action, execute, request_ref, environment) VALUES ($1, $2, $3, $4, $5, $6)`,
-    [auditId, userId, action, execute, requestRef, environment()],
+    `INSERT INTO suppression_audit (audit_id, admin_user_id, action, execute, request_ref, environment, test_drill) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [auditId, userId, action, execute, requestRef, environment(), testDrill],
   ).then(() => true, () => false)
   if (!inserted) {
     await external.append(name('result'), { ...record, phase: 'result', at: new Date().toISOString(), result: 'aborted:audit_db' }).catch(() => null)
@@ -126,7 +130,7 @@ export async function POST(req: NextRequest) {
     const value = body.value as string
     let result: unknown
     if (action === 'add') {
-      result = await addSuppression(client, { kind: kind as 'email' | 'phone', value, requestRef: requestRef!, verifiedBy: body.verifiedBy as VerificationMethod }, { execute })
+      result = await addSuppression(client, { kind: kind as 'email' | 'phone', value, requestRef: requestRef!, verifiedBy: body.verifiedBy as VerificationMethod | typeof TEST_DRILL }, { execute })
     } else if (action === 'withdraw') {
       result = await withdrawSuppression(client, { kind: kind as 'email' | 'phone', value, requestRef: requestRef! }, { execute })
     } else if (action === 'verify') {
@@ -136,7 +140,7 @@ export async function POST(req: NextRequest) {
     }
     const auditComplete = await finish(execute ? 'ok' : 'ok:dry_run')
     console.log(`[zoltra] Spärrlistan: ${action}${execute ? '' : ' (torrkörning)'} av administratör (audit ${auditId}) – ok`)
-    return json({ ok: true, action, execute, environment: environment(), keyId: suppressionKeyId().slice(0, 8), auditId, auditComplete, result })
+    return json({ ok: true, action, execute, testDrill, environment: environment(), keyId: suppressionKeyId().slice(0, 8), auditId, auditComplete, result })
   } catch (err) {
     const code = `error:${(err as Error)?.constructor?.name ?? 'Error'}`
     await finish(code)

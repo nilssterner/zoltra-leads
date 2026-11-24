@@ -116,3 +116,18 @@ och därefter med `--execute`. Kontaktuppgifter visas igen automatiskt när anka
 - `execute` saknas = torrkörning. `add`, `withdraw` och `reconcile` med `execute` kräver `requestRef`. `withdraw` och `reconcile` med `execute` kräver `confirm: "<action>:<requestRef>"`.
 - Auditlogg i två lager: miljöns privata Blob-lager (`suppression-audit/`, append-only med `allowOverwrite:false`, en start- och en resultatpost per åtgärd – överlever en återställning av databasen) och `suppression_audit` (migrering `suppression-audit-schema.sql`). Administratör, åtgärd, ärendereferens, miljö, tidpunkt och resultat; aldrig värdet, hashen eller nyckeln. Båda skrivs före åtgärden; kan någon inte skrivas utförs inget. Kan resultatet inte loggas efteråt visar svaret `auditComplete: false`.
 - Svaret innehåller bara antal, orsakskoder, miljö och nyckelns fingeravtryck (8 tecken).
+
+## Övningsspärr (test_drill)
+
+För övningar i Preview finns `verifiedBy: "test_drill"`. Den registreras uttryckligen som test i spärrlistan
+(`verified_by = 'test_drill'`), ankaret och auditloggen (`test_drill = true`, Blob: `testDrill: true`) – aldrig som en
+verifierad begäran. Den godtas bara när alla villkor gäller:
+
+- Vercel Preview av grenen `stripe-preview` (aldrig Production, andra grenar, Development eller lokalt),
+- en fiktiv e-postadress direkt under `exempel.example` (t.ex. `test@exempel.example`),
+- en ärendereferens i serien `INV-ÅÅÅÅ-9xxxxx` (sex siffror som börjar på 9).
+
+Serien `INV-ÅÅÅÅ-9xxxxx` är reserverad: verkliga ärenden med andra verifieringssätt avvisas i den serien.
+Databasen kräver samma serie för `test_drill` (migreringen `suppression-test-drill-schema.sql`, som måste köras före
+driftsättningen – annars nekas alla administrationsanrop eftersom auditraden inte kan skrivas). Övningsspärren tas
+bort med en vanlig `withdraw` med bekräftelse.
