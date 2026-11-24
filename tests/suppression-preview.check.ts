@@ -7,7 +7,8 @@ import { blobAnchorStore, type AnchorStore } from '../lib/leads/suppressionAncho
 // Byggkontroll för GDPR etapp 2 (docs/gdpr-invandningar.md). Körs av vercel-build före next build.
 //   Preview-bygge av grenen stripe-preview: kör verify (bara läsning) mot Neon stripe-preview och Preview-lagret
 //     med byggets egen OIDC-token och loggar status och orsakskoder. Bygget fortsätter bara om verify ger ok=true
-//     med 0 spärrar och 0 avvikelser (buildAllowed) – varje annat resultat eller fel avbryter bygget.
+//     och ankaret och databasen är helt synkroniserade (synchronized, buildAllowed), oavsett antal spärrar – varje
+//     annat resultat eller fel avbryter bygget.
 //   Alla andra byggen på Vercel (Production, andra grenar) avbryts utan kontroll. next.config.js stoppar
 //   dessutom next build på Vercel utanför Preview för stripe-preview, även om byggkommandot har ändrats.
 //   Lokalt (utan VERCEL) händer inget.
@@ -66,6 +67,11 @@ export async function initFromEmpty(client: PoolClient, store: AnchorStore, url?
   return after.ok && after.anchorActive === 0 && after.databaseRows === 0 ? 'init_ok' : 'init_unverified'
 }
 
+/** verify utan avvikelse: ok, inga orsaker och samma aktiva spärrar i ankaret som i databasen (0, 1 eller flera) */
+export function synchronized(r: VerifyReport): boolean {
+  return r.ok && !r.reasons.length && r.anchorActive === r.databaseRows && r.missingInDatabase === 0 && r.extraInDatabase === 0
+}
+
 /** Bygget tillåts bara för Preview av stripe-preview när verify gav exakt det förväntade – aldrig efter init */
 export function buildAllowed(mode: ReturnType<typeof previewCheckMode>, result: string): boolean {
   return mode === 'verify' && result === 'expected' && !INIT_ONCE
@@ -101,10 +107,8 @@ export async function verifyPreview(env: Record<string, string | undefined>): Pr
     })
     console.log(`[suppression-check] ok=${report.ok} reasons=${report.reasons.join(',') || '-'} anchorActive=${report.anchorActive}`
       + ` databaseRows=${report.databaseRows} missingInDatabase=${report.missingInDatabase} extraInDatabase=${report.extraInDatabase}`)
-    // Efter init: ankaret och databasen stämmer och båda är tomma. Allt annat är fel.
-    const expected = report.ok && !report.reasons.length && report.anchorActive === 0 && report.databaseRows === 0
-      && report.missingInDatabase === 0 && report.extraInDatabase === 0
-    return expected ? 'expected' : 'unexpected'
+    // Ankaret och databasen stämmer helt överens (oavsett antal spärrar). Allt annat är fel.
+    return synchronized(report) ? 'expected' : 'unexpected'
   } finally {
     await client.query('ROLLBACK').catch(() => {})
     client.release()
@@ -118,7 +122,7 @@ async function main() {
   if (mode === 'verify') {
     // Felmeddelanden skrivs inte ut (de kan innehålla adresser) – bara feltypen
     const result = await verifyPreview(process.env).catch((err: Error) => `error:${err?.constructor?.name ?? 'Error'}`)
-    const labels: Record<string, string> = { expected: 'FÖRVÄNTAT (verify ok, 0 spärrar)', init_ok: 'INIT KLAR (verify ok, 0 spärrar)' }
+    const labels: Record<string, string> = { expected: 'FÖRVÄNTAT (verify ok, ankare och databas synkroniserade)', init_ok: 'INIT KLAR (verify ok, 0 spärrar)' }
     console.log(`[suppression-check] Resultat: ${labels[result] ?? result}`)
     if (buildAllowed(mode, result)) {
       console.log('[suppression-check] Bygget tillåts: Preview stripe-preview, verify ok.')

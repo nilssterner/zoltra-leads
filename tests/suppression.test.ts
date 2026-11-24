@@ -727,7 +727,20 @@ test('byggkontrollen: verify bara i Preview för stripe-preview, alla andra Verc
 })
 
 test('byggkontrollen: bygget tillåts bara när verify gav exakt förväntat i Preview; alla GDPR-fel stoppar', async () => {
-  const { buildAllowed, verifyPreview } = require('./suppression-preview.check') as typeof PreviewCheck
+  const { buildAllowed, verifyPreview, synchronized } = require('./suppression-preview.check') as typeof PreviewCheck
+  // Synkroniserat oavsett antal spärrar; varje avvikelse stoppar
+  const report = (active: number, rows = active, extra: Partial<import('@/lib/maintenance/suppression').VerifyReport> = {}) =>
+    ({ ok: true, reasons: [] as string[], anchorActive: active, databaseRows: rows, missingInDatabase: 0, extraInDatabase: 0, ...extra })
+  for (const n of [0, 1, 3]) assert.equal(synchronized(report(n)), true, `${n} spärrar`)
+  for (const r of [
+    report(1, 0, { ok: false, reasons: ['digest_mismatch'], missingInDatabase: 1 }),
+    report(1, 0, { ok: true, missingInDatabase: 1 }),
+    report(3, 4, { ok: true, extraInDatabase: 1 }),
+    report(2, 1),
+    report(0, 0, { ok: false, reasons: ['anchor_missing'] }),
+    report(1, 1, { ok: true, reasons: ['identity_mismatch'] }),
+    report(1, 1, { ok: false }),
+  ]) assert.equal(synchronized(r), false, JSON.stringify(r))
   assert.equal(buildAllowed('verify', 'expected'), true)
   for (const mode of ['block', 'local'] as const) assert.equal(buildAllowed(mode, 'expected'), false)
   for (const result of ['unexpected', 'init_ok', 'init_unverified', 'init_precondition_failed', 'static_blob_token', 'oidc_token_missing',
