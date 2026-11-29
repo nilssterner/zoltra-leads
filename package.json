@@ -16,6 +16,7 @@
     "db:orphans": "tsc -p tests/tsconfig.json && node .test-build/tests/orphans.run.js",
     "db:suppress": "tsc -p tests/tsconfig.json && node .test-build/tests/suppression.run.js",
     "db:places-inventory": "tsc -p tests/tsconfig.json && node .test-build/tests/places-inventory.run.js",
+    "db:production-sql": "tsc -p tests/tsconfig.json && node .test-build/tests/production-migrations.run.js",
     "stripe:sync": "tsc -p tests/tsconfig.json && node .test-build/tests/stripe-sync.run.js"
   },
   "dependencies": {

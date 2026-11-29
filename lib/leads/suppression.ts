@@ -2,6 +2,7 @@ import { createHmac } from 'crypto'
 import { queryOne } from '@/lib/db'
 import { ACTIVE_DIGEST_SQL, anchorStore, parseAnchor } from '@/lib/leads/suppressionAnchor'
 import { maskScbSavedLeads } from '@/lib/leads/scbChecks'
+import { PRODUCTION_ENABLED, runtimeTarget } from '@/lib/leads/suppressionTargets'
 import type { LeadResult } from '@/lib/types'
 
 // Spärrade kontaktuppgifter (tabellen contact_suppressions): e-postadresser och telefonnummer som en registrerad person
@@ -152,6 +153,20 @@ const GATE_SQL = `SELECT
   ARRAY(SELECT value_hash FROM contact_suppressions WHERE value_hash = ANY($1::text[])) AS hits`
 
 /**
+ * På Vercel: bara miljöns egen databas och lager (lib/leads/suppressionTargets.ts) – aldrig en annan miljös, och
+ * Production bara när lanseringen är aktiverad. Orsakskod eller null; utanför Vercel (lokalt, tester) alltid null.
+ */
+export function environmentMismatch(identity: string, env: Record<string, string | undefined> = process.env): string | null {
+  if (!env.VERCEL) return null
+  const target = runtimeTarget(env)
+  if (!target) return 'target_unknown'
+  if (target.name === 'production' && !PRODUCTION_ENABLED) return 'production_not_enabled'
+  if (identity !== target.identity) return 'target_identity_mismatch'
+  if (!target.blobStoreId || env.BLOB_STORE_ID?.trim() !== target.blobStoreId) return 'target_store_mismatch'
+  return null
+}
+
+/**
  * Spärrade hashar bland de givna, efter kontroll mot ankaret. Ingen cache: ankaret läses och databasen frågas vid
  * varje anrop. Kastar SuppressionUnavailableError vid minsta avvikelse; loggen visar bara orsakskoden.
  */
@@ -169,6 +184,8 @@ async function verifiedHits(candidates: string[]): Promise<Set<string>> {
   const id = row ? databaseIdentity(row) : { reason: 'identity_missing' }
   if ('reason' in id) fail(id.reason)
   else if (id.identity !== anchor.endpoint) fail('identity_mismatch')
+  const targetProblem = 'identity' in id ? environmentMismatch(id.identity) : null
+  if (targetProblem) fail(targetProblem)
   if (!row || Number(row.states) !== 1) fail('state_missing')
   if (row!.db_id !== anchor.dbId) fail('db_mismatch')
   if (row!.digest !== anchor.digest) fail('digest_mismatch')

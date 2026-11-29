@@ -796,6 +796,22 @@ test('omkontroll: en körning i taget, tidsbudget och gemensam takt mot SCB', as
   }
 })
 
+test('Production: SCB är enda företagskälla – Google Places och okonfigurerad källa godtas inte', () => {
+  const saved = { VERCEL_ENV: process.env.VERCEL_ENV, ZOLTRA_LEAD_SOURCE: process.env.ZOLTRA_LEAD_SOURCE }
+  try {
+    process.env.VERCEL_ENV = 'production'
+    process.env.ZOLTRA_LEAD_SOURCE = 'google_places'
+    assert.equal(sources.activeLeadSource(), null)
+    process.env.ZOLTRA_LEAD_SOURCE = 'scb'
+    assert.equal(sources.activeLeadSource(), 'scb')
+    process.env.VERCEL_ENV = 'preview'
+    process.env.ZOLTRA_LEAD_SOURCE = 'google_places'
+    assert.equal(sources.activeLeadSource(), 'google_places', 'Preview och lokalt oförändrat')
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v
+  }
+})
+
 test('enskilda näringsidkare känns igen på personnummerformat', () => {
   assert.equal(scb.isNaturalPerson('198001011234'), true)
   assert.equal(scb.isNaturalPerson('165560000001'), false)

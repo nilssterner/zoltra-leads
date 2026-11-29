@@ -3,33 +3,35 @@ import { Pool, type PoolClient } from 'pg'
 import { initSuppressions, verifySuppressions, type VerifyReport } from '../lib/maintenance/suppression'
 import { databaseEndpoint, databaseIdentity, IDENTITY_SQL, suppressionKeyConfigured, suppressionKeyId, type IdentityRow } from '../lib/leads/suppression'
 import { blobAnchorStore, type AnchorStore } from '../lib/leads/suppressionAnchor'
+import { PRODUCTION_ENABLED, PRODUCTION_ENDPOINT, SUPPRESSION_TARGETS } from '../lib/leads/suppressionTargets'
 
-// Byggkontroll för GDPR etapp 2 (docs/gdpr-invandningar.md). Körs av vercel-build före next build.
-//   Preview-bygge av grenen stripe-preview: kör verify (bara läsning) mot Neon stripe-preview och Preview-lagret
-//     med byggets egen OIDC-token och loggar status och orsakskoder. Bygget fortsätter bara om verify ger ok=true
-//     och ankaret och databasen är helt synkroniserade (synchronized, buildAllowed), oavsett antal spärrar – varje
-//     annat resultat eller fel avbryter bygget.
-//   Alla andra byggen på Vercel (Production, andra grenar) avbryts utan kontroll. next.config.js stoppar
-//   dessutom next build på Vercel utanför Preview för stripe-preview, även om byggkommandot har ändrats.
+// Byggkontroll för GDPR etapp 2 (docs/gdpr-invandningar.md, docs/production-lansering.md). Körs av vercel-build
+// före next build.
+//   Preview-bygge av stripe-preview, och Production-bygge av main när lib/launch-gate.json aktiverar lanseringen:
+//     kör verify (bara läsning) mot miljöns egen Neon-gren och eget Blob-lager (lib/leads/suppressionTargets.ts) med
+//     byggets OIDC-token. Bygget fortsätter bara om verify ger ok=true och ankaret och databasen är helt
+//     synkroniserade (synchronized, buildAllowed). Production kräver dessutom fastställt lager och fastställda
+//     nyckelfingeravtryck för både Production och Preview, så att Preview-lager eller Preview-nyckel aldrig godtas.
+//   Alla andra byggen på Vercel avbryts utan kontroll. next.config.js stoppar dessutom next build på Vercel utanför
+//   samma miljöer, även om byggkommandot har ändrats.
 //   Lokalt (utan VERCEL) händer inget.
 // Ingen init eller annan skrivning: databasen läses i en READ ONLY-transaktion och ankarlagret kan bara läsas.
 // Undantag: engångskörningen av init (INIT_ONCE), se initFromEmpty.
 
-/** Databasidentiteten (Neon-projekt, gren, databas) som servern ska rapportera – se databaseIdentity */
-const PREVIEW_IDENTITY = 'neon:noisy-bar-83666831/br-broad-lake-b9847l48/neondb'
-/** Känd Production-endpoint: avvisas redan före anslutningen */
-const PRODUCTION_ENDPOINT = 'ep-proud-feather-b9f7me80'
 /**
- * Engångskörning av init i Preview-bygget (GDPR etapp 2). Sätts till true i en enda, separat godkänd commit och
- * tillbaka till false direkt därefter. Gäller bara samma byggen som verify (Preview, stripe-preview, rätt identitet,
- * lager och nyckel) – aldrig lokalt eller i andra miljöer.
+ * Engångskörning av init i en miljös bygge (GDPR etapp 2). Sätts till 'preview' eller 'production' i en enda,
+ * separat godkänd commit och tillbaka till null direkt därefter. Gäller bara samma byggen som verify (rätt miljö,
+ * gren, identitet, lager och nyckel) – aldrig lokalt eller i andra miljöer. Ett bygge med init driftsätts aldrig.
  */
-const INIT_ONCE = false
-const PREVIEW_BLOB_STORE_ID = 'store_AipKWjCJ4Q8vvnX8'
+const INIT_ONCE: 'preview' | 'production' | null = null
 
-export function previewCheckMode(env: Record<string, string | undefined>): 'local' | 'verify' | 'block' {
+export type CheckMode = 'local' | 'preview' | 'production' | 'block'
+
+export function checkMode(env: Record<string, string | undefined>): CheckMode {
   if (!env.VERCEL) return 'local'
-  return env.VERCEL_ENV === 'preview' && env.VERCEL_GIT_COMMIT_REF === 'stripe-preview' ? 'verify' : 'block'
+  if (env.VERCEL_ENV === 'preview' && env.VERCEL_GIT_COMMIT_REF === SUPPRESSION_TARGETS.preview.gitRef) return 'preview'
+  if (env.VERCEL_ENV === 'production' && env.VERCEL_GIT_COMMIT_REF === SUPPRESSION_TARGETS.production.gitRef && PRODUCTION_ENABLED) return 'production'
+  return 'block'
 }
 
 /** Ankarlagret utan skrivning – verify ska aldrig skriva, och gör den det ändå stoppas den här. */
@@ -72,39 +74,60 @@ export function synchronized(r: VerifyReport): boolean {
   return r.ok && !r.reasons.length && r.anchorActive === r.databaseRows && r.missingInDatabase === 0 && r.extraInDatabase === 0
 }
 
-/** Bygget tillåts bara för Preview av stripe-preview när verify gav exakt det förväntade – aldrig efter init */
-export function buildAllowed(mode: ReturnType<typeof previewCheckMode>, result: string): boolean {
-  return mode === 'verify' && result === 'expected' && !INIT_ONCE
+/** Bygget tillåts bara för Preview eller aktiverad Production när verify gav exakt det förväntade – aldrig efter init */
+export function buildAllowed(mode: CheckMode, result: string): boolean {
+  return (mode === 'preview' || mode === 'production') && result === 'expected' && INIT_ONCE === null
 }
 
-export async function verifyPreview(env: Record<string, string | undefined>): Promise<string> {
+/** Kontrollerna före anslutningen: OIDC, miljöns lager, databasadress och nyckel. Orsakskod eller null. */
+export function precheck(env: Record<string, string | undefined>, name: 'preview' | 'production', keyIdPrefix: string): string | null {
+  const target = SUPPRESSION_TARGETS[name]
+  const preview = SUPPRESSION_TARGETS.preview
   if (env.BLOB_READ_WRITE_TOKEN) return 'static_blob_token'
   if (!env.VERCEL_OIDC_TOKEN) return 'oidc_token_missing'
-  if (env.BLOB_STORE_ID?.trim() !== PREVIEW_BLOB_STORE_ID) return 'blob_store_mismatch'
+  const store = env.BLOB_STORE_ID?.trim()
+  if (!target.blobStoreId) return 'blob_store_unconfigured'
+  if (name === 'production' && store === preview.blobStoreId) return 'preview_store_in_production'
+  if (store !== target.blobStoreId) return 'blob_store_mismatch'
   // Bara orsakskoden loggas – aldrig adressen, värdnamnet eller den faktiska endpointen
   if (!env.DATABASE_URL) return 'database_url_missing'
   const endpoint = databaseEndpoint(env.DATABASE_URL)
   if (!endpoint) return 'database_url_invalid'
-  if (endpoint === PRODUCTION_ENDPOINT) return 'production_endpoint'
-  if (!suppressionKeyConfigured()) return 'key_missing'
-  console.log(`[suppression-check] Nyckelns fingeravtryck: ${suppressionKeyId().slice(0, 8)}…`)
+  if (name === 'preview' && endpoint === PRODUCTION_ENDPOINT) return 'production_endpoint'
+  if (!keyIdPrefix) return 'key_missing'
+  if (name === 'production') {
+    // Production: båda fingeravtrycken måste vara fastställda, och Preview-nyckeln godtas aldrig
+    if (!preview.keyIdPrefix) return 'preview_key_unpinned'
+    if (keyIdPrefix === preview.keyIdPrefix) return 'preview_key_in_production'
+    if (!target.keyIdPrefix) return 'key_unpinned'
+  }
+  if (target.keyIdPrefix && keyIdPrefix !== target.keyIdPrefix) return 'key_mismatch'
+  return null
+}
+
+export async function verifyTarget(env: Record<string, string | undefined>, name: 'preview' | 'production'): Promise<string> {
+  const keyIdPrefix = suppressionKeyConfigured() ? suppressionKeyId().slice(0, 8) : ''
+  if (keyIdPrefix) console.log(`[suppression-check] Nyckelns fingeravtryck: ${keyIdPrefix}…`)
+  const problem = precheck(env, name, keyIdPrefix)
+  if (problem) return problem
+  const target = SUPPRESSION_TARGETS[name]
+  const storeId = target.blobStoreId!
 
   const pool = new Pool({ connectionString: env.DATABASE_URL, max: 1 })
   const client = await pool.connect()
   try {
     await client.query('BEGIN READ ONLY')
-    // Identiteten som servern rapporterar (inga hemligheter): Preview, eller orsakskoden
+    // Identiteten som servern rapporterar (inga hemligheter): miljöns namn, eller orsakskoden
     const { rows } = await client.query<IdentityRow>(`SELECT ${IDENTITY_SQL}`)
     const id = databaseIdentity(rows[0], env.DATABASE_URL)
-    console.log(`[suppression-check] Databasidentitet: ${'reason' in id ? id.reason : id.identity === PREVIEW_IDENTITY ? 'stripe_preview' : 'identity_mismatch'}`)
-    if (!('identity' in id) || id.identity !== PREVIEW_IDENTITY) return 'database_identity_mismatch'
-    if (INIT_ONCE) {
+    const label = 'reason' in id ? id.reason : id.identity === target.identity ? (name === 'preview' ? 'stripe_preview' : 'production') : 'identity_mismatch'
+    console.log(`[suppression-check] Databasidentitet: ${label}`)
+    if (!('identity' in id) || id.identity !== target.identity) return 'database_identity_mismatch'
+    if (INIT_ONCE === name) {
       await client.query('ROLLBACK')
-      return await initFromEmpty(client, blobAnchorStore({ storeId: PREVIEW_BLOB_STORE_ID }), env.DATABASE_URL)
+      return await initFromEmpty(client, blobAnchorStore({ storeId }), env.DATABASE_URL)
     }
-    const report = await verifySuppressions(client, {
-      store: readOnly(blobAnchorStore({ storeId: PREVIEW_BLOB_STORE_ID })), url: env.DATABASE_URL,
-    })
+    const report = await verifySuppressions(client, { store: readOnly(blobAnchorStore({ storeId })), url: env.DATABASE_URL })
     console.log(`[suppression-check] ok=${report.ok} reasons=${report.reasons.join(',') || '-'} anchorActive=${report.anchorActive}`
       + ` databaseRows=${report.databaseRows} missingInDatabase=${report.missingInDatabase} extraInDatabase=${report.extraInDatabase}`)
     // Ankaret och databasen stämmer helt överens (oavsett antal spärrar). Allt annat är fel.
@@ -116,16 +139,18 @@ export async function verifyPreview(env: Record<string, string | undefined>): Pr
   }
 }
 
+export const verifyPreview = (env: Record<string, string | undefined>) => verifyTarget(env, 'preview')
+
 async function main() {
-  const mode = previewCheckMode(process.env)
+  const mode = checkMode(process.env)
   if (mode === 'local') return
-  if (mode === 'verify') {
+  if (mode === 'preview' || mode === 'production') {
     // Felmeddelanden skrivs inte ut (de kan innehålla adresser) – bara feltypen
-    const result = await verifyPreview(process.env).catch((err: Error) => `error:${err?.constructor?.name ?? 'Error'}`)
+    const result = await verifyTarget(process.env, mode).catch((err: Error) => `error:${err?.constructor?.name ?? 'Error'}`)
     const labels: Record<string, string> = { expected: 'FÖRVÄNTAT (verify ok, ankare och databas synkroniserade)', init_ok: 'INIT KLAR (verify ok, 0 spärrar)' }
-    console.log(`[suppression-check] Resultat: ${labels[result] ?? result}`)
+    console.log(`[suppression-check] Resultat (${mode}): ${labels[result] ?? result}`)
     if (buildAllowed(mode, result)) {
-      console.log('[suppression-check] Bygget tillåts: Preview stripe-preview, verify ok.')
+      console.log(`[suppression-check] Bygget tillåts: ${mode === 'preview' ? 'Preview stripe-preview' : 'Production main'}, verify ok.`)
       return
     }
   }

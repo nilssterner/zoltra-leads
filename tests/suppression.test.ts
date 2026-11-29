@@ -742,12 +742,14 @@ test('Blob-adaptern: på Vercel bara privat Blob via OIDC – ingen fil, inget s
 
 test('byggkontrollen: verify bara i Preview för stripe-preview, alla andra Vercel-byggen spärras', () => {
   // Laddas först här: modulen läser in lib/db, som annars skulle läsas in innan testdatabasen startat
-  const { previewCheckMode } = require('./suppression-preview.check') as typeof PreviewCheck
-  assert.equal(previewCheckMode({}), 'local')
-  assert.equal(previewCheckMode({ VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'stripe-preview' }), 'verify')
-  assert.equal(previewCheckMode({ VERCEL: '1', VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'stripe-preview' }), 'block')
-  assert.equal(previewCheckMode({ VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'main' }), 'block')
-  assert.equal(previewCheckMode({ VERCEL: '1', VERCEL_ENV: 'preview' }), 'block')
+  const { checkMode } = require('./suppression-preview.check') as typeof PreviewCheck
+  assert.equal(checkMode({}), 'local')
+  assert.equal(checkMode({ VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'stripe-preview' }), 'preview')
+  assert.equal(checkMode({ VERCEL: '1', VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'stripe-preview' }), 'block')
+  assert.equal(checkMode({ VERCEL: '1', VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'main' }), 'block', 'Production är inte aktiverad')
+  assert.equal(checkMode({ VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'main' }), 'block')
+  assert.equal(checkMode({ VERCEL: '1', VERCEL_ENV: 'preview' }), 'block')
+  assert.deepEqual(JSON.parse(readFileSync(path.join(PROJECT_ROOT, 'lib/launch-gate.json'), 'utf8')), { productionEnabled: false, scbRecheckInProduction: false })
   const config = require(path.join(PROJECT_ROOT, 'next.config.js')) as (phase: string) => unknown
   const saved = { VERCEL: process.env.VERCEL, VERCEL_ENV: process.env.VERCEL_ENV, VERCEL_GIT_COMMIT_REF: process.env.VERCEL_GIT_COMMIT_REF }
   const setEnv = (env: Record<string, string | undefined>) => {
@@ -783,12 +785,14 @@ test('byggkontrollen: bygget tillåts bara när verify gav exakt förväntat i P
     report(1, 1, { ok: true, reasons: ['identity_mismatch'] }),
     report(1, 1, { ok: false }),
   ]) assert.equal(synchronized(r), false, JSON.stringify(r))
-  assert.equal(buildAllowed('verify', 'expected'), true)
+  assert.equal(buildAllowed('preview', 'expected'), true)
+  assert.equal(buildAllowed('production', 'expected'), true, 'bara när checkMode gett production (aktiverad)')
   for (const mode of ['block', 'local'] as const) assert.equal(buildAllowed(mode, 'expected'), false)
   for (const result of ['unexpected', 'init_ok', 'init_unverified', 'init_precondition_failed', 'static_blob_token', 'oidc_token_missing',
     'blob_store_mismatch', 'database_url_missing', 'database_url_invalid', 'production_endpoint', 'key_missing',
     'database_identity_mismatch', 'error:Error', 'error:BlobError', 'error:SuppressionUnavailableError', '']) {
-    assert.equal(buildAllowed('verify', result), false, result)
+    assert.equal(buildAllowed('preview', result), false, result)
+    assert.equal(buildAllowed('production', result), false, result)
   }
   // Kontrollerna före anslutningen ger orsakskoder (påhittade värden, ingen anslutning)
   const base = { VERCEL_OIDC_TOKEN: 'oidc', BLOB_STORE_ID: 'store_AipKWjCJ4Q8vvnX8', DATABASE_URL: 'postgres://u:p@ep-preview-1.x.neon.tech/neondb' }
@@ -805,6 +809,54 @@ test('byggkontrollen: bygget tillåts bara när verify gav exakt förväntat i P
   } finally {
     process.env.ZOLTRA_SUPPRESSION_KEY = key
   }
+})
+
+test('byggkontrollen för Production: eget lager och egen nyckel krävs; Preview-lager och Preview-nyckel godtas aldrig', () => {
+  const { precheck } = require('./suppression-preview.check') as typeof PreviewCheck
+  const { SUPPRESSION_TARGETS } = load<typeof import('@/lib/leads/suppressionTargets')>('@/lib/leads/suppressionTargets')
+  const prod = SUPPRESSION_TARGETS.production
+  const preview = SUPPRESSION_TARGETS.preview
+  const env = { VERCEL_OIDC_TOKEN: 'oidc', BLOB_STORE_ID: 'store_prod', DATABASE_URL: 'postgres://u:p@ep-prod-1.x.neon.tech/neondb' }
+  // Som i koden i dag: Production-lagret och fingeravtrycken är inte fastställda – Production stoppas
+  assert.equal(prod.blobStoreId, null)
+  assert.equal(precheck(env, 'production', 'aaaaaaaa'), 'blob_store_unconfigured')
+  const saved = { store: prod.blobStoreId, key: prod.keyIdPrefix, previewKey: preview.keyIdPrefix }
+  try {
+    prod.blobStoreId = 'store_prod'
+    assert.equal(precheck({ ...env, BLOB_STORE_ID: preview.blobStoreId! }, 'production', 'aaaaaaaa'), 'preview_store_in_production')
+    assert.equal(precheck({ ...env, BLOB_STORE_ID: 'store_annan' }, 'production', 'aaaaaaaa'), 'blob_store_mismatch')
+    assert.equal(precheck(env, 'production', ''), 'key_missing')
+    assert.equal(precheck(env, 'production', 'aaaaaaaa'), 'preview_key_unpinned')
+    preview.keyIdPrefix = 'bbbbbbbb'
+    assert.equal(precheck(env, 'production', 'bbbbbbbb'), 'preview_key_in_production')
+    assert.equal(precheck(env, 'production', 'aaaaaaaa'), 'key_unpinned')
+    prod.keyIdPrefix = 'aaaaaaaa'
+    assert.equal(precheck(env, 'production', 'cccccccc'), 'key_mismatch')
+    assert.equal(precheck(env, 'production', 'aaaaaaaa'), null)
+    // Preview: Production-lagret och Production-endpointen godtas aldrig
+    assert.equal(precheck({ ...env, BLOB_STORE_ID: 'store_prod' }, 'preview', 'bbbbbbbb'), 'blob_store_mismatch')
+    assert.equal(precheck({ ...env, BLOB_STORE_ID: preview.blobStoreId!, DATABASE_URL: 'postgres://u:p@ep-proud-feather-b9f7me80.x.neon.tech/neondb' }, 'preview', 'bbbbbbbb'), 'production_endpoint')
+    assert.equal(precheck({ ...env, BLOB_STORE_ID: preview.blobStoreId! }, 'preview', 'cccccccc'), 'key_mismatch', 'fastställt Preview-fingeravtryck kontrolleras')
+  } finally {
+    prod.blobStoreId = saved.store
+    prod.keyIdPrefix = saved.key
+    preview.keyIdPrefix = saved.previewKey
+  }
+})
+
+test('spärrkontrollen vid körning: bara miljöns egen databas och lager; Production stoppas tills lanseringen aktiveras', () => {
+  const { environmentMismatch } = suppression
+  const { SUPPRESSION_TARGETS } = load<typeof import('@/lib/leads/suppressionTargets')>('@/lib/leads/suppressionTargets')
+  const preview = SUPPRESSION_TARGETS.preview
+  const prod = SUPPRESSION_TARGETS.production
+  const vercel = (env: Record<string, string>) => ({ VERCEL: '1', ...env })
+  assert.equal(environmentMismatch(preview.identity, {}), null, 'lokalt och i tester')
+  assert.equal(environmentMismatch(preview.identity, vercel({ VERCEL_ENV: 'preview', BLOB_STORE_ID: preview.blobStoreId! })), null)
+  assert.equal(environmentMismatch(prod.identity, vercel({ VERCEL_ENV: 'preview', BLOB_STORE_ID: preview.blobStoreId! })), 'target_identity_mismatch')
+  assert.equal(environmentMismatch(preview.identity, vercel({ VERCEL_ENV: 'preview', BLOB_STORE_ID: 'store_annan' })), 'target_store_mismatch')
+  assert.equal(environmentMismatch(preview.identity, vercel({ VERCEL_ENV: 'development' })), 'target_unknown')
+  assert.equal(environmentMismatch(prod.identity, vercel({ VERCEL_ENV: 'production', BLOB_STORE_ID: 'store_prod' })), 'production_not_enabled')
+  assert.equal(environmentMismatch(preview.identity, vercel({ VERCEL_ENV: 'production', BLOB_STORE_ID: preview.blobStoreId! })), 'production_not_enabled')
 })
 
 test('databasidentitet: Neon-projekt, gren och databas från servern; klientstyrda värden godtas aldrig', async () => {
@@ -851,7 +903,7 @@ test('byggkontrollens engångs-init: bara från tomt läge, sedan verify; upprep
   const url = process.env.DATABASE_URL
   const states = async () => Number((await db.query<{ n: number }>('SELECT count(*)::int AS n FROM suppression_state')).rows[0].n)
   // Init är avstängd som standard och körs aldrig lokalt
-  assert.match(readFileSync(path.join(PROJECT_ROOT, 'tests/suppression-preview.check.ts'), 'utf8'), /^const INIT_ONCE = false$/m)
+  assert.match(readFileSync(path.join(PROJECT_ROOT, 'tests/suppression-preview.check.ts'), 'utf8'), /^const INIT_ONCE: 'preview' \| 'production' \| null = null$/m)
 
   // Tomt läge: init och verify lyckas
   await db.query('DELETE FROM suppression_state')

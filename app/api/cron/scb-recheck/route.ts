@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { recheckScbWorkplaces } from '@/lib/leads/scbRecheck'
+import { PRODUCTION_ENABLED, SCB_RECHECK_IN_PRODUCTION } from '@/lib/leads/suppressionTargets'
 
 // Daglig omkontroll av SCB:s spärrar för sparade SCB-leads (Vercel Cron, vercel.json; lib/leads/scbRecheck.ts).
-// Kräver CRON_SECRET (utan hemlighet nekas alla anrop). Tills vidare spärrad i Production: Vercel kör cron bara mot
-// Production, så i Preview körs den manuellt med hemligheten. Spärren tas bort när funktionen aktiveras i Production.
+// Kräver CRON_SECRET (utan hemlighet nekas alla anrop). Spärrad i Production tills lib/launch-gate.json aktiverar
+// både lanseringen och omkontrollen. Vercel kör cron bara mot Production; i Preview körs den manuellt med hemligheten.
 export const dynamic = 'force-dynamic'
 // Under Vercels gräns på 300 s (Hobby); omkontrollen stannar efter 240 s
 export const maxDuration = 300
@@ -13,7 +14,10 @@ export async function GET(req: NextRequest) {
   if (!secret || req.headers.get('authorization') !== `Bearer ${secret}`) {
     return NextResponse.json({ error: 'Ej auktoriserat' }, { status: 401 })
   }
-  if (process.env.VERCEL_ENV === 'production') return NextResponse.json({ error: 'Inte aktiverad' }, { status: 404 })
+  // Production: bara när både lanseringen och omkontrollen är aktiverade (lib/launch-gate.json)
+  if (process.env.VERCEL_ENV === 'production' && !(PRODUCTION_ENABLED && SCB_RECHECK_IN_PRODUCTION)) {
+    return NextResponse.json({ error: 'Inte aktiverad' }, { status: 404 })
+  }
   try {
     const result = await recheckScbWorkplaces()
     const line = `[zoltra] SCB-omkontroll: kontrollerade=${result.checked} misslyckade=${result.failed} äldre_än_10_dagar=${result.staleOver10Days}`

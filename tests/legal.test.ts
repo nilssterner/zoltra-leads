@@ -88,3 +88,21 @@ test('priskorten visar pris både exklusive och inklusive moms', () => {
   assert.match(t, /1 499 kr \/mån inkl\. moms 1 199,20 kr\/mån exkl\. moms/)
   assert.ok(!/1 123,75|1 873,75/.test(t), 'momsen läggs inte på två gånger')
 })
+
+test('juridiska versioner: ändrad villkorstext kräver höjd version i lib/legal.ts', () => {
+  const { createHash } = require('crypto') as typeof import('crypto')
+  const { readFileSync } = require('fs') as typeof import('fs')
+  const { LEGAL_VERSIONS } = require('@/lib/legal') as typeof import('@/lib/legal')
+  const { PROJECT_ROOT } = require('./helpers') as typeof import('./helpers')
+  const hash = (file: string) => createHash('sha256').update(readFileSync(`${PROJECT_ROOT}/${file}`)).digest('hex').slice(0, 16)
+  // Ändras en sida: höj versionen (användarna har godkänt en viss version, terms_acceptances) och uppdatera hashen här
+  const recorded = {
+    villkor: ['app/villkor/page.tsx', '2026-11-02', 'f0be32b43b77fbf9'],
+    integritet: ['app/integritet/page.tsx', '2026-11-29', 'bdf0bb0510a35276'],
+    abonnemangsvillkor: ['app/abonnemangsvillkor/page.tsx', '2026-11-12.2', '037fad5ad67fc7f2'],
+  } as const
+  for (const [doc, [file, version, digest]] of Object.entries(recorded)) {
+    assert.deepEqual([LEGAL_VERSIONS[doc as keyof typeof LEGAL_VERSIONS], hash(file)], [version, digest],
+      `${doc}: texten eller versionen har ändrats – höj LEGAL_VERSIONS.${doc} och uppdatera den registrerade hashen`)
+  }
+})

@@ -86,6 +86,8 @@ export function sourcePolicy(id: unknown): SourcePolicy {
  */
 export function activeLeadSource(): LeadSourceId | null {
   const value = process.env.ZOLTRA_LEAD_SOURCE?.trim()
+  // Production: bara SCB vid lansering (Google Places-villkoren är inte klarlagda, docs/places-arkitektur.md)
+  if (process.env.VERCEL_ENV === 'production' && value !== 'scb') return null
   return isLeadSourceId(value) ? value : null
 }
 
