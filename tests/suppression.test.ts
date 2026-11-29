@@ -361,6 +361,39 @@ test('administratörens spärr rensar Zoltras sökhistorik men ändrar inte kund
   assert.deepEqual(saved, { email: 'info@hamnen.example', phone: '0515-12 34 56', notes: 'Ring efter lunch' })
 })
 
+test('SCB-spärrstatus per kanal och okända koder; GDPR-spärren har företräde även när SCB tillåter', async () => {
+  const email = 'scb-kanal@example.se'
+  const cookie = await createVerifiedUser(authRoute, email)
+  const uid = await userId(email)
+  // Isolerade testdata: egna arbetsställen (3001–3006) och fiktiva kontaktuppgifter
+  const lead = (n: number) => db.query(`INSERT INTO lead_contacts (user_id, name, email, phone, place_id, source) VALUES ($1, $2, $3, $4, $5, 'scb')`,
+    [uid, `Kanal ${n}`, `kontakt${n}@kanal.example`, `031-300 30 0${n % 10}`, `scb:${n}`])
+  const check = (n: number, r: number, t: number, e: number, age = '1 day') => db.query(
+    `INSERT INTO scb_workplace_checks (cfar_nr, reklam_code, telefon_code, epost_code, status, checked_at) VALUES ($1, $2, $3, $4, 'verified', now() - $5::interval)`,
+    [n, r, t, e, age])
+  await db.query('DELETE FROM scb_workplace_checks WHERE cfar_nr BETWEEN 3001 AND 3006')
+  for (const n of [3001, 3002, 3003, 3004, 3005, 3006]) await lead(n)
+  await check(3001, 1, 2, 1)          // telefonkod 2 (telemarketing): bara telefon döljs
+  await check(3002, 1, 1, 2)          // e-postkod 2: bara e-post döljs
+  await check(3003, 7, 1, 1)          // okänd reklamkod: allt döljs
+  await check(3004, 1, 9, 1)          // okänd telefonkod: telefon döljs
+  await check(3005, 1, 1, 1, '15 days') // utgången kontroll: allt döljs
+  await check(3006, 1, 1, 1)          // SCB tillåter, men e-postadressen har en GDPR-spärr
+  await suppress('email', 'kontakt3006@kanal.example', 'INV-2026-3006')
+
+  const leads = load<typeof LeadsRoute>('@/app/api/leads/route')
+  const body = await (await leads.GET(request('/api/leads', { cookie }))).json() as { leads: { name: string; email: string; phone: string; suppressed?: string[]; scb_check?: { reason: string; hidden: string[] } }[] }
+  const got = Object.fromEntries(body.leads.map(l => [l.name, { email: l.email, phone: l.phone, suppressed: l.suppressed ?? [], scb: l.scb_check ?? null }]))
+  assert.deepEqual(got['Kanal 3001'], { email: 'kontakt3001@kanal.example', phone: '', suppressed: [], scb: { reason: 'channel', hidden: ['phone'] } })
+  assert.deepEqual(got['Kanal 3002'], { email: '', phone: '031-300 30 02', suppressed: [], scb: { reason: 'channel', hidden: ['email'] } })
+  assert.deepEqual(got['Kanal 3003'], { email: '', phone: '', suppressed: [], scb: { reason: 'advertising', hidden: ['phone', 'email'] } })
+  assert.deepEqual(got['Kanal 3004'], { email: 'kontakt3004@kanal.example', phone: '', suppressed: [], scb: { reason: 'channel', hidden: ['phone'] } })
+  assert.deepEqual(got['Kanal 3005'], { email: '', phone: '', suppressed: [], scb: { reason: 'unverified', hidden: ['phone', 'email'] } })
+  // GDPR först: e-posten döljs som invändning (suppressed), telefonen visas eftersom SCB tillåter den
+  assert.deepEqual(got['Kanal 3006'], { email: '', phone: '031-300 30 06', suppressed: ['email'], scb: null })
+  assert.ok(!JSON.stringify(body).includes('kontakt3006@kanal.example'))
+})
+
 test('export: spärrade uppgifter ingår inte i sökhistorik, sparade leads, mejlhistorik eller utkorg', async () => {
   const email = 'sparr-export@example.se'
   const cookie = await createVerifiedUser(authRoute, email)
