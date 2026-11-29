@@ -491,16 +491,22 @@ test('källans AI-policy styr om leadkontext skickas till mejlgeneratorn; kredit
     tone: 'Professionell', length: 'Kort', language: 'Svenska', cta: 'Boka möte',
     leadContext: '- SCB-KONTEXT Testgatan 1', leadSource: 'scb',
   }
+  // SCB:s policy tillåter inte extern AI: kontexten skickas inte (SCB-läget har egna tester i email-generator.test.ts)
   const policy = sources.SOURCE_POLICIES.scb
-  try {
-    policy.ai = false
-    assert.equal((await generate(request('/api/generate-email', { body, cookie }))).status, 200)
-    assert.ok(!claude.prompts.at(-1)!.includes('SCB-KONTEXT'))
-  } finally {
-    policy.ai = true
-  }
+  assert.equal(policy.ai, false)
   assert.equal((await generate(request('/api/generate-email', { body, cookie }))).status, 200)
-  assert.ok(claude.prompts.at(-1)!.includes('SCB-KONTEXT'))
+  assert.ok(!claude.prompts.at(-1)!.includes('SCB-KONTEXT'))
+  // SCB-läget (ZOLTRA_LEAD_SOURCE=scb): servern ignorerar klientens kontext och mottagarens namn även om policyn
+  // skulle ändras – klienten kan inte kringgå det
+  try {
+    policy.ai = true
+    assert.equal((await generate(request('/api/generate-email', { body, cookie }))).status, 200)
+    const prompt = claude.prompts.at(-1)!
+    assert.ok(!prompt.includes('SCB-KONTEXT') && !prompt.includes('Restaurang Hamnen'))
+    assert.match(prompt, /- Company: \{\{FÖRETAG\}\}/)
+  } finally {
+    policy.ai = false
+  }
   assert.equal(await creditsUsed('scb-ai@example.se'), 2)
 })
 

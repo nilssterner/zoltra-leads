@@ -82,7 +82,7 @@ export default function LeadForm({ formData, onChange, onSubmit, onClear, onLoad
           <Field id="lead-prospect-industry" label="Bransch eller typ av verksamhet">
             <input id="lead-prospect-industry" className={inputClass} value={formData.prospectIndustry} onChange={set('prospectIndustry')} placeholder="t.ex. byggföretag, webbyrå, restaurang…" />
           </Field>
-          <Field id="lead-prospect-problem" label="Varför kontaktar du dem? (valfritt)" hint="Ju mer specifikt, desto mer relevant mejl">
+          <Field id="lead-prospect-problem" label="Varför kontaktar du dem? (valfritt)" hint="Ju mer specifikt, desto mer relevant mejl. Texten skickas till AI-tjänsten – klistra inte in uppgifter från SCB:s register om mottagaren.">
             <textarea
               id="lead-prospect-problem"
               aria-describedby="lead-prospect-problem-hint"

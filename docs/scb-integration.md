@@ -53,6 +53,15 @@ Källor: [SCB – API:et för SCB:s allmänna företagsregister](https://www.scb
 - Okända spärrkoder räknas som spärrade.
 - Enskilda näringsidkare (personnummer) utesluts.
 - Webbplats lämnas tom. AI-rankning används inte för SCB-resultat.
+- **Inga SCB-uppgifter till AI (Anthropic):** `ai: false` för `scb`. I mejlgenereringen (`app/api/generate-email/route.ts`)
+  gäller SCB-läget för allt utom uttryckligen `ZOLTRA_LEAD_SOURCE=google_places`, även okonfigurerad källa. Servern
+  ignorerar då klientens `leadSource`, `leadContext` och tidigare ämnesrader (`previousSubjects`, även vid
+  regenerering från historiken – de finns kvar i Zoltras historik), skickar inte mottagarens webbplats, e-post eller
+  bransch och ersätter namnet med platshållaren `{{FÖRETAG}}`. Namnet sätts in efter AI-svaret med
+  svensk genitiv (`AB:s`, `Lindqvists`). En platshållare som inte kan sättas in avvisas och krediten återförs.
+  Branschen i prompten är användarens eget sökord. Kvar: fri text som användaren själv skriver (företagsprofil,
+  erbjudande, motivering) skickas oförändrad och kan inte kontrolleras – fältet har en upplysning om att inte klistra
+  in uppgifter från registret.
 
 ## Licensstatus
 

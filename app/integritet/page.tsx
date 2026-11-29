@@ -74,7 +74,7 @@ export default function IntegritetPage() {
       <Section title="Mottagare och leverantörer">
         <p>Vi delar uppgifter med leverantörer som behandlar dem för vår räkning och enligt våra instruktioner:</p>
         <ul>
-          <li><strong>Anthropic:</strong> AI-tjänst som tar emot din företagsprofil och uppgifter om det företag du skriver till, för att ta fram mejlförslag.</li>
+          <li><strong>Anthropic:</strong> AI-tjänst som tar emot din företagsprofil, ditt erbjudande, dina inställningar och de instruktioner du själv skriver, för att ta fram mejlförslag. Uppgifter från SCB:s företagsregister om det företag du skriver till skickas inte till Anthropic: mottagarens namn sätts in i mejlet först efteråt, hos Zoltra.</li>
           <li><strong>SCB:</strong> tar emot den kommun och de branscher du söker efter, men inga uppgifter om dig.</li>
           <li><strong>Stripe:</strong> hanterar betalningar och abonnemang. Stripe tar emot din e-postadress och ett id för ditt konto från oss, och de uppgifter du själv anger i betalningen. Stripe behandlar vissa uppgifter som självständigt personuppgiftsansvarig, till exempel för att förhindra bedrägerier och uppfylla egna lagkrav. Läs mer i Stripes integritetspolicy.</li>
           <li><strong>Leverantörer av drift, databas och e-postutskick:</strong> lagrar uppgifterna och skickar e-post om bekräftelse av e-postadress och lösenordsåterställning.</li>

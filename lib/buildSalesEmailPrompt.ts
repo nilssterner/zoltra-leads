@@ -8,6 +8,9 @@ export const EMAIL_ANGLES = [
   { title: 'Värdebaserad', instruction: 'Value-based: open with one concrete outcome the sender\'s offer can give this type of business (time, cost, quality or customer experience), described in general terms without invented numbers.' },
 ] as const
 
+/** Vinkel 2 när inget om mottagaren är känt: branschen enligt avsändarens sökord, inga registeruppgifter */
+const ANONYMOUS_PERSONAL_ANGLE = 'Personal and industry-specific: connect the offer to how this type of business (the industry given above) typically works, without stating anything about this specific company and without claiming the sender has experience with such businesses.'
+
 const TONE_INSTRUCTIONS: Record<Tone, string> = {
   Professionell: 'Professional: factual, correct and respectful.',
   Personlig: 'Personal: warm and written directly to this specific recipient.',
@@ -19,6 +22,32 @@ const LENGTH_INSTRUCTIONS: Record<Length, string> = {
   Kort: 'Each email body: at most 80 words.',
   Medel: 'Each email body: 80–140 words.',
   Långt: 'Each email body: 140–220 words.',
+}
+
+/**
+ * Platshållare för mottagarens företagsnamn när mottagaren inte får beskrivas för AI:n (SCB-läget, se
+ * app/api/generate-email/route.ts). Servern sätter in det riktiga namnet efter AI-svaret med withRecipient.
+ */
+export const RECIPIENT_PLACEHOLDER = '{{FÖRETAG}}'
+const PLACEHOLDER_PATTERN = /\{\{\s*FÖRETAG\s*\}\}(:s|['’]s|s)?(?![A-Za-z0-9À-ÖØ-öø-ÿ])/g
+
+/**
+ * Genitiv utan felaktig böjning: förkortningar och siffror får kolon ("Café Två AB:s"), namn på s, x eller z ingen
+ * ändelse ("Lindqvists"), övriga s ("Bageri Sols"). På engelska 's (eller bara apostrof efter s).
+ */
+function genitive(name: string, english: boolean): string {
+  if (english) return /s$/i.test(name) ? `${name}'` : `${name}'s`
+  if (/(?:^|[\s-])[A-ZÅÄÖÉÜ0-9]{1,5}$/.test(name)) return `${name}:s`
+  return /[sxz]$/i.test(name) ? name : `${name}s`
+}
+
+/**
+ * Sätter in mottagarens namn där AI:n skrev platshållaren (även med genitiv-s). Null om en platshållare finns kvar
+ * i en form som inte kan sättas in säkert (t.ex. med en annan ändelse) – svaret ska då inte visas.
+ */
+export function withRecipient(text: string, name: string, english: boolean): string | null {
+  const filled = text.replace(PLACEHOLDER_PATTERN, (_, suffix?: string) => suffix ? genitive(name, english) : name)
+  return /\{\{[^}]*\}\}/.test(filled) ? null : filled
 }
 
 // Fri text begränsas så att prompten inte kan växa obegränsat
@@ -48,7 +77,9 @@ export function buildSalesEmailPrompt(data: FormData, leadContext?: string, prev
     ? 'Write EVERYTHING (subjects, emails, analysis, LinkedIn message, follow-up) in English.'
     : 'Skriv ALLT på svenska (ämnesrader, mejl, analys, LinkedIn-meddelande och uppföljning).'
 
-  const leadData = clip(withoutContactDetails(leadContext), 1500)
+  // SCB-läget: inget om mottagaren utöver platshållaren och användarens eget sökord för bransch
+  const anonymous = data.prospectName === RECIPIENT_PLACEHOLDER
+  const leadData = anonymous ? '' : clip(withoutContactDetails(leadContext), 1500)
   const leadBlock = leadData
     ? `
 LEAD DATA (from the lead source, e.g. SCB's business register or Google Places). Name, address, industry and size are facts – but nothing beyond them. The website is marked with source and certainty; it is not a fact to build the email on:
@@ -74,11 +105,13 @@ ${clip(data.productService, 300) ? `- Product/Service: ${clip(data.productServic
 - Based in: ${clip(data.companyCity, 100) || 'Not provided'}
 
 PROSPECT:
-- Company: ${isMissingCompanyName(data.prospectName)
+- Company: ${anonymous
+  ? `${RECIPIENT_PLACEHOLDER} – a placeholder; the real company name is inserted afterwards. Write ${RECIPIENT_PLACEHOLDER} exactly like this (with the braces) wherever the company name belongs. Never add endings to it (no genitive -s, no definite form) – rephrase instead, e.g. "hos ${RECIPIENT_PLACEHOLDER}", "för ${RECIPIENT_PLACEHOLDER}" / "at ${RECIPIENT_PLACEHOLDER}". Nothing else is known about the recipient company: no location, size or other details.`
+  : isMissingCompanyName(data.prospectName)
   ? 'Unknown – the company name is missing. Never mention, guess or invent a company name; refer to the recipient naturally (e.g. "er verksamhet" / "your business").'
   : clip(data.prospectName, 200)}
 - Website (entered or pre-filled for the user, not verified): ${clip(data.prospectWebsite, 200) || 'Not provided'}
-- Industry: ${clip(data.prospectIndustry, 200) || 'Not provided'}
+- Industry${anonymous ? ' (the sender\'s own search term – a type of business, not a verified fact about this company)' : ''}: ${clip(data.prospectIndustry, 200) || 'Not provided'}
 - Sender's own reason for reaching out (an assumption, not a verified fact): ${clip(data.prospectProblem, 500) || 'Not specified'}
 ${leadBlock}${avoidBlock}
 EMAIL SETTINGS (mandatory, apply to every text):
@@ -101,7 +134,7 @@ FACT RULES (most important):
 WRITING RULES:
 - Write like a real human, not a marketing bot. No exaggerated claims and no generic sales phrases, e.g. "jag hoppas att allt är bra", "jag skriver för att", "ta ert företag till nästa nivå", "unik möjlighet", "I hope this finds you well", "just reaching out", "game-changer".
 - Write exactly 3 emails that are clearly different from each other, in this order:
-${EMAIL_ANGLES.map((a, i) => `  ${i + 1}. ${a.instruction}`).join('\n')}
+${EMAIL_ANGLES.map((a, i) => `  ${i + 1}. ${anonymous && i === 1 ? ANONYMOUS_PERSONAL_ANGLE : a.instruction}`).join('\n')}
 - The 3 emails must not share opening lines, sentences or main argument; each uses its own angle.
 - Make each email relevant to the prospect's business: connect the sender's offer to the prospect's verified industry (and size or location if given), not to generic benefits.
 - Each email has its own subject line: short (max 8 words), specific, not clickbait. All 3 subject lines must be different.

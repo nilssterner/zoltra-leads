@@ -53,7 +53,8 @@ export const SOURCE_POLICIES: Record<LeadSourceId, SourcePolicy> = {
       + 'Användarvillkoren i SCB:s registreringsportal är inte citerade – se docs/scb-integration.md.',
     store: true,
     export: true,
-    ai: true,
+    // Inga SCB-uppgifter till extern AI (SCB:s villkor om överföring utanför EU/EES) – se app/api/generate-email/route.ts
+    ai: false,
     termsUrl: 'https://www.scb.se/vara-tjanster/bestall-data-och-statistik/foretagsregistret/avgiftsfria-uppgifter-i-foretagsregistret/',
   },
 }

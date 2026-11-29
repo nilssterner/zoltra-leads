@@ -3,7 +3,8 @@ import { test, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { request, startTestDatabase, startMockClaude, load, createVerifiedUser, type TestDb } from './helpers'
 import { normalizeEmailSettings } from '@/lib/types'
-import { withoutContactDetails } from '@/lib/buildSalesEmailPrompt'
+import { withoutContactDetails, withRecipient } from '@/lib/buildSalesEmailPrompt'
+import { sourcePolicy } from '@/lib/leads/sources'
 import type * as AuthRoute from '@/app/api/auth/[...all]/route'
 import type * as GenerateEmailRoute from '@/app/api/generate-email/route'
 import type * as PreferencesRoute from '@/app/api/preferences/route'
@@ -180,7 +181,8 @@ test('leadets e-post och telefon skickas inte till AI:n – företagsuppgifter o
     '- E-post: anna.svensson@cafetva.example (enligt SCB:s företagsregister, gäller arbetsstället)',
     '- Webbplats: https://cafetva.example (från företagets webbplats, gäller företaget)',
   ].join('\n')
-  const res = await post({ ...BODY, language: 'Svenska', prospectName: 'Café Två AB', prospectEmail: 'anna.svensson@cafetva.example', leadContext, leadSource: 'scb' })
+  // Google Places-läget (tests/setup.ts): kontexten är i det äldre formatet; SCB-läget har ett eget test nedan
+  const res = await post({ ...BODY, language: 'Svenska', prospectName: 'Café Två AB', prospectEmail: 'anna.svensson@cafetva.example', leadContext, leadSource: 'google_places' })
   assert.equal(res.status, 200)
   const data = await res.json()
   assert.equal(data.emails.length, 3)
@@ -201,6 +203,116 @@ test('leadets e-post och telefon skickas inte till AI:n – företagsuppgifter o
   assert.match(prompt, /- Product\/Service: Kaffe/)
   assert.match(prompt, /- Primary audience[^\n]*Kontor/)
   assert.match(prompt, /- Based in: Göteborg/)
+})
+
+// ─── SCB-läget: inga uppgifter om mottagaren till AI:n ─────────────────────
+
+const SCB_LEAD = {
+  ...BODY, language: 'Svenska', prospectName: 'Café Två AB', prospectEmail: 'anna.svensson@cafetva.example',
+  prospectWebsite: 'https://cafetva.example', prospectIndustry: 'Caféverksamhet', leadIndustry: 'kaféer',
+  prospectProblem: 'Vi vill erbjuda kontorskaffe',
+  // Klienten försöker kringgå policyn: kontext med SCB-uppgifter och påstådd källa google_places
+  leadContext: '- Café Två AB | Storgatan 1, 411 01 Göteborg\n- Bransch: Caféverksamhet (enligt SCB:s företagsregister)\n- Storlek: 5-9 anställda (enligt SCB:s företagsregister)',
+  leadSource: 'google_places',
+  previousSubjects: ['Kaffe till Café Två AB', 'Läs mer på https://cafetva.example nu', 'Hej anna.svensson@cafetva.example'],
+}
+const SCB_LEAK = /Café Två|Storgatan|411 01|Caféverksamhet|5-9 anställda|cafetva|anna\.svensson|SCB:s företagsregister/
+
+async function withLeadSource<T>(value: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const saved = process.env.ZOLTRA_LEAD_SOURCE
+  if (value === undefined) delete process.env.ZOLTRA_LEAD_SOURCE; else process.env.ZOLTRA_LEAD_SOURCE = value
+  try { return await fn() } finally { process.env.ZOLTRA_LEAD_SOURCE = saved }
+}
+
+test('SCB-läget: inga mottagaruppgifter, kontext eller tidigare namn till AI:n; namnet sätts in efter svaret', async () => {
+  assert.equal(sourcePolicy('scb').ai, false)
+  claude.respond(() => ({ status: 200, text: aiResult(['Kaffe för {{FÖRETAG}}', '{{FÖRETAG}}s fikapaus', 'Ett erbjudande till er'], {
+    customerAnalysis: 'Verifierat: lite är känt om {{FÖRETAG}}.', linkedinMessage: 'Hej {{FÖRETAG}}!', followUpEmail: 'Ett förslag för {{ FÖRETAG }}.',
+  }) }))
+  const res = await withLeadSource('scb', () => post(SCB_LEAD))
+  assert.equal(res.status, 200)
+  const prompt = claude.prompts[0]
+  assert.ok(!SCB_LEAK.test(prompt), 'inga SCB-uppgifter i AI-anropet')
+  assert.ok(!prompt.includes('LEAD DATA'))
+  assert.match(prompt, /- Company: \{\{FÖRETAG\}\} – a placeholder/)
+  assert.match(prompt, /Never add endings to it/)
+  assert.match(prompt, /- Industry \(the sender's own search term[^\n]*: kaféer/)
+  assert.match(prompt, /- Website[^\n]*: Not provided/)
+  assert.ok(!prompt.includes('earlier subject lines'), 'inga tidigare ämnesrader i SCB-läget')
+  // Användarens egna uppgifter och instruktioner skickas som tidigare
+  assert.match(prompt, /- Name: Testbolaget AB/)
+  assert.match(prompt, /- What they do: Vi levererar kaffe till kontor/)
+  assert.match(prompt, /an assumption, not a verified fact\): Vi vill erbjuda kontorskaffe/)
+  assert.match(prompt, /Tone: Sales-oriented/)
+
+  const data = await res.json()
+  assert.deepEqual(data.subjectLines, ['Kaffe för Café Två AB', 'Café Två AB:s fikapaus', 'Ett erbjudande till er'])
+  assert.equal(data.emails[0].subject, 'Kaffe för Café Två AB')
+  assert.equal(data.customerAnalysis, 'Verifierat: lite är känt om Café Två AB.')
+  assert.equal(data.linkedinMessage, 'Hej Café Två AB!')
+  assert.equal(data.followUpEmail, 'Ett förslag för Café Två AB.')
+  assert.ok(data.historyId, 'historiken sparas med det riktiga namnet')
+  assert.ok(!JSON.stringify(data).includes('{{'))
+})
+
+test('SCB-läget gäller även okonfigurerad källa; kvarlämnad platshållare avvisas och krediten återförs', async () => {
+  claude.respond(() => ({ status: 200, text: aiResult() }))
+  assert.equal((await withLeadSource(undefined, () => post(SCB_LEAD))).status, 200)
+  assert.ok(!SCB_LEAK.test(claude.prompts[0]), 'okonfigurerad källa behandlas som SCB')
+
+  await setGenerationsUsed(0)
+  claude.respond(() => ({ status: 200, text: aiResult(['Hos {{FÖRETAG}}et', 'Ämne B', 'Ämne C']) }))
+  const res = await withLeadSource('scb', () => post(SCB_LEAD))
+  assert.equal(res.status, 500)
+  assert.equal(await generationsUsed(), 0, 'krediten återförs')
+})
+
+test('SCB-läget: äldre ämnesrader från historiken når aldrig AI:n; krediter, mockläge och återföring som tidigare', async () => {
+  // Ämnesrader från förslag före ändringen (eller ett annat lead i historiken): andra namn, adress och SNI-text
+  const oldSubjects = ['Kaffe till Bageri Norr AB', 'Nära er på Kungsgatan 12, 411 19 Göteborg', 'För Bageriverksamhet (SNI 10710)']
+  const leak = /Bageri Norr|Kungsgatan|411 19|Bageriverksamhet|10710|earlier subject lines/
+  // Eget konto: anropen räknas inte mot huvudkontots gränser i övriga tester
+  const cookie = await createVerifiedUser(authRoute, 'mejl-scb@example.se')
+  const postOwn = (body: Record<string, unknown>) => generate(request('/api/generate-email', { body, cookie }))
+  const credits = async () => Number((await db.query<{ n: number }>(
+    `SELECT COALESCE(SUM(credits_used), 0) AS n FROM usage_counters u JOIN users ON users.id = u.user_id WHERE users.email = 'mejl-scb@example.se'`)).rows[0].n)
+  claude.respond(() => ({ status: 200, text: aiResult(['Nytt 1', 'Nytt 2', 'Nytt 3']) }))
+  const res = await withLeadSource('scb', () => postOwn({ ...SCB_LEAD, previousSubjects: oldSubjects }))
+  assert.equal(res.status, 200)
+  assert.ok(!leak.test(claude.prompts[0]), 'inga tidigare ämnesrader till AI:n')
+  assert.equal((await res.json()).quota.creditsUsed, 1, 'omgenerering kostar 1 kredit som tidigare')
+
+  // Misslyckat AI-anrop: krediten återförs
+  claude.respond(() => ({ status: 500 }))
+  assert.notEqual((await withLeadSource('scb', () => postOwn({ ...SCB_LEAD, previousSubjects: oldSubjects }))).status, 200)
+  assert.equal(await credits(), 1)
+
+  // Mockläget: inget AI-anrop, namnet insatt, ämnesraderna påverkar inte svaret
+  const saved = { NODE_ENV: process.env.NODE_ENV, ZOLTRA_MOCK_EXTERNAL: process.env.ZOLTRA_MOCK_EXTERNAL }
+  Object.assign(process.env, { NODE_ENV: 'development', ZOLTRA_MOCK_EXTERNAL: '1' })
+  try {
+    const calls = claude.prompts.length
+    const mock = await withLeadSource('scb', () => postOwn({ ...SCB_LEAD, previousSubjects: oldSubjects }))
+    assert.equal(mock.status, 200)
+    const data = await mock.json()
+    assert.equal(claude.prompts.length, calls, 'inget AI-anrop i mockläget')
+    assert.ok(data.emails[0].subject.includes('Café Två AB') && !JSON.stringify(data).includes('{{'))
+    assert.ok(!leak.test(JSON.stringify(data)))
+  } finally {
+    Object.assign(process.env, saved)
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]
+  }
+})
+
+test('withRecipient: böjning utan fel; okända ändelser och platshållare avvisas', () => {
+  assert.equal(withRecipient('{{FÖRETAG}}s kunder', 'Bageri Sol', false), 'Bageri Sols kunder')
+  assert.equal(withRecipient('{{FÖRETAG}}s kunder', 'Lindqvist & Söner HB', false), 'Lindqvist & Söner HB:s kunder')
+  assert.equal(withRecipient('{{FÖRETAG}}:s kunder', 'IKEA', false), 'IKEA:s kunder')
+  assert.equal(withRecipient('{{FÖRETAG}}s kunder', 'Kemtvätt Lux', false), 'Kemtvätt Lux kunder')
+  assert.equal(withRecipient("{{FÖRETAG}}'s team", 'Acme', true), "Acme's team")
+  assert.equal(withRecipient('Hej {{FÖRETAG}}!', 'Café Två AB', false), 'Hej Café Två AB!')
+  assert.equal(withRecipient('{{FÖRETAG}}en', 'Café', false), null, 'okänd ändelse sätts inte in')
+  assert.equal(withRecipient('Hej {{NAMN}}', 'Café', false), null, 'okänd platshållare visas inte')
 })
 
 test('withoutContactDetails: tar bort telefon- och e-postrader och e-postadresser i övrig text', () => {
