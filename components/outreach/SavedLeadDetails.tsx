@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { LeadContact } from '@/lib/db/types'
 import { EMAIL_TEXT, PHONE_TEXT, SourceTag, SUPPRESSED_TEXT } from '@/components/LeadCard'
+import { SCB_ADVERTISING_BLOCK_NOTICE, SCB_ATTRIBUTION } from '@/lib/leads/sources'
 
 // Detaljvy för ett sparat lead i pipelinen. Visar bara det som sparats med leadet (lead_contacts) – inga nya anrop.
 // Bransch, storlek och kontaktuppgifternas källa och säkerhet sparas för SCB-leads (lib/db/lead-details-schema.sql).
@@ -104,7 +105,9 @@ export default function SavedLeadDetails({ lead, statusControl, onClose, onRemov
       <h3 id="saved-lead-name" ref={heading} tabIndex={-1} className="text-lg font-semibold text-slate-900 focus:outline-none">
         {lead.name || 'Namn saknas'}
       </h3>
-      {source && <p className="mt-0.5 text-xs text-slate-500">Källa: {source}</p>}
+      {lead.source === 'scb'
+        ? <p className="mt-0.5 text-xs text-slate-500">{SCB_ATTRIBUTION} {SCB_ADVERTISING_BLOCK_NOTICE}</p>
+        : source && <p className="mt-0.5 text-xs text-slate-500">Källa: {source}</p>}
 
       <dl className="mt-4 divide-y divide-slate-100">
         <Row label="Företagsnamn">{lead.name || <Missing />}</Row>

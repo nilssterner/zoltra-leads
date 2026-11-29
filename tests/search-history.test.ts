@@ -210,6 +210,8 @@ test('källans policy: ingen lagring utan store, ingen export utan export; expor
     const account = load<typeof Account>('@/lib/account')
     const exported = await account.exportUserData(uid)
     assert.deepEqual(exported.leadSearches.map(s => s.id), [searchId])
+    assert.deepEqual(exported.leadSearches.map(s => (s as { source_attribution?: string }).source_attribution),
+      ['Källa: SCB:s allmänna företagsregister. Egen bearbetning av Zoltra.'], 'källhänvisning för SCB-sökningar i exporten')
     policy.export = false
     assert.deepEqual((await account.exportUserData(uid)).leadSearches, [], 'ingen export utan exportpolicy')
     policy.export = true

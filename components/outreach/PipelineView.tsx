@@ -5,6 +5,7 @@ import { createStatusSaver, SaveState } from '@/lib/pipelineStatus'
 import { deleteSavedLead } from '@/lib/leads/leadDeletion'
 import ConfirmDeleteDialog from '@/components/ConfirmDeleteDialog'
 import SavedLeadDetails from './SavedLeadDetails'
+import { SCB_ADVERTISING_BLOCK_NOTICE, SCB_ATTRIBUTION } from '@/lib/leads/sources'
 import { filterPipeline, followUpState, FOLLOW_UP_FILTERS, FOLLOW_UP_SORTS, localToday, type FollowUpFilter, type FollowUpSort } from '@/lib/pipelineFilters'
 
 const SAVED_VISIBLE_MS = 2000
@@ -242,6 +243,9 @@ export default function PipelineView({ onRemoved, onCreateEmail }: PipelineViewP
         </tbody>
       </table>
     </div>
+    {leads.some(l => l.source === 'scb') && (
+      <p className="mt-2 text-xs text-slate-500">{SCB_ATTRIBUTION} {SCB_ADVERTISING_BLOCK_NOTICE}</p>
+    )}
     {removeDialog}
     </>
   )

@@ -1,5 +1,5 @@
 import { query, queryOne } from '@/lib/db'
-import { sourcePolicy, type LeadSourceId } from '@/lib/leads/sources'
+import { scbAttribution, sourcePolicy, type LeadSourceId } from '@/lib/leads/sources'
 import type { LeadResult } from '@/lib/types'
 import { parseSizeFilter, parseSizeSort, type SizeFilter, type SizeSort } from '@/lib/leads/scbSize'
 import { maskLeadResults, maskStoredContacts, SuppressionUnavailableError } from '@/lib/leads/suppression'
@@ -163,6 +163,7 @@ export async function exportLeadSearches(userId: string) {
     const { results, contacts, hidden } = await withoutSuppressed(row.results, row.contacts)
     // Exporten ska vara fullständig: hellre inget svar än en export där uppgifter tyst saknas
     if (hidden) throw new SuppressionUnavailableError('Spärrlistan kunde inte kontrolleras')
-    return { id: row.id, source: row.source, params: row.params, message: row.message, results, contacts, created_at: row.created_at }
+    const attribution = scbAttribution(row.source)
+    return { id: row.id, source: row.source, ...(attribution ? { source_attribution: attribution } : {}), params: row.params, message: row.message, results, contacts, created_at: row.created_at }
   }))
 }

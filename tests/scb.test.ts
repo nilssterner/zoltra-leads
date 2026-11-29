@@ -462,8 +462,16 @@ test('sparade SCB-leads får källa, syns bara för ägaren och följer källans
 
   const exportData = async () => (await (await load<typeof ExportRoute>('@/app/api/account/export/route').POST(
     request('/api/account/export', { body: { password: 'säkert-lösenord-123' }, cookie: anna })
-  )).json()).savedLeads as { source: string }[]
+  )).json()).savedLeads as { source: string; source_attribution?: string }[]
   assert.deepEqual((await exportData()).map(l => l.source), ['scb'])
+  // SCB:s villkor: källa och egen bearbetning anges per rad, och reklamspärrar nämns i exporten
+  assert.deepEqual((await exportData()).map(l => l.source_attribution), ['Källa: SCB:s allmänna företagsregister. Egen bearbetning av Zoltra.'])
+  const notice = (await (await load<typeof ExportRoute>('@/app/api/account/export/route').POST(
+    request('/api/account/export', { body: { password: 'säkert-lösenord-123' }, cookie: anna })
+  )).json()).scbNotice as string
+  assert.match(notice, /Reklamspärrar kan ha registrerats hos SCB efter att uppgifterna hämtades/)
+  assert.equal(sources.sourcePolicy('scb').attribution, sources.SCB_ATTRIBUTION)
+  assert.equal(sources.scbAttribution('google_places'), undefined, 'Google Places-flödet är oförändrat')
 
   // Policyn styr: utan exporträtt utelämnas leadet, utan lagringsrätt nekas sparandet
   const policy = sources.SOURCE_POLICIES.scb

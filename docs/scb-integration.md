@@ -63,6 +63,18 @@ Källor: [SCB – API:et för SCB:s allmänna företagsregister](https://www.scb
   erbjudande, motivering) skickas oförändrad och kan inte kontrolleras – fältet har en upplysning om att inte klistra
   in uppgifter från registret.
 
+## Källhänvisning och reklamspärrar (SCB:s användarvillkor)
+
+- **Källa och bearbetning:** "Källa: SCB:s allmänna företagsregister. Egen bearbetning av Zoltra." (`SCB_ATTRIBUTION` i
+  `lib/leads/sources.ts`) visas under SCB-sökresultaten, under Pipeline och i det sparade leadet, och följer med i
+  kontoexporten (`source_attribution` per sparat lead och per sökning från SCB).
+- **Reklamspärrar:** sökresultat med reklamspärr visas inte, spärrade telefonnummer och e-postadresser lämnas inte ut.
+  Sparade leads kontrolleras inte på nytt; en spärr som registreras senare syns därför inte. Pipeline, det sparade
+  leadet och exporten (`scbNotice`) upplyser om att reklamspärrar kan ha tillkommit och måste respekteras.
+- **Ny kontroll av spärren är inte byggd.** Den kräver ett uppslag per arbetsställe hos SCB (högst 5 anrop/s per
+  nyckel, delas med sökningarna), en ny kolumn med status och tidpunkt (migrering) och ett beslut om vad som visas när
+  uppslaget misslyckas. Se beslutsunderlaget i ärendet innan något byggs.
+
 ## Licensstatus
 
 `licenseStatus: 'muntligt_godkand'` i `lib/leads/sources.ts`. Ägaren uppger (2026-11-05) ett muntligt godkännande från SCB för:

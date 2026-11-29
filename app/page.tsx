@@ -1159,7 +1159,7 @@ export default function Home() {
                     {/* Källans attribuering (krävs för Google Places när data visas utan Google-karta) */}
                     <p className="text-xs text-slate-500 text-right">
                       {sourcePolicy(leadResults[0].sourceId).attribution}
-                      {leadResults[0].sourceId === 'scb' && sourceUpdatedAt ? `, uppdaterat ${new Date(sourceUpdatedAt).toLocaleDateString('sv-SE')}` : ''}
+                      {leadResults[0].sourceId === 'scb' && sourceUpdatedAt ? ` Registret uppdaterat ${new Date(sourceUpdatedAt).toLocaleDateString('sv-SE')}.` : ''}
                     </p>
                   </>
                 )}
