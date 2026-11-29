@@ -3,6 +3,7 @@ import { scbAttribution, sourcePolicy, type LeadSourceId } from '@/lib/leads/sou
 import type { LeadResult } from '@/lib/types'
 import { parseSizeFilter, parseSizeSort, type SizeFilter, type SizeSort } from '@/lib/leads/scbSize'
 import { maskLeadResults, maskStoredContacts, SuppressionUnavailableError } from '@/lib/leads/suppression'
+import { maskScbSearch } from '@/lib/leads/scbChecks'
 
 // Sökhistorik (tabellen lead_searches): genomförda leadsökningar och resultat, så att de kan öppnas igen
 // utan krediter eller nya anrop. Sparas i 30 dagar, högst 20 per konto, och bara för källor vars policy
@@ -45,10 +46,12 @@ export interface LeadSearch extends LeadSearchSummary {
 }
 
 /** Resultat och kontaktuppgifter utan spärrade uppgifter. */
-async function withoutSuppressed(results: LeadResult[], contacts: Record<string, unknown>) {
+async function withoutSuppressed(source: LeadSourceId, results: LeadResult[], contacts: Record<string, unknown>) {
   const masked = await maskLeadResults(results)
   const stored = await maskStoredContacts(contacts)
-  return { results: masked.leads, contacts: stored.contacts, hidden: masked.hidden || stored.hidden }
+  // Därefter SCB:s spärrstatus (lib/leads/scbChecks.ts) – båda måste tillåta uppgiften
+  const scb = source === 'scb' ? await maskScbSearch(masked.leads, stored.contacts) : { results: masked.leads, contacts: stored.contacts }
+  return { results: scb.results, contacts: scb.contacts, hidden: masked.hidden || stored.hidden }
 }
 
 interface Row { id: string; source: LeadSourceId; params: LeadSearchParams; message: string; results: LeadResult[]; contacts: Record<string, unknown>; count: number; created_at: Date }
@@ -116,7 +119,7 @@ export async function getLeadSearch(userId: string, id: string): Promise<LeadSea
     [id, userId]
   )
   if (!row || !searchHistoryAllowed(row.source)) return null
-  const { results, contacts, hidden } = await withoutSuppressed(row.results, row.contacts)
+  const { results, contacts, hidden } = await withoutSuppressed(row.source, row.results, row.contacts)
   return { ...toSummary(row), source: row.source, results, contacts, ...(hidden ? { contactsHidden: true as const } : {}) }
 }
 
@@ -160,7 +163,7 @@ export async function exportLeadSearches(userId: string) {
     [userId]
   )
   return Promise.all(rows.filter(row => sourcePolicy(row.source).export).map(async row => {
-    const { results, contacts, hidden } = await withoutSuppressed(row.results, row.contacts)
+    const { results, contacts, hidden } = await withoutSuppressed(row.source, row.results, row.contacts)
     // Exporten ska vara fullständig: hellre inget svar än en export där uppgifter tyst saknas
     if (hidden) throw new SuppressionUnavailableError('Spärrlistan kunde inte kontrolleras')
     const attribution = scbAttribution(row.source)

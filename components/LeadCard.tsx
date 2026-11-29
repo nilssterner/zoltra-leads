@@ -14,8 +14,14 @@ interface LeadCardProps {
 
 // Märkning: kontaktuppgifter = "Registrerad hos SCB" eller "Från företagets webbplats", AI:ns relevansmotivering = "AI-bedömning", beräknade värden märks,
 // och saknade uppgifter skrivs ut som saknade i stället för att utelämnas.
-export const PHONE_TEXT = { missing: 'Telefon saknas i registret', blocked: 'Telefon spärrad för marknadsföring' }
-export const EMAIL_TEXT = { missing: 'E-post saknas i registret', blocked: 'E-post spärrad för marknadsföring' }
+export const PHONE_TEXT = { missing: 'Telefon saknas i registret', blocked: 'Telefon spärrad för marknadsföring', unverified: 'Telefon visas inte: SCB:s spärrstatus är inte kontrollerad nyligen' }
+export const EMAIL_TEXT = { missing: 'E-post saknas i registret', blocked: 'E-post spärrad för marknadsföring', unverified: 'E-post visas inte: SCB:s spärrstatus är inte kontrollerad nyligen' }
+/** Sparade SCB-leads: varför kontaktuppgifterna döljs (lib/leads/scbChecks.ts) */
+export const SCB_CHECK_TEXT = {
+  unverified: 'Visas inte: SCB:s spärrstatus är inte kontrollerad de senaste 14 dagarna',
+  advertising: 'Visas inte: företaget har frånsagt sig reklam hos SCB',
+  channel: 'Visas inte: spärrad för marknadsföring hos SCB',
+}
 // Spärrad i Zoltra efter en invändning mot direktmarknadsföring (lib/leads/suppression.ts). Värdet visas aldrig.
 export const SUPPRESSED_TEXT = { phone: 'Telefonnumret visas inte efter en invändning', email: 'E-postadressen visas inte efter en invändning' }
 // Var uppgiften kommer ifrån – inte att den är kontrollerad (t.ex. att e-post faktiskt levereras)
@@ -93,7 +99,7 @@ export default function LeadCard({ lead, onSelect, onSave, saved = false, onRetr
           </button>
         )}
         {lead.phone && <span>{lead.phone} {scb && <SourceTag source={lead.phoneSource} status={lead.phoneStatus} scope={lead.phoneScope} />}</span>}
-        {scb && lead.contactStatus === 'loaded' && !lead.phone && (lead.phoneStatus === 'missing' || lead.phoneStatus === 'blocked') && <span className="italic">{PHONE_TEXT[lead.phoneStatus]}</span>}
+        {scb && lead.contactStatus === 'loaded' && !lead.phone && (lead.phoneStatus === 'missing' || lead.phoneStatus === 'blocked' || lead.phoneStatus === 'unverified') && <span className="italic">{PHONE_TEXT[lead.phoneStatus]}</span>}
         {!lead.phone && lead.phoneStatus === 'suppressed' && <span className="italic">{SUPPRESSED_TEXT.phone}</span>}
         {lead.email && (
           <span className="inline-flex items-center gap-1">
@@ -102,7 +108,7 @@ export default function LeadCard({ lead, onSelect, onSave, saved = false, onRetr
             {scb && emailRole(lead.email) === 'function' && <span className="text-[10px] text-slate-500">Kan vara en faktura- eller funktionsadress</span>}
           </span>
         )}
-        {scb && lead.contactStatus === 'loaded' && !lead.email && (lead.emailStatus === 'missing' || lead.emailStatus === 'blocked') && <span className="italic">{EMAIL_TEXT[lead.emailStatus]}</span>}
+        {scb && lead.contactStatus === 'loaded' && !lead.email && (lead.emailStatus === 'missing' || lead.emailStatus === 'blocked' || lead.emailStatus === 'unverified') && <span className="italic">{EMAIL_TEXT[lead.emailStatus]}</span>}
         {!lead.email && lead.emailStatus === 'suppressed' && <span className="italic">{SUPPRESSED_TEXT.email}</span>}
         {scb && lead.contactStatus === 'loaded' && !lead.website && <span className="italic">{(lead.websiteReason && WEBSITE_TEXT[lead.websiteReason]) || 'Ingen bekräftad webbplats'}</span>}
         {lead.website && (

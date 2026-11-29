@@ -264,7 +264,16 @@ test('databasfel i spärrlistan: inga kontaktuppgifter (503) och inget sparas', 
 // ─── Sökhistorik och export ────────────────────────────────────────────────
 
 /** En sökning som sparades INNAN spärren lades in, med två leads och deras kontaktuppgifter. */
+/** Verifierad, aktuell och ospärrad SCB-status (lib/leads/scbChecks.ts), så att testerna prövar GDPR-maskningen */
+async function scbChecked(...cfarNrs: number[]) {
+  for (const n of cfarNrs) {
+    await db.query(`INSERT INTO scb_workplace_checks (cfar_nr, reklam_code, telefon_code, epost_code, status, checked_at) VALUES ($1, 1, 1, 1, 'verified', now())
+      ON CONFLICT (cfar_nr) DO UPDATE SET reklam_code = 1, telefon_code = 1, epost_code = 1, status = 'verified', checked_at = now()`, [n])
+  }
+}
+
 async function oldSearch(email: string) {
+  await scbChecked(1001, 1002)
   const contacts = {
     'scb:1001': { contactStatus: 'loaded', phone: { value: '0515-12 34 56', status: 'verified', source: 'scb', scope: 'workplace' },
       email: { value: 'info@hamnen.example', status: 'verified', source: 'website', scope: 'company', registeredValue: 'anna.svensson@hamnen.example' } },

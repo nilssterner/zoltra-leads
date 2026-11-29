@@ -115,6 +115,13 @@ export function mockScbResponse(pathWithQuery: string): Response {
     return json({ pagination: { nextCursorId: null, limit: 5000, hasMore: false }, arbetsstallen: rows })
   }
 
+  // Uppslag utan /full (omkontrollen av spärrar): samma uppgifter men utan telefon och e-post
+  m = path.match(/^\/arbetsstallen\/(\d+)$/)
+  if (m) {
+    const base = all.find(r => r.cfarNr === Number(m![1]))
+    return base ? json(base) : notFound()
+  }
+
   m = path.match(/^\/arbetsstallen\/(\d+)\/full$/)
   if (m) {
     const base = all.find(r => r.cfarNr === Number(m![1]))

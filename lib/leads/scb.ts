@@ -2,6 +2,8 @@ import { isMockMode } from '@/lib/mockMode'
 import { mockScbResponse } from '@/lib/mock/scb'
 import { callCounter } from '@/lib/apiCosts'
 import { queryOne } from '@/lib/db'
+import { isBlocked, SCB_UNBLOCKED_CODE } from '@/lib/leads/scbCodes'
+import { recordWorkplaceCheck } from '@/lib/leads/scbChecks'
 import { AsyncLocalStorage } from 'async_hooks'
 // Kommunernas ungefärliga mittpunkt [lat, lon] per kommunkod. Källa: Wikidata (CC0), P525 och P625, hämtad 2026-10-31.
 import KOMMUN_COORDS from '@/lib/leads/kommun-coords.json'
@@ -581,18 +583,8 @@ export async function interpretNaringsgrenar(terms: string[]): Promise<{
  * säger "ingen spärr" räknas som ospärrade; allt annat (även okända koder) behandlas som spärrat.
  * VERIFIERA kodtabellernas innehåll mot SCB innan detta ändras.
  */
-/**
- * SCB:s spärrkoder, verifierade mot kodtabellerna 2026-11-29 (reklamsparrtypkoder, telefonsparrtypkoder,
- * epostsparrtypkoder). Bara kod 1 tillåter kontakt i respektive kanal:
- *   reklam:  1 Tar emot reklam, 2 Har frånsagt sig reklam (gäller all marknadsföring: post, telefon och e-post)
- *   telefon: 1 Ej telefonnummerspärrat, 2 Telefonnummerspärr telemarketing, 3 Nix-telefon
- *   e-post:  1 Ej epostspärrat, 2 Epostspärrat
- * Kodtabellerna hämtas inte längre för tolkningen: ett fel vid hämtningen kan därför inte öppna en spärr.
- */
-export const SCB_UNBLOCKED_CODE = 1
-
-/** Spärrad eller ej verifierad: allt utom exakt kod 1, även null, saknat och okänt värde (fail closed). */
-export const isBlocked = (value: unknown): boolean => value !== SCB_UNBLOCKED_CODE
+// Spärrkoderna (bara kod 1 tillåter) ligger i lib/leads/scbCodes.ts
+export { isBlocked, SCB_UNBLOCKED_CODE }
 
 /** Kända SNI-koder ur kodtabellen (t.ex. användarens val), högst MAX_SNI_CODES. Okända koder ignoreras. */
 export async function resolveNaringsgrenar(codes: unknown): Promise<{ kod: string; namn: string }[]> {
@@ -613,7 +605,7 @@ export async function registerUpdatedAt(): Promise<string | null> {
 
 /** scope: 'workplace' = registrerat för just arbetsstället (SCB), 'company' = gäller företaget (t.ex. webbplats, kan vara huvudkontor) */
 export type ContactField = {
-  value: string | null; status: 'verified' | 'unconfirmed' | 'missing' | 'blocked' | 'suppressed'; source?: 'scb' | 'website'; scope?: 'workplace' | 'company'
+  value: string | null; status: 'verified' | 'unconfirmed' | 'missing' | 'blocked' | 'suppressed' | 'unverified'; source?: 'scb' | 'website'; scope?: 'workplace' | 'company'
   /** Adressen som är registrerad hos SCB, när en allmän kontaktadress från företagets webbplats visas i stället för en funktionsadress */
   registeredValue?: string
 }
@@ -624,10 +616,16 @@ export async function getWorkplaceContact(cfarNr: number): Promise<{ phone: Cont
   try {
     full = await scbGet<AeFullData>(`/arbetsstallen/${cfarNr}/full`)
   } catch (err) {
-    if (err instanceof ScbError && err.status === 404) return null
+    if (err instanceof ScbError && err.status === 404) {
+      await recordWorkplaceCheck(cfarNr, 'not_found')
+      return null
+    }
     throw err
   }
   if (isNaturalPerson(full.peOrgNr)) return null
+  // Spärrstatus från SCB:s eget svar (aldrig från klienten) – underlag för sparade leads (lib/leads/scbChecks.ts).
+  // Enskilda näringsidkare sparas inte.
+  await recordWorkplaceCheck(cfarNr, { reklam: full.reklamSparrTyp, telefon: full.telefonSparrTyp, epost: full.epostSparrTyp })
   // Reklamspärr (eller ej verifierad): inga kontaktuppgifter alls, i någon kanal
   if (isBlocked(full.reklamSparrTyp)) return null
   const tel = (full.tel ?? '').trim()
@@ -647,6 +645,23 @@ export async function getWorkplaceContact(cfarNr: number): Promise<{ phone: Cont
 }
 
 /** Det juridiska namnet hos SCB, eller tomt om det saknas eller inte kan hämtas. */
+/**
+ * Spärrkoderna för ett arbetsställe via uppslaget utan /full (inga telefonnummer eller e-postadresser hämtas), för
+ * omkontrollen av sparade SCB-leads (lib/leads/scbRecheck.ts). Går genom den gemensamma kön (scbGet). 404 ger
+ * 'not_found'; övriga fel kastas. Enskilda näringsidkare räknas som 'not_found' (deras uppgifter lämnas inte ut).
+ */
+export async function getWorkplaceBlocks(cfarNr: number): Promise<{ reklam: unknown; telefon: unknown; epost: unknown } | 'not_found'> {
+  let row: AePartialData
+  try {
+    row = await scbGet<AePartialData>(`/arbetsstallen/${cfarNr}`)
+  } catch (err) {
+    if (err instanceof ScbError && err.status === 404) return 'not_found'
+    throw err
+  }
+  if (!row || typeof row !== 'object' || isNaturalPerson(row.peOrgNr)) return 'not_found'
+  return { reklam: row.reklamSparrTyp, telefon: row.telefonSparrTyp, epost: row.epostSparrTyp }
+}
+
 async function legalName(peOrgNr: string | undefined): Promise<string> {
   if (!peOrgNr) return ''
   return ((await scbGet<{ namn?: string }>(`/juridiskaenheter/${encodeURIComponent(peOrgNr)}`).catch(() => null))?.namn ?? '').trim()

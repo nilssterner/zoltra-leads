@@ -1,7 +1,7 @@
 'use client'
 import { useEffect, useRef, useState } from 'react'
 import { LeadContact } from '@/lib/db/types'
-import { EMAIL_TEXT, PHONE_TEXT, SourceTag, SUPPRESSED_TEXT } from '@/components/LeadCard'
+import { EMAIL_TEXT, PHONE_TEXT, SCB_CHECK_TEXT, SourceTag, SUPPRESSED_TEXT } from '@/components/LeadCard'
 import { SCB_ADVERTISING_BLOCK_NOTICE, SCB_ATTRIBUTION } from '@/lib/leads/sources'
 
 // Detaljvy för ett sparat lead i pipelinen. Visar bara det som sparats med leadet (lead_contacts) – inga nya anrop.
@@ -92,6 +92,7 @@ export default function SavedLeadDetails({ lead, statusControl, onClose, onRemov
   const reason = (kind: 'phone' | 'email') => {
     const status = meta[kind]?.status
     if (lead.suppressed?.includes(kind) || status === 'suppressed') return SUPPRESSED_TEXT[kind]
+    if (lead.scb_check?.hidden.includes(kind)) return SCB_CHECK_TEXT[lead.scb_check.reason]
     if (status === 'missing' || status === 'blocked') return (kind === 'phone' ? PHONE_TEXT : EMAIL_TEXT)[status]
     return undefined
   }

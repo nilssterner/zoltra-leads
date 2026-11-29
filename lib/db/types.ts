@@ -81,6 +81,8 @@ export interface LeadContact {
   updated_at: Date
   /** Endast i API-svar: kontaktuppgifter som döljs efter en invändning (lib/leads/suppression.ts) */
   suppressed?: ('email' | 'phone')[]
+  /** Endast i API-svar: kontaktuppgifter som döljs på grund av SCB:s spärrstatus (lib/leads/scbChecks.ts) */
+  scb_check?: { reason: 'unverified' | 'advertising' | 'channel'; hidden: ('email' | 'phone')[] }
 }
 
 export const LEAD_STATUSES: { value: LeadStatus; label: string }[] = [

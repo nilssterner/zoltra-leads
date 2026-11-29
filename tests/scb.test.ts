@@ -2,8 +2,9 @@ import { fetchCalls, mockFetch, resetFetchCalls } from './setup'
 import { replaceTerm, defaultExcludedSni } from '@/lib/newSearch'
 import { test, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { request, startTestDatabase, startMockClaude, load, createVerifiedUser, PROJECT_ROOT, type TestDb } from './helpers'
+import { request, startTestDatabase, startMockClaude, load, createVerifiedUser, PROJECT_ROOT, BASE, type TestDb } from './helpers'
 import { readFileSync } from 'fs'
+import { NextRequest } from 'next/server'
 import path from 'path'
 import { mockScbResponse } from '@/lib/mock/scb'
 import type * as AuthRoute from '@/app/api/auth/[...all]/route'
@@ -562,6 +563,237 @@ test('spärrar vid sökning och kontaktuppslag: reklamkod 2 och okänd kod stän
   assert.deepEqual([missing?.phone, missing?.email], [{ value: null, status: 'blocked' }, { value: null, status: 'blocked' }], 'saknade koder spärrar')
   assert.equal(await contact(1506), null, 'reklamkod 2 stänger alla kanaler')
   assert.equal(await contact(1507), null, 'saknad reklamkod stänger alla kanaler')
+})
+
+// ─── Reklamspärrar för sparade SCB-leads (lib/leads/scbChecks.ts) ──────────
+
+test('sparade SCB-leads: kontakter bara med verifierad, aktuell spärrstatus från SCB; fail closed i alla API-svar', async () => {
+  const leadsRoute = load<typeof LeadsRoute>('@/app/api/leads/route')
+  const itemRoute = load<typeof LeadItemRoute>('@/app/api/leads/[id]/route')
+  const statusRoute = load<typeof import('@/app/api/leads/[id]/status/route')>('@/app/api/leads/[id]/status/route')
+  const exportRoute = load<typeof ExportRoute>('@/app/api/account/export/route')
+  const cookie = await createVerifiedUser(authRoute, 'scb-sparr@example.se')
+  const PHONE = '031-200 20 01'
+  const EMAIL = 'kontakt@sparr.example'
+  const checks = () => db.query('SELECT count(*)::int AS n FROM scb_workplace_checks').then(r => Number(r.rows[0].n))
+  await db.query('DELETE FROM scb_workplace_checks WHERE cfar_nr BETWEEN 2001 AND 2099')
+  const before = await checks()
+
+  // Klienten sparar kontaktuppgifter: ingen spärrstatus skapas av det
+  const ids: Record<string, string> = {}
+  for (const n of [2001, 2002, 2003, 2004, 2005, 2006, 2007]) {
+    const res = await leadsRoute.POST(request('/api/leads', { body: { name: `Testbolag ${n}`, email: EMAIL, phone: PHONE, placeId: `scb:${n}`, source: 'scb' }, cookie }))
+    assert.equal(res.status, 201)
+    const { lead } = await res.json()
+    assert.deepEqual([lead.email, lead.phone, lead.scb_check?.reason], ['', '', 'unverified'], 'POST-svaret döljer utan kontroll')
+    ids[n] = lead.id
+  }
+  assert.equal(await checks(), before, 'klientdata skapar ingen spärrstatus')
+
+  const set = (cfar: number, r: unknown, t: unknown, e: unknown, status = 'verified', age = '1 day') => db.query(
+    `INSERT INTO scb_workplace_checks (cfar_nr, reklam_code, telefon_code, epost_code, status, checked_at) VALUES ($1, $2, $3, $4, $5, now() - $6::interval)
+     ON CONFLICT (cfar_nr) DO UPDATE SET reklam_code = $2, telefon_code = $3, epost_code = $4, status = $5, checked_at = now() - $6::interval`,
+    [cfar, r, t, e, status, age])
+  await set(2001, 1, 1, 1)                     // ospärrat
+  await set(2002, 2, 1, 1)                     // reklamspärr: allt döljs
+  await set(2003, 1, 3, 1)                     // Nix-telefon: bara telefon döljs
+  await set(2004, 1, 1, null)                  // e-postkod saknas: e-post döljs
+  await set(2005, 1, 1, 1, 'verified', '15 days') // för gammal
+  await set(2006, null, null, null, 'not_found')
+  // 2007: ingen rad
+
+  const byName = (leads: { name: string; email: string; phone: string; scb_check?: { reason: string; hidden: string[] } }[]) =>
+    Object.fromEntries(leads.filter(l => l.name.startsWith('Testbolag')).map(l => [l.name.slice(10), [l.email, l.phone, l.scb_check?.reason ?? null]]))
+  const expected = {
+    2001: [EMAIL, PHONE, null], 2002: ['', '', 'advertising'], 2003: [EMAIL, '', 'channel'], 2004: ['', PHONE, 'channel'],
+    2005: ['', '', 'unverified'], 2006: ['', '', 'unverified'], 2007: ['', '', 'unverified'],
+  }
+  const list = async () => byName((await (await leadsRoute.GET(request('/api/leads', { cookie }))).json()).leads)
+  assert.deepEqual(await list(), expected)
+  // Detaljvy (PATCH-svaret), statusbyte och kontoexport följer samma regler
+  const patched = (await (await itemRoute.PATCH(request(`/api/leads/${ids[2002]}`, { method: 'PATCH', body: { notes: 'x', nextFollowUp: null }, cookie }), params(ids[2002]))).json()).lead
+  assert.deepEqual([patched.email, patched.phone], ['', ''])
+  const statused = (await (await statusRoute.PUT(request(`/api/leads/${ids[2003]}/status`, { method: 'PUT', body: { status: 'kontaktad' }, cookie }), params(ids[2003]))).json()).lead
+  assert.deepEqual([statused.email, statused.phone], [EMAIL, ''])
+  const exported = await (await exportRoute.POST(request('/api/account/export', { body: { password: 'säkert-lösenord-123' }, cookie }))).json()
+  assert.deepEqual(byName(exported.savedLeads), expected)
+
+  // Ogiltigt cfarNr i ett SCB-lead: döljs
+  await db.query(`UPDATE lead_contacts SET place_id = 'scb:abc' WHERE id = $1`, [ids[2001]])
+  assert.deepEqual((await list())['2001'], ['', '', 'unverified'])
+  await db.query(`UPDATE lead_contacts SET place_id = 'scb:2001' WHERE id = $1`, [ids[2001]])
+
+  // Tabellen saknas (migrering inte körd): allt från SCB döljs, inget fel
+  await db.query('ALTER TABLE scb_workplace_checks RENAME TO scb_workplace_checks_tmp')
+  try {
+    const res = await leadsRoute.GET(request('/api/leads', { cookie }))
+    assert.equal(res.status, 200)
+    assert.ok(Object.values(byName((await res.json()).leads)).every(([e, p, r]) => e === '' && p === '' && r === 'unverified'))
+  } finally {
+    await db.query('ALTER TABLE scb_workplace_checks_tmp RENAME TO scb_workplace_checks')
+  }
+
+  // GDPR-spärrlistan kan inte kontrolleras: allt döljs även med ospärrad SCB-status
+  const key = process.env.ZOLTRA_SUPPRESSION_KEY
+  delete process.env.ZOLTRA_SUPPRESSION_KEY
+  try {
+    const body = await (await leadsRoute.GET(request('/api/leads', { cookie }))).json()
+    assert.equal(body.contactsHidden, true)
+    assert.deepEqual(byName(body.leads)['2001'].slice(0, 2), ['', ''])
+  } finally {
+    process.env.ZOLTRA_SUPPRESSION_KEY = key
+  }
+
+  // Spärrstatus skapas bara av SCB:s eget svar i kontaktuppslaget
+  await db.query('DELETE FROM scb_workplace_checks WHERE cfar_nr = 1001')
+  await scb.getWorkplaceContact(1001)
+  assert.deepEqual((await db.query('SELECT reklam_code, telefon_code, epost_code, status FROM scb_workplace_checks WHERE cfar_nr = 1001')).rows,
+    [{ reklam_code: 1, telefon_code: 1, epost_code: 1, status: 'verified' }])
+  await scb.getWorkplaceContact(1004)
+  assert.equal((await db.query('SELECT reklam_code FROM scb_workplace_checks WHERE cfar_nr = 1004')).rows[0].reklam_code, 2, 'reklamspärr sparas')
+})
+
+test('sökhistorik från SCB: sparade kontakter döljs utan verifierad, aktuell spärrstatus', async () => {
+  const history = load<typeof import('@/lib/leadSearches')>('@/lib/leadSearches')
+  const uid = (await db.query<{ id: string }>('SELECT id FROM users WHERE email = $1', ['scb-sparr@example.se'])).rows[0].id
+  const result = (id: string) => ({ id, name: id, address: '', phone: '', email: null, website: '', rating: 0, reviewCount: 0, distanceKm: 0, sourceId: 'scb' })
+  const saved = process.env.ZOLTRA_SEARCH_HISTORY_UNVERIFIED
+  process.env.ZOLTRA_SEARCH_HISTORY_UNVERIFIED = '1'
+  try {
+  const searchId = await history.saveLeadSearch(uid, 'scb', { leadIndustry: 'kafé', searchCity: 'Göteborg', searchRadiusKm: 0, branches: [] } as never, '',
+    [result('scb:2001'), result('scb:2007')] as never)
+  assert.ok(searchId)
+  const contact = { contactStatus: 'loaded', phone: { value: '031-1', status: 'verified', source: 'scb' }, email: { value: 'a@sparr.example', status: 'verified', source: 'scb' } }
+  await history.saveSearchContact(uid, searchId, 'scb', 'scb:2001', contact)
+  await history.saveSearchContact(uid, searchId, 'scb', 'scb:2007', contact)
+  const loaded = await history.getLeadSearch(uid, searchId!)
+  const c = loaded!.contacts as Record<string, { phone: { value: unknown; status: string }; email: { value: unknown; status: string } }>
+  assert.deepEqual([c['scb:2001'].phone.value, c['scb:2001'].email.value], ['031-1', 'a@sparr.example'], 'ospärrat och aktuellt')
+  assert.deepEqual([c['scb:2007'].phone, c['scb:2007'].email], [{ value: null, status: 'unverified' }, { value: null, status: 'unverified' }])
+  const exported = (await history.exportLeadSearches(uid)).find(s => s.id === searchId)!
+  assert.equal((exported.contacts as typeof c)['scb:2007'].email.value, null, 'exporten maskas likadant')
+  } finally {
+    if (saved === undefined) delete process.env.ZOLTRA_SEARCH_HISTORY_UNVERIFIED; else process.env.ZOLTRA_SEARCH_HISTORY_UNVERIFIED = saved
+  }
+})
+
+// ─── Omkontroll av spärrar (lib/leads/scbRecheck.ts, /api/cron/scb-recheck) ─
+
+async function recheckSetup(saved: number[]) {
+  await db.query(`DELETE FROM lead_contacts WHERE place_id LIKE 'scb:%'`)
+  await db.query('DELETE FROM scb_workplace_checks')
+  await db.query(`DELETE FROM api_rate_limits WHERE key IN ('lock:scb-recheck', 'scb:slot')`)
+  const idOf = async (email: string) => (await db.query<{ id: string }>('SELECT id FROM users WHERE email = $1', [email])).rows[0].id
+  const uid = await idOf('scb-sparr@example.se')
+  const other = await idOf('scb-anna@example.se')
+  // Samma arbetsställe sparat av två användare ska bara kontrolleras en gång
+  const seen = new Set<number>()
+  for (const n of saved) {
+    await db.query(`INSERT INTO lead_contacts (user_id, name, email, place_id, source) VALUES ($1, $2, '', $3, 'scb')`, [seen.has(n) ? other : uid, `Lead ${n}`, `scb:${n}`])
+    seen.add(n)
+  }
+  await db.query(`INSERT INTO lead_contacts (user_id, name, email, place_id, source) VALUES ($1, 'Ogiltigt', '', 'scb:abc', 'scb')`, [uid])
+}
+const setCheck = (cfar: number, codes: [unknown, unknown, unknown], age: string, status = 'verified') => db.query(
+  `INSERT INTO scb_workplace_checks (cfar_nr, reklam_code, telefon_code, epost_code, status, checked_at) VALUES ($1, $2, $3, $4, $5, now() - $6::interval)`,
+  [cfar, ...codes, status, age])
+const checkRow = async (cfar: number) => (await db.query(
+  `SELECT reklam_code, telefon_code, epost_code, status, round(extract(epoch FROM now() - checked_at) / 86400) AS days FROM scb_workplace_checks WHERE cfar_nr = $1`, [cfar])).rows[0]
+
+test('omkontroll: cron-routen kräver CRON_SECRET och är spärrad i Production', async () => {
+  const route = load<typeof import('@/app/api/cron/scb-recheck/route')>('@/app/api/cron/scb-recheck/route')
+  const call = (auth?: string) => route.GET(new NextRequest(`${BASE}/api/cron/scb-recheck`, { headers: auth ? { authorization: auth } : {} }))
+  await recheckSetup([])
+  const saved = { CRON_SECRET: process.env.CRON_SECRET, VERCEL_ENV: process.env.VERCEL_ENV }
+  try {
+    delete process.env.CRON_SECRET
+    assert.equal((await call('Bearer ')).status, 401, 'utan hemlighet nekas alla')
+    assert.equal((await call()).status, 401)
+    process.env.CRON_SECRET = 'test-cron-hemlighet'
+    assert.equal((await call('Bearer fel')).status, 401)
+    assert.equal((await call('test-cron-hemlighet')).status, 401)
+    process.env.VERCEL_ENV = 'production'
+    assert.equal((await call('Bearer test-cron-hemlighet')).status, 404, 'inte aktiverad i Production')
+    process.env.VERCEL_ENV = 'preview'
+    const ok = await call('Bearer test-cron-hemlighet')
+    assert.equal(ok.status, 200)
+    assert.deepEqual(await ok.json(), { checked: 0, failed: 0, staleOver10Days: 0, stoppedEarly: false })
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v
+  }
+})
+
+test('omkontroll: unika sparade arbetsställen, saknad status först; koder utan /full; 404 ger not_found; aktuella hoppas över', async () => {
+  const recheck = load<typeof import('@/lib/leads/scbRecheck')>('@/lib/leads/scbRecheck')
+  await recheckSetup([1001, 1001, 1004, 9999, 1002, 1006, 1003])
+  await setCheck(1002, [1, 1, 1], '2 days')  // aktuell: kontrolleras inte
+  await setCheck(1006, [2, 2, 2], '8 days')  // äldre än 7 dagar: kontrolleras om
+  const result = await recheck.recheckScbWorkplaces()
+  assert.deepEqual(result, { checked: 5, failed: 0, staleOver10Days: 0, stoppedEarly: false })
+  const lookups = fetchCalls.filter(u => u.includes('/arbetsstallen/') && !u.includes('/kommun/'))
+  assert.deepEqual(lookups.map(u => u.slice(u.indexOf('/arbetsstallen/'))).sort(),
+    ['/arbetsstallen/1001', '/arbetsstallen/1003', '/arbetsstallen/1004', '/arbetsstallen/1006', '/arbetsstallen/9999'], 'en gång per arbetsställe, aldrig /full')
+  assert.deepEqual(await checkRow(1001), { reklam_code: 1, telefon_code: 1, epost_code: 1, status: 'verified', days: '0' })
+  assert.equal((await checkRow(1004)).reklam_code, 2)
+  assert.equal((await checkRow(1006)).reklam_code, 1, 'ny verifierad status ersätter den gamla')
+  assert.equal((await checkRow(1003)).status, 'not_found', 'enskild näringsidkare: inga uppgifter')
+  assert.equal((await checkRow(9999)).status, 'not_found')
+  assert.equal((await checkRow(1002)).days, '2', 'aktuell kontroll lämnas orörd')
+})
+
+test('omkontroll: fel och 429 behåller tidigare status och tidpunkt; 429 avbryter; eftersläpning räknas', async () => {
+  const recheck = load<typeof import('@/lib/leads/scbRecheck')>('@/lib/leads/scbRecheck')
+  await recheckSetup([1001, 1002, 1005])
+  await setCheck(1001, [1, 1, 1], '12 days')
+  await setCheck(1005, [1, 1, 1], '9 days')
+  // 1002 saknar status: kontrolleras först, och SCB svarar 500
+  override = path => (path === '/arbetsstallen/1002' ? jsonResponse({ title: 'Fel' }, 500)
+    : path === '/arbetsstallen/1001' ? new Response('{}', { status: 429, headers: { 'Retry-After': '1' } }) : undefined)
+  const result = await recheck.recheckScbWorkplaces()
+  assert.equal(result.failed, 2)
+  assert.equal(result.checked, 0)
+  assert.equal(result.stoppedEarly, true, '429 avbryter körningen')
+  assert.equal(await checkRow(1002), undefined, 'inget sparat vid fel')
+  assert.deepEqual(await checkRow(1001), { reklam_code: 1, telefon_code: 1, epost_code: 1, status: 'verified', days: '12' }, 'tidigare status och tidpunkt behålls')
+  assert.equal((await checkRow(1005)).days, '9', 'inte kontrollerad efter 429')
+  assert.equal(result.staleOver10Days, 2, '1002 (ingen status) och 1001 (12 dagar)')
+  await db.query(`DELETE FROM api_rate_limits WHERE key = 'scb:slot'`)
+
+  // Tidsgräns i uppslaget: räknas som fel, inget ändras
+  override = path => (path.startsWith('/arbetsstallen/') ? Promise.reject(Object.assign(new Error('timeout'), { name: 'TimeoutError' })) : undefined)
+  const timeout = await recheck.recheckScbWorkplaces()
+  assert.equal(timeout.checked, 0)
+  assert.equal((await checkRow(1001)).days, '12')
+})
+
+test('omkontroll: en körning i taget, tidsbudget och gemensam takt mot SCB', async () => {
+  const recheck = load<typeof import('@/lib/leads/scbRecheck')>('@/lib/leads/scbRecheck')
+  await recheckSetup([1001, 1002, 1003])
+  // Pågående körning (färskt lås): ingen ny körning och inga SCB-anrop
+  await db.query(`INSERT INTO api_rate_limits (key, window_start, count) VALUES ('lock:scb-recheck', now(), 1)`)
+  resetFetchCalls()
+  const busy = await recheck.recheckScbWorkplaces()
+  assert.equal(busy.busy, true)
+  assert.equal(fetchCalls.length, 0)
+  // Ett utgånget lås (äldre än budgeten) tas över
+  await db.query(`UPDATE api_rate_limits SET window_start = now() - interval '1 hour' WHERE key = 'lock:scb-recheck'`)
+  // Ingen tid kvar i budgeten: inga uppslag startas
+  const noTime = await recheck.recheckScbWorkplaces({ budgetMs: 0 })
+  assert.deepEqual([noTime.checked, noTime.stoppedEarly, noTime.busy], [0, true, undefined])
+  assert.equal((await db.query(`SELECT 1 FROM api_rate_limits WHERE key = 'lock:scb-recheck'`)).rows.length, 0, 'låset släpps')
+  // Den gemensamma kön (ett anrop per intervall) gäller även omkontrollen
+  const interval = process.env.ZOLTRA_SCB_MIN_INTERVAL_MS
+  process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = '150'
+  scb.clearScbCache()
+  try {
+    const started = Date.now()
+    const timed = await recheck.recheckScbWorkplaces()
+    assert.equal(timed.checked, 3)
+    assert.ok(Date.now() - started >= 280, 'minst två intervall mellan tre anrop')
+  } finally {
+    process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = interval
+    scb.clearScbCache()
+  }
 })
 
 test('enskilda näringsidkare känns igen på personnummerformat', () => {

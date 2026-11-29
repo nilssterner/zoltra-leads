@@ -1,4 +1,5 @@
 import { SCB_ADVERTISING_BLOCK_NOTICE, scbAttribution, sourcePolicy } from '@/lib/leads/sources'
+import { maskScbSavedLeads } from '@/lib/leads/scbChecks'
 import { NextRequest } from 'next/server'
 import { auth } from '@/lib/auth'
 import { pool, query } from '@/lib/db'
@@ -52,10 +53,11 @@ export async function exportUserData(userId: string) {
     usage: await all(`SELECT period_start, credits_used, leads_used, generations_used, sends_used FROM usage_counters WHERE user_id = $1 ORDER BY period_start`),
     emailHistory: await exportEmailHistory(await all(`SELECT id, form_data, result, selected_index, selected_subject, selected_body, created_at FROM email_generations WHERE user_id = $1 ORDER BY created_at DESC`)),
     // Källans policy styr om sparade uppgifter ingår i exporten (lib/leads/sources.ts)
-    savedLeads: complete(await maskRecords((await all(`SELECT id, name, email, company, status, notes, place_id, website, phone, address, source, created_at, updated_at FROM lead_contacts WHERE user_id = $1 ORDER BY created_at`))
+    // Efter GDPR-maskningen även SCB:s spärrstatus för SCB-leads (lib/leads/scbChecks.ts)
+    savedLeads: await maskScbSavedLeads(complete(await maskRecords((await all(`SELECT id, name, email, company, status, notes, place_id, website, phone, address, source, created_at, updated_at FROM lead_contacts WHERE user_id = $1 ORDER BY created_at`))
       .filter(row => !row.place_id || sourcePolicy(row.source).export)
       // Källhänvisning per rad med uppgifter från SCB (SCB:s villkor vid spridning)
-      .map(row => scbAttribution(row.source) ? { ...row, source_attribution: scbAttribution(row.source) } : row), { email: 'email', phone: 'phone' })),
+      .map(row => scbAttribution(row.source) ? { ...row, source_attribution: scbAttribution(row.source) } : row), { email: 'email', phone: 'phone' }))),
     // Sökhistorik (30 dagar), bara källor vars policy tillåter export
     leadSearches: await exportLeadSearches(userId),
     sessions: await all(`SELECT "createdAt" AS created_at, "expiresAt" AS expires_at, "ipAddress" AS ip_address, "userAgent" AS user_agent FROM sessions WHERE "userId" = $1 ORDER BY "createdAt" DESC`),

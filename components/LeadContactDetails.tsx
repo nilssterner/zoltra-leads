@@ -21,9 +21,9 @@ export default function LeadContactDetails({ lead }: { lead: LeadResult }) {
   const scb = lead.sourceId === 'scb'
   const pending = scb && lead.contactStatus === 'pending'
   const phoneReason = lead.phoneStatus === 'suppressed' ? SUPPRESSED_TEXT.phone
-    : lead.phoneStatus === 'missing' || lead.phoneStatus === 'blocked' ? PHONE_TEXT[lead.phoneStatus] : undefined
+    : lead.phoneStatus === 'missing' || lead.phoneStatus === 'blocked' || lead.phoneStatus === 'unverified' ? PHONE_TEXT[lead.phoneStatus] : undefined
   const emailReason = lead.emailStatus === 'suppressed' ? SUPPRESSED_TEXT.email
-    : lead.emailStatus === 'missing' || lead.emailStatus === 'blocked' ? EMAIL_TEXT[lead.emailStatus] : undefined
+    : lead.emailStatus === 'missing' || lead.emailStatus === 'blocked' || lead.emailStatus === 'unverified' ? EMAIL_TEXT[lead.emailStatus] : undefined
 
   return (
     <section aria-labelledby="lead-contact-details" className="rounded-lg border border-slate-200 bg-slate-50 p-3">

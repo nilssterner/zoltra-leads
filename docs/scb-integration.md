@@ -75,9 +75,25 @@ Källor: [SCB – API:et för SCB:s allmänna företagsregister](https://www.scb
 - **Reklamspärrar:** sökresultat med reklamspärr visas inte, spärrade telefonnummer och e-postadresser lämnas inte ut.
   Sparade leads kontrolleras inte på nytt; en spärr som registreras senare syns därför inte. Pipeline, det sparade
   leadet och exporten (`scbNotice`) upplyser om att reklamspärrar kan ha tillkommit och måste respekteras.
-- **Ny kontroll av spärren är inte byggd.** Den kräver ett uppslag per arbetsställe hos SCB (högst 5 anrop/s per
-  nyckel, delas med sökningarna), en ny kolumn med status och tidpunkt (migrering) och ett beslut om vad som visas när
-  uppslaget misslyckas. Se beslutsunderlaget i ärendet innan något byggs.
+- **Spärrstatus för sparade SCB-uppgifter (etapp 1):** tabellen `scb_workplace_checks` (migreringen
+  `scb-workplace-check-schema.sql`) sparar SCB:s råkoder per arbetsställe. Den skrivs bara av servern efter SCB:s
+  eget svar i kontaktuppslaget (`getWorkplaceContact`), aldrig från klienten. `lib/leads/scbChecks.ts` maskar efter
+  GDPR-maskningen i sparade leads (GET, POST, statusbyte, detaljvy), kontoexporten och sökhistoriken (visning och
+  export): telefon och e-post visas bara med status `verified`, högst 14 dagar gammal och kod 1. Reklamspärr döljer
+  båda kanalerna. Saknad rad, för gammal kontroll, `not_found`, null eller okänd kod, ogiltigt `scb:<cfarNr>` eller
+  att tabellen inte kan läsas döljer uppgifterna (svaret får `scb_check` med orsak). En sparad uppgift blir synlig
+  igen bara efter ett verifierat SCB-svar (kontaktuppslaget eller omkontrollen nedan). Utkorg, mejlhistorik och utskick
+  (avstängda i `lib/features.ts`) kan inte kopplas till ett `cfarNr` och omfattas inte.
+
+- **Omkontroll (etapp 2):** `/api/cron/scb-recheck` (`lib/leads/scbRecheck.ts`) kräver `CRON_SECRET` och är
+  spärrad i Production (`VERCEL_ENV=production` ger 404). Schemat `15 4 * * *` (UTC, efter SCB:s stängning
+  04:00–04:30 svensk tid) står i `vercel.json`; Vercel kör cron bara mot Production, så i Preview körs den manuellt:
+  `GET` med `Authorization: Bearer <CRON_SECRET>`. Unika `cfarNr` i sparade SCB-leads, saknad status först och
+  därefter äldsta; omkontroll efter 7 dagar. Uppslaget `/arbetsstallen/{cfarNr}` (utan `/full`) går genom den
+  gemensamma kön. Fel, tidsgräns och 429 ändrar inget (429 avbryter körningen); 404 och enskild näringsidkare ger
+  `not_found`. Tidsbudget 240 s (funktionen 300 s), en körning i taget (låset `lock:scb-recheck` i
+  `api_rate_limits`). Loggen och svaret innehåller bara antal: kontrollerade, misslyckade och arbetsställen utan
+  kontroll eller med kontroll äldre än 10 dagar (felnivå om något misslyckas eller släpar efter).
 
 ## Licensstatus
 

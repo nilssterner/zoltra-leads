@@ -1,6 +1,7 @@
 import { createHmac } from 'crypto'
 import { queryOne } from '@/lib/db'
 import { ACTIVE_DIGEST_SQL, anchorStore, parseAnchor } from '@/lib/leads/suppressionAnchor'
+import { maskScbSavedLeads } from '@/lib/leads/scbChecks'
 import type { LeadResult } from '@/lib/types'
 
 // Spärrade kontaktuppgifter (tabellen contact_suppressions): e-postadresser och telefonnummer som en registrerad person
@@ -220,9 +221,10 @@ export async function maskRecords<T extends object>(rows: T[], fields: FieldMap)
 }
 
 /** Sparade leads (lead_contacts): spärrad e-post och telefon döljs i svaret. Raden i databasen ändras inte. */
-export async function maskSavedLeads<T extends { email: string; phone: string }>(rows: T[]): Promise<{ leads: WithSuppressed<T>[]; hidden: boolean }> {
+export async function maskSavedLeads<T extends { email: string; phone: string; place_id?: string | null; source?: string | null }>(rows: T[]): Promise<{ leads: WithSuppressed<T>[]; hidden: boolean }> {
   const { rows: leads, hidden } = await maskRecords(rows, { email: 'email', phone: 'phone' })
-  return { leads, hidden }
+  // Därefter SCB:s spärrstatus för SCB-leads (lib/leads/scbChecks.ts) – båda måste tillåta uppgiften
+  return { leads: await maskScbSavedLeads(leads), hidden }
 }
 
 /** Sökresultat (LeadResult): spärrad telefon eller e-post töms och får status 'suppressed'. */
