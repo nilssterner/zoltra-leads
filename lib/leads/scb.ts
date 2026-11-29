@@ -581,13 +581,18 @@ export async function interpretNaringsgrenar(terms: string[]): Promise<{
  * säger "ingen spärr" räknas som ospärrade; allt annat (även okända koder) behandlas som spärrat.
  * VERIFIERA kodtabellernas innehåll mot SCB innan detta ändras.
  */
-async function unblockedCodes(table: string): Promise<Set<string>> {
-  const rows = await codeTable(table).catch(() => [] as KodData[])
-  // SCB:s klartexter: "Tar emot reklam", "Ej telefonnummerspärrat", "Ej epostspärrat"
-  return new Set(rows.filter(r => /^\s*(ingen|ej\b|tar emot)/i.test(r.klartext)).map(r => String(r.kod)))
-}
+/**
+ * SCB:s spärrkoder, verifierade mot kodtabellerna 2026-11-29 (reklamsparrtypkoder, telefonsparrtypkoder,
+ * epostsparrtypkoder). Bara kod 1 tillåter kontakt i respektive kanal:
+ *   reklam:  1 Tar emot reklam, 2 Har frånsagt sig reklam (gäller all marknadsföring: post, telefon och e-post)
+ *   telefon: 1 Ej telefonnummerspärrat, 2 Telefonnummerspärr telemarketing, 3 Nix-telefon
+ *   e-post:  1 Ej epostspärrat, 2 Epostspärrat
+ * Kodtabellerna hämtas inte längre för tolkningen: ett fel vid hämtningen kan därför inte öppna en spärr.
+ */
+export const SCB_UNBLOCKED_CODE = 1
 
-const isBlocked = (value: number | null | undefined, unblocked: Set<string>) => value != null && !unblocked.has(String(value))
+/** Spärrad eller ej verifierad: allt utom exakt kod 1, även null, saknat och okänt värde (fail closed). */
+export const isBlocked = (value: unknown): boolean => value !== SCB_UNBLOCKED_CODE
 
 /** Kända SNI-koder ur kodtabellen (t.ex. användarens val), högst MAX_SNI_CODES. Okända koder ignoreras. */
 export async function resolveNaringsgrenar(codes: unknown): Promise<{ kod: string; namn: string }[]> {
@@ -623,16 +628,14 @@ export async function getWorkplaceContact(cfarNr: number): Promise<{ phone: Cont
     throw err
   }
   if (isNaturalPerson(full.peOrgNr)) return null
-  const [reklam, telefon, epost] = await Promise.all([
-    unblockedCodes('reklamsparrtypkoder'), unblockedCodes('telefonsparrtypkoder'), unblockedCodes('epostsparrtypkoder'),
-  ])
-  if (isBlocked(full.reklamSparrTyp, reklam)) return null
+  // Reklamspärr (eller ej verifierad): inga kontaktuppgifter alls, i någon kanal
+  if (isBlocked(full.reklamSparrTyp)) return null
   const tel = (full.tel ?? '').trim()
   const mail = (full.epost ?? '').trim()
   return {
-    phone: isBlocked(full.telefonSparrTyp, telefon) ? { value: null, status: 'blocked' }
+    phone: isBlocked(full.telefonSparrTyp) ? { value: null, status: 'blocked' }
       : tel ? { value: tel, status: 'verified', source: 'scb', scope: 'workplace' } : { value: null, status: 'missing' },
-    email: isBlocked(full.epostSparrTyp, epost) ? { value: null, status: 'blocked' }
+    email: isBlocked(full.epostSparrTyp) ? { value: null, status: 'blocked' }
       : mail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail) ? { value: mail, status: 'verified', source: 'scb', scope: 'workplace' } : { value: null, status: 'missing' },
     // För matchning mot företagets webbplats (skickas inte vidare). Samma namnval som i sökningen.
     name: (await workplaceName(full, await workplacePlaces(full)))?.name ?? '',
@@ -787,17 +790,14 @@ export async function searchScbWorkplaces(kommun: { kod: string; namn: string },
   // Dubbletter (samma arbetsställe från flera listor eller sidor)
   const unique = Array.from(new Map(candidates.map(r => [r.cfarNr, r])).values())
 
-  const [reklam, telefon, epost, aeStatRows] = await Promise.all([
-    unblockedCodes('reklamsparrtypkoder'), unblockedCodes('telefonsparrtypkoder'), unblockedCodes('epostsparrtypkoder'),
-    codeTable('aestatkoder').catch(() => [] as KodData[]),
-  ])
+  const aeStatRows = await codeTable('aestatkoder').catch(() => [] as KodData[])
   // Bara verksamma arbetsställen ("Är verksam"); utan kodtabell filtreras inte på status
   const active = new Set(aeStatRows.filter(r => /^\s*är verksam/i.test(r.klartext)).map(r => String(r.kod)))
   const excluded = { naturalPersons: 0, advertisingBlocked: 0 }
   const eligible = unique.filter(r => {
     if (active.size && !active.has(String(r.aeStat))) return false
     if (isNaturalPerson(r.peOrgNr)) { excluded.naturalPersons++; return false }
-    if (isBlocked(r.reklamSparrTyp, reklam)) { excluded.advertisingBlocked++; return false }
+    if (isBlocked(r.reklamSparrTyp)) { excluded.advertisingBlocked++; return false }
     return matchesSizeFilter(r.anstKl, size)
   })
 

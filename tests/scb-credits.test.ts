@@ -58,7 +58,7 @@ const ae = (cfarNr: number) => ({
   cfarNr, peOrgNr: `16556${String(cfarNr).padStart(7, '0')}`, ben: `Krog ${cfarNr}`,
   primarNaringsgren: { rangordning: 1, naringsgren: '56110', andelProcent: 100 },
   belagenhetsadress: { lan: '14', kommun: '1480', bGatuAdress: `Gatan ${cfarNr}`, bPostNr: '411 01', bPostOrt: 'Göteborg' },
-  aeStat: '1', anstKl: '3', reklamSparrTyp: 0, telefonSparrTyp: 0, epostSparrTyp: 0,
+  aeStat: '1', anstKl: '3', reklamSparrTyp: 1, telefonSparrTyp: 1, epostSparrTyp: 1,
 })
 const withRows = (n: number) => { rows = Array.from({ length: n }, (_, i) => ae(4000 + i)) }
 type Quota = { creditsUsed: number; leadSearchesUsed: number }

@@ -68,6 +68,10 @@ Källor: [SCB – API:et för SCB:s allmänna företagsregister](https://www.scb
 - **Källa och bearbetning:** "Källa: SCB:s allmänna företagsregister. Egen bearbetning av Zoltra." (`SCB_ATTRIBUTION` i
   `lib/leads/sources.ts`) visas under SCB-sökresultaten, under Pipeline och i det sparade leadet, och följer med i
   kontoexporten (`source_attribution` per sparat lead och per sökning från SCB).
+- **Spärrkoder** (verifierade mot SCB:s kodtabeller 2026-11-29, låsta i `lib/leads/scb.ts`): bara kod 1 tillåter
+  kontakt. Reklam 2 (Har frånsagt sig reklam) stänger alla kanaler; telefon 2 (telemarketing) och 3 (Nix-telefon)
+  spärrar telefon; e-post 2 spärrar e-post. Null, saknade och okända värden räknas som spärrade. Kodtabellerna hämtas
+  inte för tolkningen, så ett fel där kan inte öppna en spärr. Ändrar SCB koderna måste konstanten uppdateras.
 - **Reklamspärrar:** sökresultat med reklamspärr visas inte, spärrade telefonnummer och e-postadresser lämnas inte ut.
   Sparade leads kontrolleras inte på nytt; en spärr som registreras senare syns därför inte. Pipeline, det sparade
   leadet och exporten (`scbNotice`) upplyser om att reklamspärrar kan ha tillkommit och måste respekteras.

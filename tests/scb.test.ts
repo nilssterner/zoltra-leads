@@ -518,6 +518,52 @@ test('källans AI-policy styr om leadkontext skickas till mejlgeneratorn; kredit
   assert.equal(await creditsUsed('scb-ai@example.se'), 2)
 })
 
+test('spärrkoder: bara kod 1 tillåter; 2, 3, null, saknat och okänt värde spärrar (verifierat 2026-11-29)', () => {
+  assert.equal(scb.isBlocked(1), false)
+  for (const value of [2, 3, 0, 99, -1, null, undefined, '1', '', NaN]) assert.equal(scb.isBlocked(value), true, String(value))
+})
+
+test('spärrar vid sökning och kontaktuppslag: reklamkod 2 och okänd kod stänger allt, kanalspärrar per kanal, kodtabellfel öppnar inget', async () => {
+  const base = falkopingRow(FALKOPING_NAMES[0])
+  const rows = [
+    { ...base, cfarNr: 1401, ben: 'Tar emot reklam' },
+    { ...base, cfarNr: 1402, ben: 'Reklamspärr', reklamSparrTyp: 2 },
+    { ...base, cfarNr: 1403, ben: 'Reklam saknas', reklamSparrTyp: null },
+    { ...base, cfarNr: 1404, ben: 'Reklam okänd', reklamSparrTyp: 7 },
+  ]
+  const full = (cfarNr: number, codes: Record<string, unknown>) => jsonResponse({ ...base, cfarNr, aeStat: 1, anstKl: 3, naringsgrenar: [base.primarNaringsgren],
+    tel: '0515-10 00 00', epost: 'info@exempel.example', ...codes })
+  // Kodtabellerna svarar med fel: får inte öppna någon spärr
+  override = path => {
+    if (path.startsWith('/kodtabeller/') && path.includes('sparrtyp')) return jsonResponse({ title: 'Fel' }, 500)
+    if (path.startsWith('/arbetsstallen/kommun/1499/count')) return jsonResponse({ count: rows.length })
+    if (path.startsWith('/arbetsstallen/kommun/1499')) return jsonResponse({ pagination: { nextCursorId: null, limit: 5000, hasMore: false }, arbetsstallen: rows })
+    const codes: Record<string, Record<string, unknown>> = {
+      '1501': {}, '1502': { telefonSparrTyp: 2 }, '1503': { telefonSparrTyp: 3 }, '1504': { epostSparrTyp: 2 },
+      '1505': { telefonSparrTyp: null, epostSparrTyp: undefined }, '1506': { reklamSparrTyp: 2 }, '1507': { reklamSparrTyp: null },
+    }
+    const m = path.match(/^\/arbetsstallen\/(15\d\d)\/full$/)
+    return m ? full(Number(m[1]), codes[m[1]]) : undefined
+  }
+  const result = await scb.searchScbWorkplaces({ kod: '1499', namn: 'Falköping' }, [{ kod: '56110', namn: 'Restaurangverksamhet' }])
+  assert.deepEqual(result.leads.map(l => l.name).filter(n => /reklam/i.test(n)), ['Tar emot reklam'])
+  assert.equal(result.excluded.advertisingBlocked, 3, 'kod 2, null och okänd kod utesluts')
+
+  const contact = (cfarNr: number) => scb.getWorkplaceContact(cfarNr)
+  const open = await contact(1501)
+  assert.equal(open?.phone.status, 'verified')
+  assert.equal(open?.email.status, 'verified')
+  assert.deepEqual((await contact(1502))?.phone, { value: null, status: 'blocked' }, 'telemarketingspärr')
+  assert.deepEqual((await contact(1503))?.phone, { value: null, status: 'blocked' }, 'Nix-telefon')
+  assert.equal((await contact(1503))?.email.status, 'verified', 'telefonspärren gäller bara telefon')
+  assert.deepEqual((await contact(1504))?.email, { value: null, status: 'blocked' })
+  assert.equal((await contact(1504))?.phone.status, 'verified', 'e-postspärren gäller bara e-post')
+  const missing = await contact(1505)
+  assert.deepEqual([missing?.phone, missing?.email], [{ value: null, status: 'blocked' }, { value: null, status: 'blocked' }], 'saknade koder spärrar')
+  assert.equal(await contact(1506), null, 'reklamkod 2 stänger alla kanaler')
+  assert.equal(await contact(1507), null, 'saknad reklamkod stänger alla kanaler')
+})
+
 test('enskilda näringsidkare känns igen på personnummerformat', () => {
   assert.equal(scb.isNaturalPerson('198001011234'), true)
   assert.equal(scb.isNaturalPerson('165560000001'), false)
@@ -1835,7 +1881,7 @@ const falkopingRow = ([cfarNr, peOrgNr, ben]: readonly [number, string, string])
   cfarNr, peOrgNr, ben, primarNaringsgren: { rangordning: 1, naringsgren: '56110', andelProcent: 100, avdelningsKod: 'I' },
   postAdress: { gatuAdress: 'Box 1', postNr: '52101', postOrt: 'FALKÖPING' },
   belagenhetsadress: { lan: '14', kommun: '1499', bGatuAdress: `Storgatan ${cfarNr % 100}`, bPostNr: '521 41', bPostOrt: 'FALKÖPING' },
-  aeStat: '1', anstKl: '3', reklamSparrTyp: 0, telefonSparrTyp: 0, epostSparrTyp: 0,
+  aeStat: '1', anstKl: '3', reklamSparrTyp: 1, telefonSparrTyp: 1, epostSparrTyp: 1,
 })
 const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 const falkopingOverride = (path: string) => {

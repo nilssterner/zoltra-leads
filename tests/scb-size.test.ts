@@ -67,7 +67,7 @@ const ae = (cfarNr: number, ben: string, anstKl: string | undefined, adr: Record
   cfarNr, peOrgNr: `16556${String(cfarNr).padStart(7, '0')}`, ben,
   primarNaringsgren: { rangordning: 1, naringsgren: '56110', andelProcent: 100 },
   belagenhetsadress: { lan: '14', kommun: '1480', bGatuAdress: `Gatan ${cfarNr}`, bPostNr: '411 01', bPostOrt: 'Göteborg', ...adr },
-  aeStat: '1', ...(anstKl === undefined ? {} : { anstKl }), reklamSparrTyp: 0, telefonSparrTyp: 0, epostSparrTyp: 0,
+  aeStat: '1', ...(anstKl === undefined ? {} : { anstKl }), reklamSparrTyp: 1, telefonSparrTyp: 1, epostSparrTyp: 1,
 })
 const single = (rows: Record<string, unknown>[]) => () => ({ rows, next: null })
 const SEARCH = { leadIndustry: 'restaurangverksamhet', searchCity: 'Göteborg', searchRadiusKm: 10 }
