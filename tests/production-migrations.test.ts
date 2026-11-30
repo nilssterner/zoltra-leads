@@ -15,14 +15,20 @@ import { productionMigrationSql, PRODUCTION_REGISTERED } from '@/lib/maintenance
 
 const file = (name: string) => readFileSync(path.join(PROJECT_ROOT, 'lib/db', name), 'utf8')
 
-async function productionCopy({ leadSearches = 'file' }: { leadSearches?: 'file' | 'wrong' } = {}) {
+const WRONG_LEAD_SEARCHES = {
+  columns: 'CREATE TABLE lead_searches (id UUID PRIMARY KEY, user_id TEXT)',
+  type: file('lead-search-history-schema.sql').replace('contacts   JSONB', 'contacts   TEXT').replace(`DEFAULT '{}'::jsonb`, `DEFAULT '{}'`),
+  cascade: file('lead-search-history-schema.sql').replace('REFERENCES users(id) ON DELETE CASCADE', 'REFERENCES users(id)'),
+}
+
+async function productionCopy({ leadSearches = 'file' }: { leadSearches?: 'file' | keyof typeof WRONG_LEAD_SEARCHES } = {}) {
   const db = await PGlite.create({ extensions: { pgcrypto } })
   const registered = (MIGRATIONS as string[]).slice(0, PRODUCTION_REGISTERED)
   for (const name of registered) await db.exec(file(name))
   await db.exec(`CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`)
   for (const name of registered) await db.query('INSERT INTO schema_migrations (name) VALUES ($1)', [name])
   // lead_searches finns redan i Production utan registrering
-  await db.exec(leadSearches === 'file' ? file('lead-search-history-schema.sql') : 'CREATE TABLE lead_searches (id UUID PRIMARY KEY, user_id TEXT)')
+  await db.exec(leadSearches === 'file' ? file('lead-search-history-schema.sql') : WRONG_LEAD_SEARCHES[leadSearches])
   await db.exec(`INSERT INTO users (id, name, email, "emailVerified", "createdAt", "updatedAt") VALUES ('u1', 'Test', 'prod@example.se', true, now(), now())`)
   await db.exec(`INSERT INTO email_generations (user_id, form_data, result) VALUES ('u1', '{"prospectName":"Test"}', '{}')`)
   return db
@@ -65,11 +71,28 @@ test('Production-blocken: stoppas utan Neon Production-identitet; annars körs o
   await db.close()
 })
 
-test('Production-blocken: lead_searches med fel kolumner stoppar; ordningen kan inte hoppas över', async () => {
-  const wrong = await productionCopy({ leadSearches: 'wrong' })
-  await assert.rejects(wrong.exec(productionMigrationSql({ identityCheck: false })), /lead_searches finns men har inte de förväntade kolumnerna/)
-  assert.equal((await registeredNames(wrong)).length, PRODUCTION_REGISTERED)
-  await wrong.close()
+test('Production-blocken: lead_searches med fel kolumner, typer eller nycklar stoppar; befintliga objekt och fel ordning stoppar', async () => {
+  for (const variant of Object.keys(WRONG_LEAD_SEARCHES) as (keyof typeof WRONG_LEAD_SEARCHES)[]) {
+    const wrong = await productionCopy({ leadSearches: variant })
+    await assert.rejects(wrong.exec(productionMigrationSql({ identityCheck: false })), /lead_searches finns men stämmer inte med migreringen/, variant)
+    assert.equal((await registeredNames(wrong)).length, PRODUCTION_REGISTERED, variant)
+    await wrong.close()
+  }
+
+  // En tabell eller kolumn som redan finns utan registrering hoppas inte över tyst
+  const existing = await productionCopy()
+  await existing.exec('CREATE TABLE contact_suppressions (value_hash TEXT PRIMARY KEY)')
+  // Blocken körs ett i taget, som i Neon SQL Editor
+  const steps = productionMigrationSql({ identityCheck: false }).split(/\n(?=-- \d+\. )/).slice(1)
+  for (const step of steps.slice(0, 2)) await existing.exec(step)
+  await assert.rejects(existing.exec(steps[2]), /contact_suppressions finns redan utan registrering/)
+  const names = await registeredNames(existing)
+  assert.ok(names.includes('intro-offer-schema.sql') && !names.includes('contact-suppression-schema.sql'), 'blocken före stoppet är körda, inget därefter')
+  await existing.close()
+  const column = await productionCopy()
+  await column.exec('ALTER TABLE lead_contacts ADD COLUMN industry TEXT')
+  await assert.rejects(column.exec(productionMigrationSql({ identityCheck: false })), /lead_contacts\.industry finns redan utan registrering/)
+  await column.close()
 
   const db = await productionCopy()
   const blocks = productionMigrationSql({ identityCheck: false }).split(/\n(?=-- \d+\. )/).slice(1)

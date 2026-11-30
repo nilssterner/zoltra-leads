@@ -16,8 +16,26 @@ export const PRODUCTION_REGISTERED = 16
 /** Mönster som aldrig får finnas i ett Production-block (inga destruktiva operationer) */
 const DESTRUCTIVE = /\b(DROP\s+(TABLE|COLUMN|INDEX|SCHEMA)|TRUNCATE|DELETE\s+FROM|UPDATE\s+\w+\s+SET)\b/i
 
-/** lead_searches finns redan i Production utan registrering: kolumnerna måste stämma innan den registreras */
-const LEAD_SEARCHES_COLUMNS = ['id', 'user_id', 'source', 'params', 'message', 'results', 'contacts', 'created_at']
+/** lead_searches finns redan i Production utan registrering: kolumner, typer, NOT NULL och nycklar måste stämma */
+const LEAD_SEARCHES_COLUMNS: [string, string][] = [
+  ['id', 'uuid'], ['user_id', 'text'], ['source', 'text'], ['params', 'jsonb'], ['message', 'text'],
+  ['results', 'jsonb'], ['contacts', 'jsonb'], ['created_at', 'timestamp with time zone'],
+]
+
+/**
+ * Tabeller och kolumner som filen skapar med IF NOT EXISTS. I Production får de inte redan finnas (utom lead_searches,
+ * som kontrolleras i detalj): IF NOT EXISTS skulle annars tyst hoppa över ett objekt med en annan form.
+ */
+function createdObjects(sql: string): string[] {
+  const tables = Array.from(sql.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)).map(m => m[1]).filter(t => t !== 'lead_searches')
+  const columns = Array.from(sql.matchAll(/ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (\w+)/g))
+  return [
+    ...tables.map(t => `  IF to_regclass('public.${t}') IS NOT NULL THEN RAISE EXCEPTION '${t} finns redan utan registrering – kontrollera manuellt, inget har ändrats'; END IF;`),
+    ...columns.map(([, t, c]) => `  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = '${t}' AND column_name = '${c}') THEN
+    RAISE EXCEPTION '${t}.${c} finns redan utan registrering – kontrollera manuellt, inget har ändrats';
+  END IF;`),
+  ]
+}
 
 export function productionMigrationSql({ identityCheck = true }: { identityCheck?: boolean } = {}): string {
   const [project, branch, db] = SUPPRESSION_TARGETS.production.identity.replace(/^neon:/, '').split('/')
@@ -38,11 +56,19 @@ export function productionMigrationSql({ identityCheck = true }: { identityCheck
     if (sql.includes('$mig$')) throw new Error(`${file} innehåller $mig$`)
     const previous = files[PRODUCTION_REGISTERED + i - 1]
     const special = file === 'lead-search-history-schema.sql' ? `
-  -- Specialfall: tabellen finns redan utan registrering – den måste ha exakt de förväntade kolumnerna
-  IF to_regclass('public.lead_searches') IS NOT NULL AND (SELECT count(*) FROM information_schema.columns
-       WHERE table_schema = 'public' AND table_name = 'lead_searches' AND column_name IN (${LEAD_SEARCHES_COLUMNS.map(c => `'${c}'`).join(', ')})) <> ${LEAD_SEARCHES_COLUMNS.length} THEN
-    RAISE EXCEPTION 'lead_searches finns men har inte de förväntade kolumnerna – inget har ändrats';
+  -- Specialfall: tabellen finns redan utan registrering – exakt de förväntade kolumnerna, typerna och NOT NULL,
+  -- primärnyckeln och den främmande nyckeln till users med ON DELETE CASCADE
+  IF to_regclass('public.lead_searches') IS NOT NULL AND (
+       (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'lead_searches') <> ${LEAD_SEARCHES_COLUMNS.length}
+    OR (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'lead_searches' AND is_nullable = 'NO'
+          AND (column_name, data_type) IN (${LEAD_SEARCHES_COLUMNS.map(([c, t]) => `('${c}', '${t}')`).join(', ')})) <> ${LEAD_SEARCHES_COLUMNS.length}
+    OR NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.lead_searches'::regclass AND contype = 'p'
+          AND pg_get_constraintdef(oid) = 'PRIMARY KEY (id)')
+    OR NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.lead_searches'::regclass AND contype = 'f'
+          AND pg_get_constraintdef(oid) = 'FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE')) THEN
+    RAISE EXCEPTION 'lead_searches finns men stämmer inte med migreringen (kolumner, typer eller nycklar) – inget har ändrats';
   END IF;` : ''
+    const exists = createdObjects(sql)
     return `-- ${PRODUCTION_REGISTERED + i + 1}. ${file}
 DO $blk$
 BEGIN${identity}
@@ -53,7 +79,7 @@ BEGIN${identity}
   END IF;
   IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE name = '${previous}') THEN
     RAISE EXCEPTION 'Föregående migrering ${previous} är inte registrerad – inget har ändrats';
-  END IF;${special}
+  END IF;${special}${exists.length ? `\n${exists.join('\n')}` : ''}
   EXECUTE $mig$
 ${sql.trim()}
 $mig$;

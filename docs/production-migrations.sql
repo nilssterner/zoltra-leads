@@ -22,10 +22,17 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE name = 'stripe-cancel-at-schema.sql') THEN
     RAISE EXCEPTION 'Föregående migrering stripe-cancel-at-schema.sql är inte registrerad – inget har ändrats';
   END IF;
-  -- Specialfall: tabellen finns redan utan registrering – den måste ha exakt de förväntade kolumnerna
-  IF to_regclass('public.lead_searches') IS NOT NULL AND (SELECT count(*) FROM information_schema.columns
-       WHERE table_schema = 'public' AND table_name = 'lead_searches' AND column_name IN ('id', 'user_id', 'source', 'params', 'message', 'results', 'contacts', 'created_at')) <> 8 THEN
-    RAISE EXCEPTION 'lead_searches finns men har inte de förväntade kolumnerna – inget har ändrats';
+  -- Specialfall: tabellen finns redan utan registrering – exakt de förväntade kolumnerna, typerna och NOT NULL,
+  -- primärnyckeln och den främmande nyckeln till users med ON DELETE CASCADE
+  IF to_regclass('public.lead_searches') IS NOT NULL AND (
+       (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'lead_searches') <> 8
+    OR (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'lead_searches' AND is_nullable = 'NO'
+          AND (column_name, data_type) IN (('id', 'uuid'), ('user_id', 'text'), ('source', 'text'), ('params', 'jsonb'), ('message', 'text'), ('results', 'jsonb'), ('contacts', 'jsonb'), ('created_at', 'timestamp with time zone'))) <> 8
+    OR NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.lead_searches'::regclass AND contype = 'p'
+          AND pg_get_constraintdef(oid) = 'PRIMARY KEY (id)')
+    OR NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.lead_searches'::regclass AND contype = 'f'
+          AND pg_get_constraintdef(oid) = 'FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE')) THEN
+    RAISE EXCEPTION 'lead_searches finns men stämmer inte med migreringen (kolumner, typer eller nycklar) – inget har ändrats';
   END IF;
   EXECUTE $mig$
 -- Zoltra – sökhistorik: genomförda leadsökningar och resultat per användare, sparas i 30 dagar (högst 20 per konto).
@@ -69,6 +76,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE name = 'lead-search-history-schema.sql') THEN
     RAISE EXCEPTION 'Föregående migrering lead-search-history-schema.sql är inte registrerad – inget har ändrats';
   END IF;
+  IF to_regclass('public.intro_offer_claims') IS NOT NULL THEN RAISE EXCEPTION 'intro_offer_claims finns redan utan registrering – kontrollera manuellt, inget har ändrats'; END IF;
   EXECUTE $mig$
 -- Zoltra – introduktionserbjudandet (rabatt de första månaderna, se lib/billing/introOffer.ts).
 -- Körs efter lead-search-history-schema.sql (se lib/db/migrations.json).
@@ -107,6 +115,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE name = 'intro-offer-schema.sql') THEN
     RAISE EXCEPTION 'Föregående migrering intro-offer-schema.sql är inte registrerad – inget har ändrats';
   END IF;
+  IF to_regclass('public.contact_suppressions') IS NOT NULL THEN RAISE EXCEPTION 'contact_suppressions finns redan utan registrering – kontrollera manuellt, inget har ändrats'; END IF;
   EXECUTE $mig$
 -- Zoltra – spärrade kontaktuppgifter efter invändningar mot direktmarknadsföring (GDPR artikel 21.2–3).
 -- Körs efter intro-offer-schema.sql. Endast en ny tabell – inga befintliga data ändras.
@@ -146,6 +155,15 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE name = 'contact-suppression-schema.sql') THEN
     RAISE EXCEPTION 'Föregående migrering contact-suppression-schema.sql är inte registrerad – inget har ändrats';
   END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'lead_contacts' AND column_name = 'industry') THEN
+    RAISE EXCEPTION 'lead_contacts.industry finns redan utan registrering – kontrollera manuellt, inget har ändrats';
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'lead_contacts' AND column_name = 'size_class') THEN
+    RAISE EXCEPTION 'lead_contacts.size_class finns redan utan registrering – kontrollera manuellt, inget har ändrats';
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'lead_contacts' AND column_name = 'contact_meta') THEN
+    RAISE EXCEPTION 'lead_contacts.contact_meta finns redan utan registrering – kontrollera manuellt, inget har ändrats';
+  END IF;
   EXECUTE $mig$
 -- Zoltra – företagsuppgifter för sparade leads. Körs efter contact-suppression-schema.sql.
 -- Lägger bara till kolumner som får vara NULL: befintliga rader ändras inte (NULL = äldre lead, uppgiften saknas).
@@ -178,6 +196,9 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE name = 'lead-details-schema.sql') THEN
     RAISE EXCEPTION 'Föregående migrering lead-details-schema.sql är inte registrerad – inget har ändrats';
   END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'lead_contacts' AND column_name = 'next_follow_up') THEN
+    RAISE EXCEPTION 'lead_contacts.next_follow_up finns redan utan registrering – kontrollera manuellt, inget har ändrats';
+  END IF;
   EXECUTE $mig$
 -- Zoltra – nästa uppföljning för sparade leads. Körs efter lead-details-schema.sql.
 -- Lägger bara till en kolumn som får vara NULL: befintliga rader ändras inte (NULL = inget datum).
@@ -206,6 +227,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE name = 'lead-follow-up-schema.sql') THEN
     RAISE EXCEPTION 'Föregående migrering lead-follow-up-schema.sql är inte registrerad – inget har ändrats';
   END IF;
+  IF to_regclass('public.suppression_state') IS NOT NULL THEN RAISE EXCEPTION 'suppression_state finns redan utan registrering – kontrollera manuellt, inget har ändrats'; END IF;
   EXECUTE $mig$
 -- Zoltra – databasens identitet för spärrlistans externa ankare (GDPR etapp 2). Körs efter lead-follow-up-schema.sql.
 -- Endast en ny tabell med högst en rad – inga befintliga data ändras. Raden skapas av administrationsskriptet
@@ -239,6 +261,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE name = 'suppression-state-schema.sql') THEN
     RAISE EXCEPTION 'Föregående migrering suppression-state-schema.sql är inte registrerad – inget har ändrats';
   END IF;
+  IF to_regclass('public.suppression_audit') IS NOT NULL THEN RAISE EXCEPTION 'suppression_audit finns redan utan registrering – kontrollera manuellt, inget har ändrats'; END IF;
   EXECUTE $mig$
 -- GDPR etapp 2: auditlogg för administrationen av spärrlistan (app/api/admin/suppressions).
 -- En rad per åtgärd: administratör, åtgärd, ärendereferens, tidpunkt och resultat. Aldrig värdet, hashen eller nyckeln.
@@ -282,6 +305,9 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE name = 'suppression-audit-schema.sql') THEN
     RAISE EXCEPTION 'Föregående migrering suppression-audit-schema.sql är inte registrerad – inget har ändrats';
   END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'suppression_audit' AND column_name = 'test_drill') THEN
+    RAISE EXCEPTION 'suppression_audit.test_drill finns redan utan registrering – kontrollera manuellt, inget har ändrats';
+  END IF;
   EXECUTE $mig$
 -- Zoltra – övningsspärrar (GDPR etapp 2, docs/gdpr-invandningar.md). Körs efter suppression-audit-schema.sql.
 -- Tillåter verified_by = 'test_drill', som uttryckligen markerar en övningsspärr (aldrig en verifierad begäran), och
@@ -317,6 +343,7 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE name = 'suppression-test-drill-schema.sql') THEN
     RAISE EXCEPTION 'Föregående migrering suppression-test-drill-schema.sql är inte registrerad – inget har ändrats';
   END IF;
+  IF to_regclass('public.scb_workplace_checks') IS NOT NULL THEN RAISE EXCEPTION 'scb_workplace_checks finns redan utan registrering – kontrollera manuellt, inget har ändrats'; END IF;
   EXECUTE $mig$
 -- Zoltra – SCB:s spärrstatus per arbetsställe (docs/scb-integration.md, lib/leads/scbChecks.ts).
 -- Körs efter suppression-test-drill-schema.sql. Endast en ny tabell – inga befintliga tabeller eller data ändras.
