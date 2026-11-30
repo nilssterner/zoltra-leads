@@ -23,7 +23,7 @@ import { PRODUCTION_ENABLED, PRODUCTION_ENDPOINT, SUPPRESSION_TARGETS } from '..
  * separat godkänd commit och tillbaka till null direkt därefter. Gäller bara samma byggen som verify (rätt miljö,
  * gren, identitet, lager och nyckel) – aldrig lokalt eller i andra miljöer. Ett bygge med init driftsätts aldrig.
  */
-const INIT_ONCE: 'preview' | 'production' | null = 'production'
+const INIT_ONCE: 'preview' | 'production' | null = null
 
 export type CheckMode = 'local' | 'preview' | 'production' | 'block'
 
