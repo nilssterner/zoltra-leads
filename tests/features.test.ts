@@ -15,8 +15,11 @@ import path from 'path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ConfirmDeleteDialog from '@/components/ConfirmDeleteDialog'
+import ConfirmSignOutDialog from '@/components/ConfirmSignOutDialog'
 import { deleteSavedLead } from '@/lib/leads/leadDeletion'
 import { withoutSavedLead } from '@/lib/leads/selection'
+import { filterPipeline, followUpState, localToday } from '@/lib/pipelineFilters'
+import type { LeadContact } from '@/lib/db/types'
 import LeadCard from '@/components/LeadCard'
 
 // Historik, sparade leads, pipeline/statistik, glömt lösenord och personlig licens (max 2 inloggningar).
@@ -149,6 +152,52 @@ test('sparade leads: ogiltig indata avvisas', async () => {
   assert.equal((await leads.POST(request('/api/leads', { body: { name: 'X', email: 'inte-en-adress' }, cookie: anna }))).status, 400)
 })
 
+test('sparade leads: SCB-leadets bransch, storlek och kontaktuppgifternas källa sparas; okända värden och äldre leads fungerar', async () => {
+  const scbLead = {
+    name: 'Bageri Två AB', placeId: 'scb:detalj-1', source: 'scb', email: 'info@bageri.example', phone: '031-456', address: 'Gatan 2',
+    industry: 'Bageriverksamhet', sizeClass: '5–9 anställda',
+    contactMeta: { email: { source: 'scb', status: 'verified', scope: 'workplace' }, phone: { source: 'hittepå', status: 'unconfirmed', scope: 'company', extra: 'x' }, website: { status: 'påhittad' } },
+  }
+  const saved = await (await leads.POST(request('/api/leads', { body: scbLead, cookie: anna }))).json()
+  // Sparas igen utan uppgifterna (t.ex. äldre klient): de sparade värdena skrivs inte över
+  await leads.POST(request('/api/leads', { body: { name: scbLead.name, placeId: scbLead.placeId, source: 'scb' }, cookie: anna }))
+  const google = await (await leads.POST(request('/api/leads', { body: { name: 'Kafé Tre', placeId: 'places/tre', industry: 'Kafé', contactMeta: scbLead.contactMeta }, cookie: anna }))).json()
+
+  const { leads: list } = await (await leads.GET(request('/api/leads', { cookie: anna }))).json()
+  const row = list.find((l: { id: string }) => l.id === saved.lead.id)
+  assert.equal(row.industry, 'Bageriverksamhet')
+  assert.equal(row.size_class, '5–9 anställda')
+  assert.deepEqual(row.contact_meta, { email: { source: 'scb', status: 'verified', scope: 'workplace' }, phone: { status: 'unconfirmed', scope: 'company' } })
+  const other = list.find((l: { id: string }) => l.id === google.lead.id)
+  assert.equal(other.industry, null, 'bara SCB-leads får bransch och källor')
+  assert.equal(other.contact_meta, null)
+  const older = list.find((l: { id: string }) => l.id === leadId)
+  assert.equal(older.contact_meta, null, 'äldre lead utan uppgifterna')
+
+  for (const id of [saved.lead.id, google.lead.id]) {
+    await leadItem.DELETE(request(`/api/leads/${id}`, { method: 'DELETE', cookie: anna }), params(id))
+  }
+})
+
+test('sparade leads: anteckningar och nästa uppföljning sparas, kan rensas och bara av kontoinnehavaren', async () => {
+  const patch = (body: unknown, cookie = anna) => leadItem.PATCH(request(`/api/leads/${leadId}`, { method: 'PATCH', body, cookie }), params(leadId))
+  const saved = await patch({ notes: '  Ring efter lunch  ', nextFollowUp: '2026-12-01' })
+  assert.equal(saved.status, 200)
+  assert.equal((await saved.json()).lead.next_follow_up, '2026-12-01')
+  let { leads: list } = await (await leads.GET(request('/api/leads', { cookie: anna }))).json()
+  assert.equal(list[0].notes, 'Ring efter lunch')
+  assert.equal(list[0].next_follow_up, '2026-12-01')
+
+  assert.equal((await patch({ notes: 'X', nextFollowUp: '2026-02-30' })).status, 400, 'ogiltigt datum')
+  assert.equal((await patch({ nextFollowUp: null })).status, 400, 'anteckningar krävs som text')
+  assert.equal((await patch({ notes: 'Bertils', nextFollowUp: null }, bertil)).status, 404, 'annat konto')
+
+  assert.equal((await patch({ notes: '', nextFollowUp: null })).status, 200)
+  ;({ leads: list } = await (await leads.GET(request('/api/leads', { cookie: anna }))).json())
+  assert.equal(list[0].notes, '')
+  assert.equal(list[0].next_follow_up, null, 'datumet kan rensas')
+})
+
 test('sparade leads: andra konton ser dem inte och kan inte ta bort dem', async () => {
   assert.deepEqual((await (await leads.GET(request('/api/leads', { cookie: bertil }))).json()).leads, [])
   assert.equal((await leadItem.DELETE(request(`/api/leads/${leadId}`, { method: 'DELETE', cookie: bertil }), params(leadId))).status, 404)
@@ -237,6 +286,24 @@ test('pipeline: tydlig Ta bort-knapp och tillgänglig bekräftelsedialog med fö
   assert.match(view, /onConfirm=\{\(\) => void confirmRemove\(\)\}/)
 })
 
+test('pipeline: filter på status och uppföljning, datumsortering med leads utan datum sist och lokalt datum', () => {
+  assert.equal(localToday(new Date(2026, 0, 5, 23, 30)), '2026-01-05', 'lokal dag, ingen UTC-förskjutning')
+  const today = '2026-11-20'
+  assert.equal(followUpState('2026-11-19', today), 'forsenade')
+  assert.equal(followUpState('2026-11-20', today), 'idag')
+  assert.equal(followUpState('2026-12-01', today), 'kommande')
+  assert.equal(followUpState(null, today), 'utan_datum')
+  const lead = (id: string, status: string, next_follow_up: string | null) => ({ id, status, next_follow_up }) as LeadContact
+  const list = [lead('a', 'ny', null), lead('b', 'kontaktad', '2026-12-01'), lead('c', 'ny', '2026-11-01'), lead('d', 'ny', '2026-11-20')]
+  const ids = (o: Parameters<typeof filterPipeline>[1]) => filterPipeline(list, o, today).map(l => l.id).join('')
+  assert.equal(ids({ status: 'alla', followUp: 'alla', sort: 'standard' }), 'abcd', 'standard: oförändrad ordning')
+  assert.equal(ids({ status: 'alla', followUp: 'alla', sort: 'tidigast' }), 'cdba')
+  assert.equal(ids({ status: 'alla', followUp: 'alla', sort: 'senast' }), 'bdca', 'utan datum sist även här')
+  assert.equal(ids({ status: 'ny', followUp: 'alla', sort: 'tidigast' }), 'cda')
+  assert.equal(ids({ status: 'ny', followUp: 'forsenade', sort: 'standard' }), 'c')
+  assert.equal(ids({ status: 'alla', followUp: 'utan_datum', sort: 'senast' }), 'a')
+})
+
 test('pipeline: borttaget lead visas direkt som ej sparat i Hitta leads; sökresultaten ligger kvar', () => {
   // Sparade lead-id i Hitta leads är sökresultatens id, som sparas som place_id
   const saved = new Set(['scb:1001', 'scb:1002'])
@@ -256,7 +323,7 @@ test('pipeline: borttaget lead visas direkt som ej sparat i Hitta leads; sökres
   const confirm = view.slice(view.indexOf('const confirmRemove'), view.indexOf('if (loading)'))
   assert.ok(confirm.indexOf('onRemoved?.(removed)') > confirm.indexOf('if (failure)'), 'inte vid fel')
   const tab = readFileSync(path.join(PROJECT_ROOT, 'components/outreach/OutreachTab.tsx'), 'utf8')
-  assert.equal((tab.match(/<PipelineView onRemoved=\{onLeadRemoved\} \/>/g) ?? []).length, 2)
+  assert.equal((tab.match(/<PipelineView onRemoved=\{onLeadRemoved\} onCreateEmail=\{onCreateEmail\} \/>/g) ?? []).length, 2)
   const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
   const handler = page.slice(page.indexOf('onLeadRemoved={removed =>'), page.indexOf('onLeadRemoved={removed =>') + 400)
   assert.match(handler, /setSavedLeadIds\(prev => withoutSavedLead\(prev, removed\.place_id\)\)/)
@@ -334,4 +401,32 @@ test('personlig licens: högst 2 samtidiga inloggningar – den äldsta loggas u
     `SELECT COUNT(*)::int AS n FROM sessions s JOIN users u ON u.id = s."userId" WHERE u.email = 'licens@example.se'`
   )
   assert.equal(rows[0].n, 2)
+})
+
+test('utloggning kräver bekräftelse: dialog med Avbryt och Logga ut, neutral knapp, fokus på Avbryt', () => {
+  const props = { busy: false, error: null, onConfirm: () => {}, onCancel: () => {} }
+  const html = renderToStaticMarkup(createElement(ConfirmSignOutDialog, props))
+  assert.match(html, /role="alertdialog"/)
+  assert.match(html, /aria-modal="true"/)
+  assert.match(html, /aria-labelledby="sign-out-title"/)
+  assert.match(html, /id="sign-out-title"[^>]*>Vill du logga ut\?</)
+  assert.match(html, /id="sign-out-desc"[^>]*>Du kommer att behöva logga in igen för att fortsätta använda Zoltra Leads\.</)
+  // Avbryt först (och får fokus via autoFocus), sedan Logga ut
+  assert.match(html, /<button[^>]*>Avbryt<\/button><button[^>]*>Logga ut<\/button>/)
+  assert.ok(!/bg-red-600/.test(html), 'utloggning är inte en radering')
+  assert.match(html, /bg-slate-900/)
+  const busy = renderToStaticMarkup(createElement(ConfirmSignOutDialog, { ...props, busy: true }))
+  assert.equal((busy.match(/<button[^>]*disabled/g) ?? []).length, 2)
+  assert.match(busy, /Loggar ut…/)
+  assert.match(renderToStaticMarkup(createElement(ConfirmSignOutDialog, { ...props, error: 'Utloggningen misslyckades. Försök igen.' })), /role="alert"[^>]*>Utloggningen misslyckades/)
+  // Raderingsdialogerna behåller sin röda knapp
+  assert.match(renderToStaticMarkup(createElement(ConfirmDeleteDialog, { idPrefix: 'x', title: 'Radera?', message: 'm', confirmLabel: 'Radera', busyLabel: 'Raderar…', ...props })), /bg-red-600/)
+
+  // Båda "Logga ut"-knapparna (dator och mobil) öppnar bara dialogen; utloggningen sker via bekräftelsen
+  const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
+  assert.doesNotMatch(page, /onClick=\{handleSignOut\}/, 'ingen direkt utloggning')
+  assert.equal((page.match(/onClick=\{\(\) => \{ setSignOutError\(null\); setSignOutOpen\(true\) \}\}/g) ?? []).length, 2)
+  assert.match(page, /<ConfirmSignOutDialog busy=\{signingOut\}/)
+  assert.match(page, /onConfirm=\{\(\) => void confirmSignOut\(\)\} onCancel=\{\(\) => setSignOutOpen\(false\)\}/)
+  assert.match(page, /const confirmSignOut = async \(\) => \{[\s\S]*?await handleSignOut\(\)/)
 })

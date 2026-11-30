@@ -13,11 +13,13 @@ interface ConfirmDeleteDialogProps {
   error: string | null
   onConfirm: () => void
   onCancel: () => void
+  /** Röd bekräftelseknapp (radering). False: neutral knapp, t.ex. för utloggning. */
+  destructive?: boolean
 }
 
 // Bekräftelse innan något raderas. Fokus börjar på Avbryt; Escape och klick utanför avbryter
 // (inte medan raderingen pågår). Fel visas i dialogen så att användaren kan försöka igen.
-export default function ConfirmDeleteDialog({ idPrefix, title, message, confirmLabel, busyLabel, busy, error, onConfirm, onCancel }: ConfirmDeleteDialogProps) {
+export default function ConfirmDeleteDialog({ idPrefix, title, message, confirmLabel, busyLabel, busy, error, onConfirm, onCancel, destructive = true }: ConfirmDeleteDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null)
   const cancel = () => { if (!busy) onCancel() }
   useDialogFocus(dialogRef, cancel)
@@ -35,7 +37,7 @@ export default function ConfirmDeleteDialog({ idPrefix, title, message, confirmL
             Avbryt
           </button>
           <button type="button" onClick={onConfirm} disabled={busy}
-            className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-60">
+            className={`rounded-lg px-4 py-2 text-sm font-medium text-white disabled:opacity-60 ${destructive ? 'bg-red-600 hover:bg-red-700' : 'bg-slate-900 hover:bg-slate-800'}`}>
             {busy ? busyLabel : confirmLabel}
           </button>
         </div>

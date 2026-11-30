@@ -2,26 +2,32 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getUserId } from '@/lib/db/session'
 import { queryOne } from '@/lib/db'
 import { getUserPlan } from '@/lib/usage'
-import { paidPlanAvailable } from '@/lib/billing/config'
+import { paidPlanAvailable, introOfferConfigured } from '@/lib/billing/config'
+import { introOfferEligible, introOfferEndForUser } from '@/lib/billing/introOffer'
 
 // Köpbara planer och användarens abonnemangsstatus – alltid från databasen (verifierade webhooks).
 export const dynamic = 'force-dynamic'
 
 export async function GET(req: NextRequest) {
   const available = { pro: paidPlanAvailable('pro'), pro_max: paidPlanAvailable('pro_max') }
+  const introActive = introOfferConfigured()
   const userId = await getUserId(req)
-  if (!userId) return NextResponse.json({ available, subscription: null })
+  if (!userId) return NextResponse.json({ available, introOffer: { active: introActive, eligible: introActive }, subscription: null })
 
   try {
-    const [{ plan }, row] = await Promise.all([
+    const [{ plan }, row, introEndsAt] = await Promise.all([
       getUserPlan(userId),
-      queryOne<{ plan_id: string; status: string; current_period_end: Date | null; cancel_at_period_end: boolean; cancel_at: Date | null; last_payment_failed_at: Date | null; stripe_customer_id: string | null }>(
-        'SELECT plan_id, status, current_period_end, cancel_at_period_end, cancel_at, last_payment_failed_at, stripe_customer_id FROM subscriptions WHERE user_id = $1',
+      queryOne<{ plan_id: string; status: string; current_period_end: Date | null; cancel_at_period_end: boolean; cancel_at: Date | null; last_payment_failed_at: Date | null; stripe_customer_id: string | null; email: string }>(
+        `SELECT s.plan_id, s.status, s.current_period_end, s.cancel_at_period_end, s.cancel_at, s.last_payment_failed_at, s.stripe_customer_id, u.email
+         FROM users u LEFT JOIN subscriptions s ON s.user_id = u.id WHERE u.id = $1`,
         [userId]
       ),
+      introOfferEndForUser(userId),
     ])
+    const eligible = introActive && row != null && await introOfferEligible(userId, row.email)
     return NextResponse.json({
       available,
+      introOffer: { active: introActive, eligible },
       subscription: {
         activePlanId: plan.id,
         stripePlanId: row?.stripe_customer_id ? row.plan_id : null,
@@ -32,6 +38,8 @@ export async function GET(req: NextRequest) {
         cancelAt: row?.cancel_at_period_end ? (row.cancel_at ?? row.current_period_end) : null,
         paymentFailed: Boolean(row?.last_payment_failed_at),
         canManage: Boolean(row?.stripe_customer_id) && Boolean(available.pro || available.pro_max),
+        // Visas bara medan rabatten pågår
+        introEndsAt: introEndsAt && introEndsAt.getTime() > Date.now() ? introEndsAt.toISOString() : null,
       },
     }, { headers: { 'Cache-Control': 'no-store' } })
   } catch {

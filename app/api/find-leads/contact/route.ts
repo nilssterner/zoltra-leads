@@ -4,7 +4,9 @@ import { enforceRateLimit } from '@/lib/rateLimit'
 import { activeLeadSource } from '@/lib/leads/sources'
 import { getWorkplaceContact, ScbError, scbErrorKind } from '@/lib/leads/scb'
 import { safeError } from '@/lib/log'
-import { verifiedWebsite, websiteWithinBudget, extractEmail, extractPhone } from '@/lib/leads/websiteContact'
+import { verifiedWebsite, websiteWithinBudget, extractEmails, extractPhone } from '@/lib/leads/websiteContact'
+import { bestEmail, emailRole } from '@/lib/leads/emailRole'
+import { loadSuppressions, suppressionKeyConfigured, SuppressionUnavailableError } from '@/lib/leads/suppression'
 import { saveSearchContact, searchContainsLead } from '@/lib/leadSearches'
 import { contactGrantAllows } from '@/lib/leads/contactGrant'
 
@@ -12,6 +14,8 @@ import { contactGrantAllows } from '@/lib/leads/contactGrant'
 // Ingår i den redan betalda sökningen (inga krediter). Spärrar respekteras. Begränsat per konto.
 // Bara arbetsställen ur en egen, lyckad sökning: en signerad behörighet från sökningen (lib/leads/contactGrant.ts)
 // eller en egen sparad sökning i sökhistoriken som innehåller leadet. Annars 403 och inget SCB-anrop.
+// Spärrade kontaktuppgifter (invändning mot direktmarknadsföring, lib/leads/suppression.ts) lämnas aldrig ut och
+// används inte för att hitta webbplatsen. Kan spärrlistan inte kontrolleras lämnas inga kontaktuppgifter ut (503).
 export const dynamic = 'force-dynamic'
 // SCB-uppslaget (≤ 15 s plus kö) och webbplatssteget (≤ 20 s, websiteWithinBudget) ryms här. Utan värde gäller
 // plattformens standardgräns, och en avbruten funktion gav klienten ett tillfälligt fel trots att SCB svarat.
@@ -35,6 +39,11 @@ export async function POST(req: NextRequest) {
     logLookup({ result: 'forbidden' })
     return NextResponse.json({ error: 'Kontaktuppgifter kan bara hämtas för företag i en egen sökning. Gör en ny sökning.', reason: 'forbidden' }, { status: 403 })
   }
+  // Utan spärrnyckel görs inget SCB-anrop alls
+  if (!suppressionKeyConfigured()) {
+    console.error('[zoltra] ZOLTRA_SUPPRESSION_KEY saknas eller är för kort – kontaktuppgifter lämnas inte ut')
+    return suppressionUnavailable()
+  }
   const started = Date.now()
   try {
     const contact = await getWorkplaceContact(cfarNr)
@@ -44,6 +53,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ contactStatus: 'unavailable' })
     }
     const { name, orgNr, place, street, postNr, phone, email } = contact
+    // Spärrade uppgifter i registret: lämnas inte ut och används inte vidare (inte heller för att hitta webbplatsen)
+    const registered = await loadSuppressions([['phone', phone.value], ['email', email.value]])
+    if (registered.has('phone', phone.value)) Object.assign(phone, SUPPRESSED)
+    if (registered.has('email', email.value)) Object.assign(email, SUPPRESSED)
     const scbPhone = phone.status === 'verified' ? phone.value : null
 
     // Komplettering från företagets egen webbplats (gratis, robots.txt följs). Webbplatsen tas från e-posten som är
@@ -62,12 +75,22 @@ export async function POST(req: NextRequest) {
       else {
         evidence = `${result.via}:${result.evidence}`
         website = { value: result.url, status: result.confidence, source: 'website' }
-        // Bara från en webbplats med verifierad företagskoppling
-        const sitePhone = phone.status === 'missing' && result.confidence === 'verified' ? extractPhone(result.html) : null
+        // Bara från en webbplats med verifierad företagskoppling. Spärrade uppgifter på webbplatsen hoppas över;
+        // företagets övriga adresser kan då användas i stället.
+        const verified = result.confidence === 'verified'
+        const phoneCandidate = verified && (phone.status === 'missing' || phone.status === 'suppressed') ? extractPhone(result.html) : null
+        const emailCandidates = verified ? extractEmails(result.html, result.url) : []
+        const onSite = await loadSuppressions([['phone', phoneCandidate], ...emailCandidates.map(e => ['email', e] as ['email', string])])
+        const sitePhone = phoneCandidate && !onSite.has('phone', phoneCandidate) ? phoneCandidate : null
         // Webbplatsens nummer kan vara huvudkontorets – märks som företagsnivå, aldrig som arbetsställets eget
         if (sitePhone) Object.assign(phone, { value: sitePhone, status: result.confidence, source: 'website', scope: 'company' })
-        const siteEmail = email.status === 'missing' && result.confidence === 'verified' ? extractEmail(result.html, result.url) : null
-        if (siteEmail) Object.assign(email, { value: siteEmail, status: result.confidence, source: 'website', scope: 'company' })
+        const siteEmail = bestEmail(emailCandidates.filter(e => !onSite.has('email', e)))
+        if (siteEmail && (email.status === 'missing' || email.status === 'suppressed')) Object.assign(email, { value: siteEmail, status: result.confidence, source: 'website', scope: 'company' })
+        // En funktionsadress hos SCB (t.ex. faktura@) ersätts av en allmän kontaktadress från den bekräftade webbplatsen.
+        // SCB:s adress behålls i registeredValue. En vanlig SCB-adress ersätts aldrig.
+        else if (siteEmail && email.source === 'scb' && email.value && emailRole(email.value) === 'function' && emailRole(siteEmail) === 'general') {
+          Object.assign(email, { value: siteEmail, status: result.confidence, source: 'website', scope: 'company', registeredValue: email.value })
+        }
       }
     }
     logLookup({
@@ -79,6 +102,10 @@ export async function POST(req: NextRequest) {
     await saveSearchContact(userId, body.searchId, 'scb', `scb:${cfarNr}`, { contactStatus: 'loaded', phone, email, website })
     return NextResponse.json({ contactStatus: 'loaded', phone, email, website })
   } catch (err) {
+    if (err instanceof SuppressionUnavailableError) {
+      logLookup({ result: 'suppression_unavailable', ms: Date.now() - started })
+      return suppressionUnavailable()
+    }
     const kind = scbErrorKind(err)
     if (err instanceof ScbError) console.error('[zoltra] SCB-fel (kontakt):', { kind, status: err.status, message: err.message, path: err.path })
     else console.error('[zoltra] Kontaktuppgifter kunde inte hämtas:', safeError(err))
@@ -91,6 +118,13 @@ export async function POST(req: NextRequest) {
       { status: temporary ? 503 : 502, headers },
     )
   }
+}
+
+const SUPPRESSED = { value: null, status: 'suppressed' as const, source: undefined, scope: undefined }
+
+/** Spärrlistan kan inte kontrolleras: inga kontaktuppgifter lämnas ut eller sparas (tillfälligt fel för klienten). */
+function suppressionUnavailable() {
+  return NextResponse.json({ error: 'Kontaktuppgifterna kan inte visas just nu. Försök igen senare.', reason: 'temporary' }, { status: 503 })
 }
 
 /** En rad per uppslag med orsakskoder och tid – inga namn, nummer, adresser eller organisationsnummer. */

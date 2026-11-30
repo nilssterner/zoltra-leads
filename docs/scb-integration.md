@@ -43,8 +43,9 @@ Källor: [SCB – API:et för SCB:s allmänna företagsregister](https://www.scb
 **Sökning:**
 1. Kommun och SNI-koder slås upp i kodtabellerna.
 2. `/count` avgör vilken dimension som är minst. Den hämtas med paginering (högst 20 000 rader) och filtreras på den andra.
-3. Dubbletter tas bort på `cfarNr`.
-4. De 20 största (efter storleksklass) hämtas i fullformat för telefon och e-post.
+3. Dubbletter tas bort på `cfarNr`. Valt storleksfilter (`anstKl`: 0 anställda = kod 1, 1–9 = 2–3, 10–49 = 4–5, 50+ = 6–16; kod 0 = uppgift saknas, bara i "Alla storlekar") tillämpas på de hämtade raderna, utan extra anrop.
+4. Sortering: närmaste kommun, sedan 1–49 anställda, 50+, 0 anställda och okänd storlek; inom gruppen giltig besöksadress först, sedan storleksklass och namn. De 20 första visas; telefon och e-post hämtas efteråt för dem.
+5. Läses listan inte helt (20 000 rader eller tidsgränsen) märks resultatet som ett begränsat urval i meddelandet och i sökhistoriken.
 
 **Försiktighetsregler:**
 - Arbetsställen med reklamspärr utesluts.
@@ -52,6 +53,47 @@ Källor: [SCB – API:et för SCB:s allmänna företagsregister](https://www.scb
 - Okända spärrkoder räknas som spärrade.
 - Enskilda näringsidkare (personnummer) utesluts.
 - Webbplats lämnas tom. AI-rankning används inte för SCB-resultat.
+- **Inga SCB-uppgifter till AI (Anthropic):** `ai: false` för `scb`. I mejlgenereringen (`app/api/generate-email/route.ts`)
+  gäller SCB-läget för allt utom uttryckligen `ZOLTRA_LEAD_SOURCE=google_places`, även okonfigurerad källa. Servern
+  ignorerar då klientens `leadSource`, `leadContext` och tidigare ämnesrader (`previousSubjects`, även vid
+  regenerering från historiken – de finns kvar i Zoltras historik), skickar inte mottagarens webbplats, e-post eller
+  bransch och ersätter namnet med platshållaren `{{FÖRETAG}}`. Namnet sätts in efter AI-svaret med
+  svensk genitiv (`AB:s`, `Lindqvists`). En platshållare som inte kan sättas in avvisas och krediten återförs.
+  Branschen i prompten är användarens eget sökord. Kvar: fri text som användaren själv skriver (företagsprofil,
+  erbjudande, motivering) skickas oförändrad och kan inte kontrolleras – fältet har en upplysning om att inte klistra
+  in uppgifter från registret.
+
+## Källhänvisning och reklamspärrar (SCB:s användarvillkor)
+
+- **Källa och bearbetning:** "Källa: SCB:s allmänna företagsregister. Egen bearbetning av Zoltra." (`SCB_ATTRIBUTION` i
+  `lib/leads/sources.ts`) visas under SCB-sökresultaten, under Pipeline och i det sparade leadet, och följer med i
+  kontoexporten (`source_attribution` per sparat lead och per sökning från SCB).
+- **Spärrkoder** (verifierade mot SCB:s kodtabeller 2026-11-29, låsta i `lib/leads/scb.ts`): bara kod 1 tillåter
+  kontakt. Reklam 2 (Har frånsagt sig reklam) stänger alla kanaler; telefon 2 (telemarketing) och 3 (Nix-telefon)
+  spärrar telefon; e-post 2 spärrar e-post. Null, saknade och okända värden räknas som spärrade. Kodtabellerna hämtas
+  inte för tolkningen, så ett fel där kan inte öppna en spärr. Ändrar SCB koderna måste konstanten uppdateras.
+- **Reklamspärrar:** sökresultat med reklamspärr visas inte, spärrade telefonnummer och e-postadresser lämnas inte ut.
+  Sparade leads kontrolleras inte på nytt; en spärr som registreras senare syns därför inte. Pipeline, det sparade
+  leadet och exporten (`scbNotice`) upplyser om att reklamspärrar kan ha tillkommit och måste respekteras.
+- **Spärrstatus för sparade SCB-uppgifter (etapp 1):** tabellen `scb_workplace_checks` (migreringen
+  `scb-workplace-check-schema.sql`) sparar SCB:s råkoder per arbetsställe. Den skrivs bara av servern efter SCB:s
+  eget svar i kontaktuppslaget (`getWorkplaceContact`), aldrig från klienten. `lib/leads/scbChecks.ts` maskar efter
+  GDPR-maskningen i sparade leads (GET, POST, statusbyte, detaljvy), kontoexporten och sökhistoriken (visning och
+  export): telefon och e-post visas bara med status `verified`, högst 14 dagar gammal och kod 1. Reklamspärr döljer
+  båda kanalerna. Saknad rad, för gammal kontroll, `not_found`, null eller okänd kod, ogiltigt `scb:<cfarNr>` eller
+  att tabellen inte kan läsas döljer uppgifterna (svaret får `scb_check` med orsak). En sparad uppgift blir synlig
+  igen bara efter ett verifierat SCB-svar (kontaktuppslaget eller omkontrollen nedan). Utkorg, mejlhistorik och utskick
+  (avstängda i `lib/features.ts`) kan inte kopplas till ett `cfarNr` och omfattas inte.
+
+- **Omkontroll (etapp 2):** `/api/cron/scb-recheck` (`lib/leads/scbRecheck.ts`) kräver `CRON_SECRET` och är
+  spärrad i Production (`VERCEL_ENV=production` ger 404). Schemat `15 4 * * *` (UTC, efter SCB:s stängning
+  04:00–04:30 svensk tid) står i `vercel.json`; Vercel kör cron bara mot Production, så i Preview körs den manuellt:
+  `GET` med `Authorization: Bearer <CRON_SECRET>`. Unika `cfarNr` i sparade SCB-leads, saknad status först och
+  därefter äldsta; omkontroll efter 7 dagar. Uppslaget `/arbetsstallen/{cfarNr}` (utan `/full`) går genom den
+  gemensamma kön. Fel, tidsgräns och 429 ändrar inget (429 avbryter körningen); 404 och enskild näringsidkare ger
+  `not_found`. Tidsbudget 240 s (funktionen 300 s), en körning i taget (låset `lock:scb-recheck` i
+  `api_rate_limits`). Loggen och svaret innehåller bara antal: kontrollerade, misslyckade och arbetsställen utan
+  kontroll eller med kontroll äldre än 10 dagar (felnivå om något misslyckas eller släpar efter).
 
 ## Licensstatus
 
@@ -94,6 +136,6 @@ Reklamspärr, spärrade kontaktuppgifter och uteslutning av enskilda näringsidk
    - att spärrade uppgifter inte visas
    - att inga enskilda firmor finns med
    - att 10 krediter dras
-6. Återställ efteråt: `ZOLTRA_LEAD_SOURCE=`, `ZOLTRA_LIVE_TEST=`, `ZOLTRA_MOCK_EXTERNAL=1` och töm nyckeln.
+6. Återställ efteråt: `ZOLTRA_LIVE_TEST=`, `ZOLTRA_MOCK_EXTERNAL=1` och töm nyckeln. Behåll `ZOLTRA_LEAD_SOURCE=scb` (eller `google_places`): utan giltigt värde ger leadsökningen ett konfigurationsfel.
 
 **Utan nyckel**, med `ZOLTRA_LEAD_SOURCE=scb` och mockläge, visar `npm run dev` SCB-testdata för Göteborg.

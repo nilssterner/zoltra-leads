@@ -21,6 +21,8 @@ interface OutreachTabProps {
   draft?: EmailDraft | null
   /** Ett sparat lead har tagits bort i pipelinen */
   onLeadRemoved?: (lead: LeadContact) => void
+  /** Skapa AI-mejl från ett sparat lead i pipelinen */
+  onCreateEmail?: (lead: LeadContact) => void
 }
 
 type SubTab = 'skicka' | 'sekvenser' | 'logg' | 'pipeline' | 'statistik'
@@ -42,7 +44,7 @@ function LockedFeature({ planNeeded, feature }: { planNeeded: string; feature: s
   )
 }
 
-export default function OutreachTab({ quota, result, prospectName, prospectEmail, draft, onLeadRemoved }: OutreachTabProps) {
+export default function OutreachTab({ quota, result, prospectName, prospectEmail, draft, onLeadRemoved, onCreateEmail }: OutreachTabProps) {
   const [subTab, setSubTab] = useState<SubTab>('skicka')
   const plan = PLANS[quota.planId]
 
@@ -66,7 +68,7 @@ export default function OutreachTab({ quota, result, prospectName, prospectEmail
           ))}
         </div>
 
-        {activeTab === 'pipeline' ? <PipelineView onRemoved={onLeadRemoved} /> : <StatsView />}
+        {activeTab === 'pipeline' ? <PipelineView onRemoved={onLeadRemoved} onCreateEmail={onCreateEmail} /> : <StatsView />}
       </div>
     )
   }
@@ -121,7 +123,7 @@ export default function OutreachTab({ quota, result, prospectName, prospectEmail
           : <LockedFeature planNeeded="Premium" feature="Uppföljningssekvenser" />
       )}
       {subTab === 'logg' && <OutboxView />}
-      {subTab === 'pipeline' && <PipelineView onRemoved={onLeadRemoved} />}
+      {subTab === 'pipeline' && <PipelineView onRemoved={onLeadRemoved} onCreateEmail={onCreateEmail} />}
       {subTab === 'statistik' && <StatsView />}
     </div>
   )

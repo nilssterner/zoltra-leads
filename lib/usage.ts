@@ -264,19 +264,26 @@ export async function reserveUsage(userId: string, operation: Operation, userPla
   return { ok: true, reservation: { userId, operation, periodStart: up.periodStart }, quota: toUserQuota(up, row) }
 }
 
-/** Återför en reservation när operationen misslyckades av tekniska skäl. Fel loggas men kastas inte. */
-export async function refundUsage({ userId, operation, periodStart }: Reservation): Promise<void> {
+/**
+ * Återför en reservation (samma rad och period som reservationen). Fel loggas men kastas inte.
+ * Returnerar true först när databasen bekräftat återföringen. Anroparen ansvarar för att återföra högst en gång
+ * per reservation – återföringen är ett avdrag, inte knuten till ett reservations-id.
+ */
+export async function refundUsage({ userId, operation, periodStart }: Reservation): Promise<boolean> {
   const d = DELTAS[operation]
-  await queryOne(
+  const row = await queryOne<{ credits_used: number }>(
     `UPDATE usage_counters SET
        credits_used     = GREATEST(credits_used - $3, 0),
        leads_used       = GREATEST(leads_used - $4, 0),
        generations_used = GREATEST(generations_used - $5, 0),
        sends_used       = GREATEST(sends_used - $6, 0),
        updated_at       = NOW()
-     WHERE user_id = $1 AND period_start = $2`,
+     WHERE user_id = $1 AND period_start = $2
+     RETURNING credits_used`,
     [userId, periodStart, d.credits, d.leads, d.generations, d.sends]
-  ).catch(err => console.error('[zoltra] Kunde inte återföra krediter:', err))
+  ).catch(err => { console.error('[zoltra] Kunde inte återföra krediter:', err); return undefined })
+  if (row === null) console.error('[zoltra] Kunde inte återföra krediter: förbrukningsraden saknas', { operation })
+  return row != null
 }
 
 /** Aktuell plan, krediter och sökningar för visning. */

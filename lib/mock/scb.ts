@@ -18,17 +18,26 @@ const NARINGSGRENAR = [
   { kod: '55101', klartext: 'Hotellverksamhet med restaurangrörelse (testdata)' },
 ]
 
-const SPARRKODER = [
-  { kod: 0, klartext: 'Ingen spärr (testdata)' },
-  { kod: 1, klartext: 'Spärrad (testdata)' },
-]
+const ANSTKL_KODER = ['Uppgift saknas', '0 anställda', '1-4 anställda', '5-9 anställda', '10-19 anställda', '20-49 anställda', '50-99 anställda',
+  '100-199 anställda', '200-499 anställda', '500-999 anställda', '1000-1499 anställda', '1500-1999 anställda', '2000-2999 anställda',
+  '3000-3999 anställda', '4000-4999 anställda', '5000-9999 anställda', '10000- anställda']
+
+// SCB:s verkliga spärrkoder (kontrollerade 2026-11-29), med testdatamärkning i klartexten
+const SPARRKODER: Record<string, { kod: number; klartext: string }[]> = {
+  reklamsparrtypkoder: [{ kod: 1, klartext: 'Tar emot reklam (testdata)' }, { kod: 2, klartext: 'Har frånsagt sig reklam (testdata)' }],
+  telefonsparrtypkoder: [
+    { kod: 1, klartext: 'Ej telefonnummerspärrat (testdata)' }, { kod: 2, klartext: 'Telefonnummerspärr telemarketing (testdata)' },
+    { kod: 3, klartext: 'Nix-telefon (testdata)' },
+  ],
+  epostsparrtypkoder: [{ kod: 1, klartext: 'Ej epostspärrat (testdata)' }, { kod: 2, klartext: 'Epostspärrat (testdata)' }],
+}
 
 const ae = (cfarNr: number, peOrgNr: string, ben: string, sni: string, extra: Row = {}): Row => ({
   cfarNr, peOrgNr, ben,
   primarNaringsgren: { rangordning: 1, naringsgren: sni, andelProcent: 100, avdelningsKod: 'I' },
   postAdress: { gatuAdress: 'Box 1', coAdress: '', postNr: '41101', postOrt: 'GÖTEBORG' },
   belagenhetsadress: { lan: '14', kommun: '1480', bGatuAdress: `Testgatan ${cfarNr % 100}`, bPostNr: '411 01', bPostOrt: 'Göteborg' },
-  aeStat: '1', anstKl: '3', reklamSparrTyp: 0, telefonSparrTyp: 0, epostSparrTyp: 0,
+  aeStat: '1', anstKl: '3', reklamSparrTyp: 1, telefonSparrTyp: 1, epostSparrTyp: 1,
   ...extra,
 })
 
@@ -36,8 +45,8 @@ const GOTEBORG_PAGE_1 = [
   ae(1001, '165560000001', 'Restaurang Hamnen (testdata)', '56110', { anstKl: '5' }),
   ae(1002, '169690000002', 'Café Kvarnen (testdata)', '56301', { anstKl: '2' }),
   ae(1003, '198001011234', 'Anna Andersson (testdata)', '56110'), // enskild näringsidkare
-  ae(1004, '165560000004', 'Reklamspärrad Krog (testdata)', '56110', { reklamSparrTyp: 1 }),
-  ae(1005, '165560000005', 'Bistro Telefonspärr (testdata)', '56110', { telefonSparrTyp: 1 }),
+  ae(1004, '165560000004', 'Reklamspärrad Krog (testdata)', '56110', { reklamSparrTyp: 2 }),
+  ae(1005, '165560000005', 'Bistro Telefonspärr (testdata)', '56110', { telefonSparrTyp: 2 }),
   ae(1006, '165560000006', 'Livs Hörnet (testdata)', '47110'),
 ]
 const GOTEBORG_PAGE_2 = [
@@ -82,8 +91,9 @@ export function mockScbResponse(pathWithQuery: string): Response {
     case '/kodtabeller/naringsgrenkoder': return json(NARINGSGRENAR)
     case '/kodtabeller/reklamsparrtypkoder':
     case '/kodtabeller/telefonsparrtypkoder':
-    case '/kodtabeller/epostsparrtypkoder': return json(SPARRKODER)
-    case '/kodtabeller/anstklkoder': return json([{ kod: '2', klartext: '1-4 anställda (testdata)' }, { kod: '3', klartext: '5-9 anställda (testdata)' }, { kod: '5', klartext: '20-49 anställda (testdata)' }])
+    case '/kodtabeller/epostsparrtypkoder': return json(SPARRKODER[path.slice('/kodtabeller/'.length)])
+    // Samma koder som SCB:s kodtabell (kontrollerad 2026-11-10), med testdatamärkning i klartexten
+    case '/kodtabeller/anstklkoder': return json(ANSTKL_KODER.map((klartext, kod) => ({ kod, klartext: `${klartext} (testdata)` })))
     case '/api-info': return json({ apiNamn: 'AFR API (testdata)', senasteUppdateringsDatum: '2026-10-28T03:03:47Z' })
     case '/kodtabeller/aestatkoder': return json([{ kod: 1, klartext: 'Är verksam (testdata)' }, { kod: 9, klartext: 'Är ej längre verksam (testdata)' }])
   }
@@ -103,6 +113,13 @@ export function mockScbResponse(pathWithQuery: string): Response {
     const rows = all.filter(r => (r.primarNaringsgren as { naringsgren: string }).naringsgren === m![1])
     if (m[2]) return json({ count: 100_000 + rows.length, path }) // stora nationella listor → kommunfilter väljs
     return json({ pagination: { nextCursorId: null, limit: 5000, hasMore: false }, arbetsstallen: rows })
+  }
+
+  // Uppslag utan /full (omkontrollen av spärrar): samma uppgifter men utan telefon och e-post
+  m = path.match(/^\/arbetsstallen\/(\d+)$/)
+  if (m) {
+    const base = all.find(r => r.cfarNr === Number(m![1]))
+    return base ? json(base) : notFound()
   }
 
   m = path.match(/^\/arbetsstallen\/(\d+)\/full$/)

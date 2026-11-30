@@ -2,7 +2,8 @@ import { randomUUID } from 'crypto'
 import { safeError } from '@/lib/log'
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
-import { buildSalesEmailPrompt, EMAIL_ANGLES } from '@/lib/buildSalesEmailPrompt'
+import { buildSalesEmailPrompt, EMAIL_ANGLES, RECIPIENT_PLACEHOLDER, withRecipient } from '@/lib/buildSalesEmailPrompt'
+import { isMissingCompanyName } from '@/lib/leads/companyName'
 import { FormData, GenerateResponse, normalizeEmailSettings } from '@/lib/types'
 import { clientIp, enforceRateLimit } from '@/lib/rateLimit'
 import { acquireInflight, releaseInflight, inflightResponse, reserveDailyCaps, releaseDailyCaps, capExceededResponse, costCaps, CapEntry } from '@/lib/costCaps'
@@ -10,9 +11,10 @@ import { getUserId } from '@/lib/db/session'
 import { saveGeneration } from '@/lib/history'
 import { isMockMode } from '@/lib/mockMode'
 import { logApiCosts } from '@/lib/apiCosts'
-import { sourcePolicy } from '@/lib/leads/sources'
+import { activeLeadSource, sourcePolicy } from '@/lib/leads/sources'
 import { mockEmailResult } from '@/lib/mock/external'
 import { reserveUsage, refundUsage, serviceUnavailable, QuotaResult } from '@/lib/usage'
+import { anthropicKeyConfigured } from '@/lib/anthropicKey'
 
 interface GenerateRequestBody extends FormData {
   leadContext?: string
@@ -21,9 +23,6 @@ interface GenerateRequestBody extends FormData {
   /** Källan för leadkontexten (lib/leads/sources.ts) */
   leadSource?: unknown
 }
-
-// Inga automatiska omförsök: varje anrop ska räknas mot krediter och kostnadstak
-const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, maxRetries: 0, timeout: 60_000 })
 
 // Max antal AI-genereringar per IP och tidsfönster
 const RATE_LIMIT = 20
@@ -76,6 +75,9 @@ const EMAIL_MODEL = 'claude-sonnet-4-6'
 
 async function generateWithClaude(prompt: string, userId: string): Promise<string> {
   const context = { requestId: randomUUID(), userId }
+  // Skapas vid anropet så att nyckeln läses från den körande miljön.
+  // Inga automatiska omförsök: varje anrop ska räknas mot krediter och kostnadstak
+  const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, maxRetries: 0, timeout: 60_000 })
   const message = await client.messages.create({
     model: EMAIL_MODEL,
     max_tokens: 3000,
@@ -93,6 +95,45 @@ async function generateWithClaude(prompt: string, userId: string): Promise<strin
     .filter(b => b.type === 'text')
     .map(b => b.text)
     .join('')
+}
+
+/**
+ * SCB-läget (allt utom uttryckligen google_places, även okonfigurerad källa): inga uppgifter om mottagaren till AI:n.
+ * Klientens leadSource, leadContext och tidigare ämnesrader ignoreras (ämnesraderna kan innehålla namn, adresser eller
+ * SNI-text från äldre förslag), och namn, webbplats, e-post och bransch från leadet ersätts: namnet med platshållaren
+ * (sätts in efter svaret), branschen med användarens eget sökord.
+ */
+function aiInput(form: FormData, body: GenerateRequestBody, previousSubjects: string[]) {
+  if (activeLeadSource() === 'google_places') {
+    return {
+      aiForm: form, previousSubjects, recipient: null,
+      // Leadkontext från en källa vars policy inte tillåter extern AI skickas inte vidare
+      leadContext: body.leadContext && sourcePolicy(body.leadSource).ai ? body.leadContext : undefined,
+    }
+  }
+  const name = form.prospectName.trim()
+  const recipient = isMissingCompanyName(name) ? null : name
+  return {
+    aiForm: {
+      ...form, prospectName: recipient ? RECIPIENT_PLACEHOLDER : form.prospectName,
+      prospectEmail: '', prospectWebsite: '', prospectIndustry: typeof form.leadIndustry === 'string' ? form.leadIndustry : '',
+    },
+    previousSubjects: [] as string[],
+    leadContext: undefined,
+    recipient,
+  }
+}
+
+/** Sätter in mottagarens namn i alla texter i svaret. Null om någon platshållare inte kunde sättas in. */
+function insertRecipient(result: GenerateResponse, name: string, english: boolean): GenerateResponse | null {
+  let failed = false
+  const fill = (text: string) => withRecipient(text, name, english) ?? (failed = true, text)
+  const emails = result.emails.map(e => ({ ...e, subject: fill(e.subject), body: fill(e.body) }))
+  const filled = {
+    customerAnalysis: fill(result.customerAnalysis), emails, subjectLines: emails.map(e => e.subject),
+    linkedinMessage: fill(result.linkedinMessage), followUpEmail: fill(result.followUpEmail),
+  }
+  return failed ? null : filled
 }
 
 function previousSubjectsFrom(value: unknown): string[] {
@@ -132,6 +173,12 @@ async function generate(req: NextRequest, userId: string) {
     return NextResponse.json({ error: validationError }, { status: 400 })
   }
 
+  // Saknad AI-nyckel: tydligt fel innan kostnadstak och krediter reserveras (värdet loggas aldrig)
+  if (!isMockMode() && !anthropicKeyConfigured()) {
+    console.error('[zoltra] ANTHROPIC_API_KEY saknas eller är tom i denna driftsättning')
+    return NextResponse.json({ error: 'AI-tjänsten är inte konfigurerad just nu. Inga krediter har dragits.' }, { status: 503 })
+  }
+
   // ── Kostnadstak: reserveras atomärt före AI-anropet ──
   const caps = costCaps()
   const capEntries: CapEntry[] = [
@@ -165,18 +212,16 @@ async function generate(req: NextRequest, userId: string) {
   try {
     // Ton, längd och språk valideras på servern – okända värden ersätts med standardvärden
     const form: FormData = { ...body, ...normalizeEmailSettings(body) }
-    const previousSubjects = previousSubjectsFrom(body.previousSubjects)
-    // Leadkontext från en källa vars policy inte tillåter extern AI skickas inte vidare
-    const leadContext = body.leadContext && sourcePolicy(body.leadSource).ai ? body.leadContext : undefined
+    const { aiForm, previousSubjects, leadContext, recipient } = aiInput(form, body, previousSubjectsFrom(body.previousSubjects))
 
     // Lokalt testläge: testdata i stället för Claude (valideras på samma sätt som ett riktigt svar)
     // Alla tre förslagen tas fram i ett och samma AI-anrop
     let rawText: string
     if (isMockMode()) {
-      rawText = JSON.stringify(mockEmailResult(form, previousSubjects))
+      rawText = JSON.stringify(mockEmailResult(aiForm, previousSubjects))
       await logApiCosts('emailGeneration', [{ item: `anthropic:${EMAIL_MODEL}` }], { requestId: randomUUID(), userId })
     } else {
-      rawText = await generateWithClaude(buildSalesEmailPrompt(form, leadContext, previousSubjects), userId)
+      rawText = await generateWithClaude(buildSalesEmailPrompt(aiForm, leadContext, previousSubjects), userId)
     }
 
     let parsed: unknown
@@ -186,7 +231,9 @@ async function generate(req: NextRequest, userId: string) {
       // AI-svaret loggas inte (kan innehålla kunduppgifter) – bara längd och feltyp
       console.error('JSON parse failed:', { length: rawText.length, error: safeError(parseErr) })
     }
-    const result = parseResult(parsed)
+    const parsedResult = parseResult(parsed)
+    // SCB-läget: mottagarens namn sätts in först här, efter AI-svaret
+    const result = parsedResult && recipient ? insertRecipient(parsedResult, recipient, form.language === 'Engelska') : parsedResult
     if (!result) {
       return NextResponse.json({ error: 'Kunde inte tolka AI-svaret. Försök igen.' }, { status: 500 })
     }

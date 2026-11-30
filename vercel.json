@@ -3,6 +3,10 @@
     {
       "path": "/api/cron/billing-sync",
       "schedule": "30 3 * * *"
+    },
+    {
+      "path": "/api/cron/scb-recheck",
+      "schedule": "15 4 * * *"
     }
   ]
 }

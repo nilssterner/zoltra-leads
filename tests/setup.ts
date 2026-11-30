@@ -16,6 +16,10 @@ Object.assign(process.env, {
   AUTH_EMAIL_FROM: 'Zoltra <test@example.invalid>',
   // Testerna sätter x-real-ip per förfrågan (som en betrodd proxy)
   ZOLTRA_TRUST_PROXY: '1',
+  // Leadkällan måste anges uttryckligen; Google Places-testerna använder den källan (SCB-testerna sätter scb)
+  ZOLTRA_LEAD_SOURCE: 'google_places',
+  // Spärrlistan för kontaktuppgifter (lib/leads/suppression.ts); bara för tester
+  ZOLTRA_SUPPRESSION_KEY: 'test-spärrnyckel-som-bara-används-i-tester-0123456789',
 })
 for (const key of ['DATABASE_URL', 'DATABASE_CA_CERT', 'GOOGLE_PLACES_API_KEY', 'GOOGLE_CLIENT_SECRET', 'MICROSOFT_CLIENT_SECRET']) {
   delete process.env[key]

@@ -1,4 +1,5 @@
 import { fetchPublicPage, hostResolves } from '@/lib/safeFetch'
+import { bestEmail, emailRole } from '@/lib/leads/emailRole'
 
 // Kontaktuppgifter från företagets EGEN webbplats (gratis, inga betaltjänster). Inget gissas:
 // - e-post bara från mailto-länkar eller adresser på webbplatsens egen domän,
@@ -18,15 +19,26 @@ const PERSONAL_EMAIL_DOMAINS = new Set([
   'tele2.se', 'spray.se', 'passagen.se', 'glocalnet.net', 'home.se', 'mail.com', 'gmx.com', 'gmx.se', 'proton.me', 'protonmail.com',
 ])
 
-/** E-post som faktiskt står på sidan (mailto eller samma domän). */
-export function extractEmail(html: string, pageUrl: string): string | null {
-  const mailto = html.match(/mailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i)
-  if (mailto && !isBlocked(mailto[1])) return mailto[1]
+/** Alla e-postadresser som faktiskt står på sidan: mailto-länkar först, sedan adresser på webbplatsens egen domän. */
+export function extractEmails(html: string, pageUrl: string): string[] {
+  const mailtos = Array.from(html.matchAll(/mailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/gi), m => m[1])
   const siteDomain = new URL(pageUrl).hostname.replace(/^www\./, '').toLowerCase()
-  return (html.match(EMAIL_REGEX) ?? []).find(m => {
+  const onSite = (html.match(EMAIL_REGEX) ?? []).filter(m => {
     const domain = m.split('@')[1].toLowerCase()
-    return !isBlocked(m) && (domain === siteDomain || domain.endsWith(`.${siteDomain}`) || siteDomain.endsWith(`.${domain}`))
-  }) ?? null
+    return domain === siteDomain || domain.endsWith(`.${siteDomain}`) || siteDomain.endsWith(`.${domain}`)
+  })
+  const seen = new Set<string>()
+  return [...mailtos, ...onSite].filter(m => {
+    const key = m.toLowerCase()
+    if (isBlocked(m) || seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+/** Bästa e-postadressen på sidan: allmän kontaktadress före övriga och funktionsadresser (se emailRole). */
+export function extractEmail(html: string, pageUrl: string): string | null {
+  return bestEmail(extractEmails(html, pageUrl))
 }
 
 const isSwedishPhone = (raw: string) => /^(\+46|0046|0)\d{6,10}$/.test(raw.replace(/[^\d+]/g, ''))
@@ -155,6 +167,30 @@ async function fetchAllowed(url: string) {
 // ─── Webbplats för ett företag ──────────────────────────────────────────────
 
 const CONTACT_PATHS = ['kontakt', 'kontakta-oss']
+// Länkar till en kontaktsida: i sökvägen ("/kontakt", "/contact", "/kontakta-oss") eller i länktexten ("Kontakta oss")
+const CONTACT_WORD = /kontakt|contact/i
+
+/**
+ * Interna kontaktlänkar i startsidans HTML, i den ordning de står: bara http(s) på samma värd som startsidan, utan
+ * inloggningsuppgifter i adressen. Länkar till andra domäner, mailto/tel/javascript och ankare på samma sida tas inte med.
+ */
+export function contactLinks(html: string, pageUrl: string): string[] {
+  const home = new URL(pageUrl)
+  const out: string[] = []
+  for (const m of Array.from(html.matchAll(/<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi))) {
+    const href = m[1].trim()
+    const text = m[2].replace(/<[^>]+>/g, ' ')
+    let url: URL
+    try { url = new URL(href, home) } catch { continue }
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.hostname !== home.hostname) continue
+    if (!CONTACT_WORD.test(decodeURIComponentSafe(url.pathname)) && !CONTACT_WORD.test(text)) continue
+    url.hash = ''
+    if (url.pathname === home.pathname && url.search === home.search) continue
+    if (!out.includes(url.toString())) out.push(url.toString())
+  }
+  return out
+}
+function decodeURIComponentSafe(s: string) { try { return decodeURIComponent(s) } catch { return s } }
 
 const SMALL_WORDS = new Set(['i', 'pa', 'av', 'och', 'the', 'and'])
 
@@ -239,7 +275,7 @@ const WEBSITE_BUDGET_MS = 20_000
 /**
  * Webbplats för ett företag. Kandidat: domänen i e-posten som är registrerad hos SCB, annars högst fyra domäner
  * från företagsnamnet (även med www.). Domäner som inte finns i DNS hoppas över. Bara sidor som robots.txt tillåter
- * hämtas: startsidan och vid behov en kontaktsida.
+ * hämtas: startsidan och vid behov en kontaktsida (en intern kontaktlänk från startsidan, annars /kontakt eller /kontakta-oss).
  * - Via SCB-e-postdomän: bekräftad om sidan visar organisationsnummer, hela namnet eller ett särskiljande ord ur namnet.
  * - Via namn: bekräftad om sidan visar organisationsnumret, ELLER det särskiljande namnet tillsammans med en oberoende
  *   uppgift ur SCB:s register (gatuadress, postnummer + ort eller telefon). Ort eller allmänna ord räcker aldrig.
@@ -259,10 +295,13 @@ export async function verifiedWebsite(email: string | null, name: string, orgNr:
     if (!home) continue
     const pages = [home.text]
     let match = companyMatch(home.text, name, orgNr, place)
-    // Kontaktsidan om startsidan inte styrker företaget eller saknar kontaktuppgifter
-    if (match !== 'orgnr' || !extractPhone(home.text) || !extractEmail(home.text, home.url)) {
-      for (const path of CONTACT_PATHS) {
-        const page = await fetchAllowed(new URL(path, home.url).toString())
+    // Kontaktsidan om startsidan inte styrker företaget eller saknar kontaktuppgifter,
+    // och också när startsidans bästa e-post inte är en allmän kontaktadress (t.ex. bara faktura@)
+    if (match !== 'orgnr' || !extractPhone(home.text) || emailRole(extractEmail(home.text, home.url)) !== 'general') {
+      // Högst en kontaktsida och högst två försök: en kontaktlänk från startsidan i första hand, annars de vanliga sökvägarna
+      const tries = Array.from(new Set([...contactLinks(home.text, home.url).slice(0, 1), ...CONTACT_PATHS.map(p => new URL(p, home.url).toString())])).slice(0, 2)
+      for (const url of tries) {
+        const page = await fetchAllowed(url)
         if (!page || new URL(page.url).hostname !== new URL(home.url).hostname) continue
         pages.push(page.text)
         const m = companyMatch(page.text, name, orgNr, place)

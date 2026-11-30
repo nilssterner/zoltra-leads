@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev -p 3000",
-    "build": "next build",
+    "build": "tsc -p tests/tsconfig.json && node .test-build/tests/suppression-preview.check.js && next build",
     "start": "next start",
     "lint": "next lint",
     "test": "tsc -p tests/tsconfig.json && node --test '.test-build/tests/*.test.js'",
@@ -14,11 +14,14 @@
     "testkonto": "tsc -p tests/tsconfig.json && node .test-build/tests/seed-test-user.seed.js",
     "build:check": "NEXT_DIST_DIR=.next-build-check next build",
     "db:orphans": "tsc -p tests/tsconfig.json && node .test-build/tests/orphans.run.js",
+    "db:suppress": "tsc -p tests/tsconfig.json && node .test-build/tests/suppression.run.js",
     "db:places-inventory": "tsc -p tests/tsconfig.json && node .test-build/tests/places-inventory.run.js",
+    "db:production-sql": "tsc -p tests/tsconfig.json && node .test-build/tests/production-migrations.run.js",
     "stripe:sync": "tsc -p tests/tsconfig.json && node .test-build/tests/stripe-sync.run.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.27.0",
+    "@vercel/blob": "2.8.2",
     "better-auth": "1.7.7",
     "next": "14.2.35",
     "pg": "^8.22.0",

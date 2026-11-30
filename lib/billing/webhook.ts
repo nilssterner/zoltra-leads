@@ -3,6 +3,7 @@ import type { PoolClient } from 'pg'
 import { pool } from '@/lib/db'
 import { planForPrice } from '@/lib/billing/config'
 import { PLANS } from '@/lib/plans'
+import { redeemIntroOffer } from '@/lib/billing/introOffer'
 
 // Tillämpar VERIFIERADE Stripe-händelser på abonnemanget. Anropas bara efter signaturkontroll.
 // - Idempotent: varje händelse-id registreras i stripe_events i samma transaktion som ändringen.
@@ -52,7 +53,7 @@ async function lockByMetadataUser(client: PoolClient, userId: unknown, customerI
   return rows[0] ?? null
 }
 
-async function checkoutCompleted(client: PoolClient, session: Obj): Promise<EventResult> {
+async function checkoutCompleted(client: PoolClient, event: Stripe.Event, session: Obj): Promise<EventResult> {
   if (session.mode !== 'subscription') return 'ignored'
   const customerId = idOf(session.customer)
   const row = await lockByCustomer(client, customerId) ?? await lockByMetadataUser(client, session.client_reference_id, customerId)
@@ -67,6 +68,8 @@ async function checkoutCompleted(client: PoolClient, session: Obj): Promise<Even
      WHERE user_id = $1 AND (stripe_subscription_id IS NULL OR status = ANY($3))`,
     [row.user_id, idOf(session.subscription), ENDED]
   )
+  // Rabatterad Checkout (Zoltras egen metadata): erbjudandet är utnyttjat från händelsens tidpunkt
+  if (obj(session.metadata).introOffer === '1') await redeemIntroOffer(client, row.user_id, event.created, event.id)
   return 'processed'
 }
 
@@ -197,7 +200,7 @@ export const HANDLED_EVENT_TYPES = [
 async function apply(client: PoolClient, event: Stripe.Event): Promise<EventResult> {
   const o = obj(event.data.object)
   switch (event.type) {
-    case 'checkout.session.completed': return checkoutCompleted(client, o)
+    case 'checkout.session.completed': return checkoutCompleted(client, event, o)
     case 'customer.subscription.created':
     case 'customer.subscription.updated':
     case 'customer.subscription.deleted':

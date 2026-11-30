@@ -1,17 +1,19 @@
 import { NextResponse } from 'next/server'
-import { checkAvailable, reserveUsage, refundUsage, serviceUnavailable } from '@/lib/usage'
-import { suggestIndustries } from '@/lib/searchSuggestions'
+import type { Reservation } from '@/lib/usage'
+import { checkAvailable, reserveUsage, refundUsage, getUserQuota, serviceUnavailable } from '@/lib/usage'
+import { hasMultiplePlaces, MULTIPLE_CITIES_ERROR } from '@/lib/searchSuggestions'
 import { randomUUID } from 'crypto'
-import { findKommun, findNaringsgrenar, resolveNaringsgrenar, registerUpdatedAt, searchScbWorkplaces, ScbError, scbUsesMock } from '@/lib/leads/scb'
+import { findKommun, findNaringsgrenar, interpretNaringsgrenar, resolveNaringsgrenar, registerUpdatedAt, searchScbWorkplaces, ScbError, scbUsesMock, scbErrorKind, runWithScbDeadline } from '@/lib/leads/scb'
 import { callCounter, logApiCosts, costMode } from '@/lib/apiCosts'
 import { saveLeadSearch } from '@/lib/leadSearches'
 import { issueContactGrant } from '@/lib/leads/contactGrant'
+import { parseSizeFilter, parseSizeSort, sizeFilterLabel, type SizeFilter } from '@/lib/leads/scbSize'
 
 // Leadsökning mot SCB:s företagsregister med samma kreditregler som Google Places-sökningen:
 // 10 krediter dras bara när en sökning faktiskt genomförs och återförs vid tekniska fel.
 // Rate limiting, lås och inloggning hanteras av /api/find-leads innan detta anropas.
 
-interface Body { leadIndustry?: string; searchCity?: string; targetAudience?: string; sniCodes?: unknown; searchRadiusKm?: number }
+interface Body { leadIndustry?: string; searchCity?: string; targetAudience?: string; sniCodes?: unknown; searchRadiusKm?: number; sizeClass?: unknown; sizeSort?: unknown }
 
 // Hela sökningen avslutas här, före maxDuration i /api/find-leads (120 s). Annars kan plattformen (t.ex. Vercel)
 // avbryta anropet innan krediterna återförts. ZOLTRA_SCB_SEARCH_DEADLINE_MS används bara i tester.
@@ -28,13 +30,71 @@ export function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer))
 }
 
+/**
+ * Meddelandet efter en genomförd sökning. Ett begränsat urval (rad- eller tidsgräns) sägs alltid tydligt, och
+ * få eller inga träffar beskrivs då aldrig som att inga sådana företag finns i registret.
+ */
+export function searchMessage(count: number, area: string, size: SizeFilter, truncated: boolean): string {
+  const sizeText = size === 'all' ? '' : ` med ${sizeFilterLabel(size)}`
+  const limited = 'Urvalet är begränsat: SCB:s lista var för stor för att läsas helt, så resultatet kommer bara från en del av registret.'
+  if (count) {
+    const found = `Hittade ${count} arbetsställen${sizeText} i ${area}.`
+    if (!truncated) return found
+    return `${found} ${limited} Det kan finnas fler${size === 'all' ? '' : ' i vald storlek'} – prova en smalare bransch eller färre kommuner.`
+  }
+  if (truncated) {
+    return `Inga arbetsställen${sizeText} hittades i den del av registret som hann läsas för ${area}. ${limited} `
+      + `Det kan finnas sådana arbetsställen – prova ${size === 'all' ? '' : 'Alla storlekar, '}en smalare bransch eller färre kommuner.`
+  }
+  return size === 'all'
+    ? `Inga arbetsställen hittades i ${area} för vald bransch.`
+    : `Inga arbetsställen${sizeText} hittades i ${area} för vald bransch. Prova Alla storlekar.`
+}
+
 const fail = (error: string, status: number) => NextResponse.json({ leads: [], error, isMock: false }, { status })
 
-function scbUnavailable(err: unknown) {
-  // Säker felinformation: status, sökväg (koder, ingen nyckel), feltyp och SCB:s felbesked
-  if (err instanceof ScbError) console.error('[zoltra] SCB-fel:', { status: err.status, message: err.message, path: err.path, detail: err.detail })
-  else console.error('[zoltra] SCB-sökning misslyckades:', err)
+/** SCB:s 429 eller Zoltras egen kö (som också väntar ut SCB:s paus) */
+const isRateLimited = (err: unknown) => ['rate_limited', 'throttled'].includes(scbErrorKind(err)) && (err as ScbError).status === 429
+
+/**
+ * refunded: false när en reservation fanns men inte kunde återföras – då lovas inget om krediterna.
+ * Utan reservation (fel före reservationen) har inget dragits.
+ */
+function scbUnavailable(err: unknown, refunded = true) {
+  // Säker felinformation: status, feltyp, Retry-After, sökväg (koder, ingen nyckel; organisationsnummer tas bort) och SCB:s felbesked
+  if (err instanceof ScbError) {
+    console.error('[zoltra] SCB-fel:', { status: err.status, kind: scbErrorKind(err), retryAfterSec: err.retryAfterSec, message: err.message,
+      path: err.path.replace(/\/juridiskaenheter\/[^/?]+/, '/juridiskaenheter/*'), detail: err.detail })
+  } else console.error('[zoltra] SCB-sökning misslyckades:', err)
+  if (isRateLimited(err)) {
+    if (!refunded) console.error('[zoltra] SCB begränsade anropen: krediterna kunde inte återföras')
+    return fail(refunded
+      ? 'SCB begränsar antalet anrop just nu. Försök igen senare. Inga krediter eller leadsökningar har dragits.'
+      : 'SCB begränsar antalet anrop just nu. Försök igen senare. Krediterna kunde inte återföras automatiskt. Kontakta oss så rättar vi det.', 503)
+  }
   return fail('SCB:s företagsregister svarar inte just nu. Försök igen om en stund.', 503)
+}
+
+/**
+ * 0 resultat: krediterna och leadsökningen återförs (exakt en gång – anroparen har redan markerat reservationen som hanterad).
+ * Ingen sökhistorik och ingen behörighet för kontaktuppslag. Återföringen nämns bara om databasen bekräftat den.
+ */
+async function emptyResult(userId: string, reservation: Reservation, message: string, extra: Record<string, unknown>): Promise<NextResponse> {
+  const refunded = await refundUsage(reservation)
+  if (!refunded) {
+    console.error('[zoltra] Tom SCB-sökning: krediterna kunde inte återföras', { userId })
+    return NextResponse.json({
+      leads: [], isMock: false, source: 'scb', ...extra, refunded: false, searchId: null, contactGrant: null,
+      message: `${message} Krediterna för sökningen kunde inte återföras automatiskt. Kontakta oss så rättar vi det.`,
+    })
+  }
+  // Saldot efter återföringen; kan det inte läsas skickas inget saldo (gränssnittet behåller det tidigare, som är oförändrat)
+  const quota = await getUserQuota(userId).catch(() => null)
+  return NextResponse.json({
+    leads: [], isMock: false, source: 'scb', ...extra, refunded: true, searchId: null, contactGrant: null,
+    ...(quota ? { quota } : {}),
+    message: `${message} Inga krediter eller leadsökningar har förbrukats.`,
+  })
 }
 
 export async function searchLeadsScb(userId: string, body: Body): Promise<NextResponse> {
@@ -42,7 +102,8 @@ export async function searchLeadsScb(userId: string, body: Body): Promise<NextRe
   const counter = { calls: 0 }
   return callCounter.run(counter, async () => {
     try {
-      return await search(userId, body)
+      // Sökningens tidsgräns styr om ett nytt försök efter 429 från SCB ryms
+      return await runWithScbDeadline(Date.now() + searchDeadlineMs(), () => search(userId, body))
     } finally {
       // Riktiga SCB-anrop märks inte som mock även om Google/Claude är mockade
       const mode = scbUsesMock() ? 'mock' : costMode() === 'mock' ? 'live_test' : costMode()
@@ -53,11 +114,15 @@ export async function searchLeadsScb(userId: string, body: Body): Promise<NextRe
 
 async function search(userId: string, body: Body): Promise<NextResponse> {
   const deadlineAt = Date.now() + searchDeadlineMs()
-  const terms = (body.leadIndustry?.trim() || suggestIndustries(body.targetAudience))
+  // Bara branscherna i branschfältet söks; målgruppsbeskrivningen används aldrig som sökord
+  const terms = (body.leadIndustry?.trim() ?? '')
     .split(/,| och | eller | & |\/|;/i).map(t => t.trim()).filter(Boolean).slice(0, 5)
   const city = body.searchCity?.trim()
-  if (!terms.length) return fail('Ange vilka kunder du vill nå eller vilka branscher du vill söka efter.', 400)
+  const size = parseSizeFilter(body.sizeClass)
+  const sort = parseSizeSort(body.sizeSort)
+  if (!terms.length) return fail('Ange vilka branscher du vill söka efter.', 400)
   if (!city) return fail('Ange i vilken stad du vill hitta kunder.', 400)
+  if (hasMultiplePlaces(city)) return fail(MULTIPLE_CITIES_ERROR, 400)
 
   try {
     const available = await checkAvailable(userId, 'leadSearch')
@@ -76,10 +141,15 @@ async function search(userId: string, body: Body): Promise<NextResponse> {
     // Användarens valda branscher (kontrollerade mot SCB:s kodtabell) går före matchningen av sökorden
     const chosen = await resolveNaringsgrenar(body.sniCodes)
     // Utan eget val används bara de förvalda koderna, inte fritextförslagen
-    sni = Array.isArray(body.sniCodes) && body.sniCodes.length
-      ? chosen
-      : (await findNaringsgrenar(terms)).filter(b => !b.optional).map(({ kod, namn }) => ({ kod, namn }))
-    if (!sni.length) return fail('Hittade ingen bransch i SCB:s register som matchar. Prova ett annat ord, t.ex. "restaurang".', 400)
+    const interpreted = Array.isArray(body.sniCodes) && body.sniCodes.length ? null : await interpretNaringsgrenar(terms)
+    sni = interpreted ? interpreted.branches.filter(b => !b.optional).map(({ kod, namn }) => ({ kod, namn })) : chosen
+    if (!sni.length) {
+      // Stavningsförslag används aldrig automatiskt, bara som tips
+      const typo = interpreted?.terms.find(t => t.suggestions?.length)
+      return fail(typo
+        ? `Hittade ingen bransch i SCB:s register som matchar. Menade du "${typo.suggestions!.join('" eller "')}"? Ändra sökordet och försök igen.`
+        : 'Hittade ingen bransch i SCB:s register som matchar. Prova ett annat ord, t.ex. "restaurang".', 400)
+    }
   } catch (err) {
     return scbUnavailable(err)
   }
@@ -93,34 +163,47 @@ async function search(userId: string, body: Body): Promise<NextResponse> {
   }
   if (!reserved.ok) return fail(reserved.error, 402)
 
-  let succeeded = false
+  // Reservationen är slutligt hanterad (debiterad eller redan återförd): finally återför bara när den inte är det,
+  // så högst en återföring görs per anrop
+  let settled = false
   try {
     // Radien används för närliggande kommuner ("100+ km" räknas som 150 km)
     const radius = Math.min(Math.max(Number(body.searchRadiusKm) || 0, 0), 150)
     const { leads, truncated, kommuner = [], updatedAt } = await withDeadline(
-      searchScbWorkplaces(kommun, sni, radius).then(async r => ({ ...r, updatedAt: await registerUpdatedAt() })),
+      searchScbWorkplaces(kommun, sni, radius, size, sort).then(async r => ({ ...r, updatedAt: await registerUpdatedAt() })),
       deadlineAt - Date.now()
     )
     const others = kommuner.slice(1).map(k => k.namn)
     const area = others.length ? `${kommun.namn} och närliggande kommuner (${others.join(', ')})` : `${kommun.namn} kommun`
-    succeeded = true
-    const message = leads.length
-      ? `Hittade ${leads.length} arbetsställen i ${area}${truncated ? ' (urvalet är begränsat – förfina branschen för fler träffar)' : ''}`
-      : `Inga arbetsställen hittades i ${area} för vald bransch.`
+    settled = true
+    const message = searchMessage(leads.length, area, size, truncated)
+    if (!leads.length) return await emptyResult(userId, reserved.reservation, message, { sourceUpdatedAt: updatedAt, branches: sni, sizeClass: size, truncated })
     // Sökhistorik (om källans policy tillåter lagring) – ett fel här påverkar inte sökningen
     const searchId = await saveLeadSearch(userId, 'scb', {
       leadIndustry: terms.join(', '), searchCity: city, searchRadiusKm: radius, branches: sni.map(({ kod, namn }) => ({ kod, namn })),
+      sizeClass: size, sizeSort: sort, truncated,
     }, message, leads)
     // Behörighet för kontaktuppslagen, oberoende av sökhistoriken
     const contactGrant = issueContactGrant(userId, leads.map(l => l.id))
-    return NextResponse.json({ leads, message, isMock: false, quota: reserved.quota, source: 'scb', sourceUpdatedAt: updatedAt, branches: sni, searchId, contactGrant })
+    return NextResponse.json({ leads, message, isMock: false, quota: reserved.quota, source: 'scb', sourceUpdatedAt: updatedAt, branches: sni, searchId, contactGrant, sizeClass: size, sizeSort: sort, truncated })
   } catch (err) {
     if (err instanceof SearchTimeoutError) {
       console.error('[zoltra] SCB-sökningen avbröts efter tidsgränsen', { radius: body.searchRadiusKm, branscher: sni.length })
-      return fail('Sökningen tog för lång tid och avbröts. Inga krediter har dragits. Prova en mindre radie eller färre branscher.', 504)
+      // Återförs här, innan beskedet, och beskedet följer databasens bekräftelse
+      settled = true
+      if (await refundUsage(reserved.reservation)) {
+        return fail('Sökningen tog för lång tid och avbröts. Inga krediter eller leadsökningar har förbrukats. Prova en mindre radie eller färre branscher.', 504)
+      }
+      console.error('[zoltra] SCB-sökningen avbröts: krediterna kunde inte återföras', { userId })
+      return fail('Sökningen tog för lång tid och avbröts. Krediterna kunde inte återföras automatiskt. Kontakta oss så rättar vi det.', 504)
+    }
+    if (isRateLimited(err)) {
+      // Återförs före beskedet, så att beskedet om krediterna följer databasens bekräftelse
+      settled = true
+      return scbUnavailable(err, await refundUsage(reserved.reservation))
     }
     return scbUnavailable(err)
   } finally {
-    if (!succeeded) await refundUsage(reserved.reservation)
+    if (!settled) await refundUsage(reserved.reservation)
   }
 }

@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import { PLANS, PlanId } from '@/lib/plans'
 import { BillingStatus, fetchBillingStatus } from '@/lib/billing/types'
-import { formatSek } from '@/lib/pricing'
+import { formatSek, introPrice } from '@/lib/pricing'
 
 // Abonnemangsstatus i kontorutan. Allt hämtas från servern (verifierad databasstatus).
 
@@ -46,6 +46,11 @@ export default function BillingSection() {
           {PLANS[sub.stripePlanId as PlanId]?.name ?? ''}: {sub.cancelAtPeriodEnd && sub.status === 'active' ? 'Uppsagt' : STATUS_TEXT[sub.status] ?? sub.status}
           {sub.cancelAtPeriodEnd && (sub.cancelAt ?? sub.currentPeriodEnd) ? ` – tillgängligt till ${date(sub.cancelAt ?? sub.currentPeriodEnd)}` : ''}
           {!sub.cancelAtPeriodEnd && sub.status === 'active' && sub.currentPeriodEnd ? ` – förnyas ${date(sub.currentPeriodEnd)}` : ''}
+        </p>
+      )}
+      {sub.introEndsAt && PLANS[sub.stripePlanId as PlanId] && sub.status !== 'canceled' && (
+        <p className="text-xs text-slate-600">
+          Introduktionspris {formatSek(introPrice(PLANS[sub.stripePlanId as PlanId].price))} kr/mån inkl. moms till {date(sub.introEndsAt)}, därefter ordinarie pris {formatSek(PLANS[sub.stripePlanId as PlanId].price)} kr/mån inkl. moms automatiskt.
         </p>
       )}
       {sub.paymentFailed && <p className="text-xs text-red-600">Den senaste betalningen misslyckades.</p>}

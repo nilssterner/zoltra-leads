@@ -3,6 +3,7 @@ import { getUserId } from '@/lib/db/session'
 import { queryOne } from '@/lib/db'
 import { LeadContact, LeadStatus, LEAD_STATUSES } from '@/lib/db/types'
 import { serviceUnavailable } from '@/lib/usage'
+import { maskSavedLeads } from '@/lib/leads/suppression'
 
 type Ctx = { params: Promise<{ id: string }> }
 
@@ -31,5 +32,7 @@ export async function PUT(req: NextRequest, ctx: Ctx) {
     return serviceUnavailable()
   }
   if (!lead) return NextResponse.json({ error: 'Lead hittades inte' }, { status: 404 })
-  return NextResponse.json({ lead })
+  // Spärrade kontaktuppgifter döljs även i svaret på statusändringen
+  const { leads: [masked] } = await maskSavedLeads([lead])
+  return NextResponse.json({ lead: masked })
 }

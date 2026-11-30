@@ -27,6 +27,7 @@ export default function IntegritetPage() {
           <li><strong>Användning:</strong> dina inställningar för mejlförslag, din plan, förbrukade krediter och antal sökningar.</li>
           <li><strong>Innehåll du skapar:</strong> sökningar och deras resultat (sökhistorik), mejlförslag och dina redigeringar i historiken samt sparade leads med status och anteckningar.</li>
           <li><strong>Skydd mot flera gratiskonton:</strong> ett hashvärde av din normaliserade e-postadress, beräknat med en hemlig nyckel (HMAC) så att det inte kan jämföras mot listor med kända e-postadresser.</li>
+          <li><strong>Introduktionserbjudande:</strong> när du tecknar ett abonnemang med introduktionspris sparas samma typ av hashvärde av din e-postadress och när erbjudandet reserverades och utnyttjades, så att erbjudandet bara kan användas en gång per kund.</li>
           <li><strong>Betalning och abonnemang:</strong> plan, abonnemangsstatus, betalda perioder, uppsägning och misslyckade betalningar, id-nummer hos Stripe för dig som kund och för abonnemanget, att du har bekräftat att du köper för ett företag, vilken version av abonnemangsvillkoren du godkände och när, samt belopp vid återbetalningar och tvister som hanteras manuellt.</li>
           <li><strong>Uppgifter du lämnar i betalningen:</strong> kortuppgifter, namn, faktureringsadress och momsregistreringsnummer anger du direkt hos Stripe. Zoltra tar inte emot och lagrar inte kortuppgifter.</li>
           <li><strong>Felloggar:</strong> när ett tekniskt fel uppstår kan en fellogg hos vår driftleverantör innehålla uppgifter från förfrågan, till exempel innehållet i ett mejlförslag.</li>
@@ -36,7 +37,7 @@ export default function IntegritetPage() {
       <Section title="Varför vi behandlar uppgifterna och med vilket stöd">
         <ul>
           <li><strong>För att tillhandahålla tjänsten enligt avtalet med dig</strong> (artikel 6.1 b i dataskyddsförordningen): konto, inloggning, företagsprofil, sökningar, mejlförslag, historik, sparade leads och krediter, samt för att administrera ditt abonnemang och ta betalt för det.</li>
-          <li><strong>För säkerhet och för att förhindra missbruk</strong> (berättigat intresse, artikel 6.1 f): sessioner, IP-adresser och räknare i skyddet mot missbruk och för att begränsa kostnaderna för externa tjänster, felloggar och hashvärdet som hindrar att gratiskrediter tas ut flera gånger.</li>
+          <li><strong>För säkerhet och för att förhindra missbruk</strong> (berättigat intresse, artikel 6.1 f): sessioner, IP-adresser och räknare i skyddet mot missbruk och för att begränsa kostnaderna för externa tjänster, felloggar och hashvärdena som hindrar att gratiskrediter eller introduktionserbjudandet tas ut flera gånger.</li>
           <li><strong>För att kunna visa vad som har avtalats</strong> (berättigat intresse, artikel 6.1 f): vilken version av abonnemangsvillkoren du godkände, att du bekräftade att du köper för ett företag, och uppgifter om återbetalningar och tvister.</li>
           <li><strong>För att uppfylla rättsliga skyldigheter</strong> (artikel 6.1 c): bokföring av betalningar enligt bokföringslagen.</li>
         </ul>
@@ -73,7 +74,7 @@ export default function IntegritetPage() {
       <Section title="Mottagare och leverantörer">
         <p>Vi delar uppgifter med leverantörer som behandlar dem för vår räkning och enligt våra instruktioner:</p>
         <ul>
-          <li><strong>Anthropic:</strong> AI-tjänst som tar emot din företagsprofil och uppgifter om det företag du skriver till, för att ta fram mejlförslag.</li>
+          <li><strong>Anthropic:</strong> AI-tjänst som tar emot din företagsprofil, ditt erbjudande, dina inställningar och de instruktioner du själv skriver, för att ta fram mejlförslag. Uppgifter från SCB:s företagsregister om det företag du skriver till skickas inte till Anthropic: mottagarens namn sätts in i mejlet först efteråt, hos Zoltra.</li>
           <li><strong>SCB:</strong> tar emot den kommun och de branscher du söker efter, men inga uppgifter om dig.</li>
           <li><strong>Stripe:</strong> hanterar betalningar och abonnemang. Stripe tar emot din e-postadress och ett id för ditt konto från oss, och de uppgifter du själv anger i betalningen. Stripe behandlar vissa uppgifter som självständigt personuppgiftsansvarig, till exempel för att förhindra bedrägerier och uppfylla egna lagkrav. Läs mer i Stripes integritetspolicy.</li>
           <li><strong>Leverantörer av drift, databas och e-postutskick:</strong> lagrar uppgifterna och skickar e-post om bekräftelse av e-postadress och lösenordsåterställning.</li>
@@ -103,10 +104,11 @@ export default function IntegritetPage() {
           <li>Uppgifter om plan, abonnemang och godkända abonnemangsvillkor sparas så länge du har ett konto.</li>
           <li>Kvitton och betalningsuppgifter som är räkenskapsinformation sparas hos Stripe och i vår bokföring så länge bokföringslagen kräver.</li>
           <li>Hashvärdet av din e-postadress sparas även efter att kontot raderats, för att hindra att gratiskrediter tas ut igen. Efter raderingen är det inte längre kopplat till ditt konto.</li>
+          <li>Har du utnyttjat introduktionserbjudandet sparas hashvärdet och tidpunkten även efter att kontot raderats, för att hindra att erbjudandet används igen. Efter raderingen är det inte längre kopplat till ditt konto. En reservation som inte ledde till ett köp tas bort när kontot raderas.</li>
         </ul>
         <p>
           När du raderar ditt konto tas kontot och alla uppgifter som är kopplade till det bort direkt från Zoltra, med undantag
-          för hashvärdet ovan och belopp i ärenden om återbetalning eller tvist, som sparas utan koppling till dig. Uppgifter i
+          för hashvärdena ovan och belopp i ärenden om återbetalning eller tvist, som sparas utan koppling till dig. Uppgifter i
           skyddet mot missbruk rensas enligt tiderna ovan.
         </p>
         <p>

@@ -40,6 +40,8 @@ test('förhandsvisning: verkliga komponenter med tydligt märkt exempeldata, uta
   assert.match(t, /Bästa matchningen/)
   assert.match(t, /AI-bedömning: Kafé med lunchservering/)
   assert.match(t, /Förslag 2: Personlig och relevant .*Ämne: Kaffe till era lunchgäster/)
+  // Demomejlet följer samma faktaregler som AI:n: inga påståenden om att avsändaren sett eller kontrollerat något
+  assert.ok(!/Jag såg|Vi såg|jag har sett|jag läste|jag besökte|Jag märkte/i.test(t), 'demomejlet påstår inget overifierat')
   assert.ok(!markup.includes('<button'), 'förhandsvisningen ska inte ha klickbara knappar')
   assert.ok(!markup.includes('mailto:') && !/href="https?:/.test(markup), 'inga länkar till påhittade företag')
 })
@@ -65,9 +67,11 @@ test('startsidans texter: konsekvent språk utan klyschor, falska siffror eller 
   assert.ok(!/relevansbedömning/.test(t), 'SCB-sökningen gör ingen AI-bedömning')
 })
 
-test('vercel.json schemalägger bara Stripe-avstämningen (mejlintegrationerna är avstängda)', () => {
-  const { crons } = JSON.parse(readFileSync(path.join(PROJECT_ROOT, 'vercel.json'), 'utf8')) as { crons: { path: string }[] }
-  assert.deepEqual(crons.map(c => c.path), ['/api/cron/billing-sync'])
+test('vercel.json schemalägger bara Stripe-avstämningen och SCB-omkontrollen (mejlintegrationerna är avstängda)', () => {
+  const { crons } = JSON.parse(readFileSync(path.join(PROJECT_ROOT, 'vercel.json'), 'utf8')) as { crons: { path: string; schedule: string }[] }
+  assert.deepEqual(crons.map(c => c.path), ['/api/cron/billing-sync', '/api/cron/scb-recheck'])
+  // En gång per dygn (Hobby), efter SCB:s nattliga stängning 04:00–04:30 svensk tid (02:00–03:30 UTC)
+  assert.equal(crons[1].schedule, '15 4 * * *')
 })
 
 test('FAQ: kort, tangentbordsnåbar och med samma siffror som prisplanerna och kreditsystemet', () => {

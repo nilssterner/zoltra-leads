@@ -8,4 +8,13 @@
 
 body {
   -webkit-font-smoothing: antialiased;
+  @apply bg-white text-slate-900;
+}
+
+::selection {
+  @apply bg-blue-100 text-slate-900;
+}
+
+h1, h2, h3 {
+  text-wrap: balance;
 }

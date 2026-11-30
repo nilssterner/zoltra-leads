@@ -1,8 +1,10 @@
 import { fetchCalls, mockFetch, resetFetchCalls } from './setup'
+import { replaceTerm, defaultExcludedSni } from '@/lib/newSearch'
 import { test, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { request, startTestDatabase, startMockClaude, load, createVerifiedUser, PROJECT_ROOT, type TestDb } from './helpers'
+import { request, startTestDatabase, startMockClaude, load, createVerifiedUser, PROJECT_ROOT, BASE, type TestDb } from './helpers'
 import { readFileSync } from 'fs'
+import { NextRequest } from 'next/server'
 import path from 'path'
 import { mockScbResponse } from '@/lib/mock/scb'
 import type * as AuthRoute from '@/app/api/auth/[...all]/route'
@@ -18,12 +20,18 @@ import type * as ContactRoute from '@/app/api/find-leads/contact/route'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import LeadCard from '@/components/LeadCard'
-import { findSelectedLead, buildLeadContext, enrichedAfterSave } from '@/lib/leads/selection'
+import BranchPreview, { unresolvedTerms } from '@/components/BranchPreview'
+import { findSelectedLead, buildLeadContext, enrichedAfterSave, prospectIndustryFor } from '@/lib/leads/selection'
 import type * as ScbSearch from '@/lib/leads/scbSearch'
 import type { LeadResult } from '@/lib/types'
-import { websiteFromEmail, pageMatchesCompany, extractPhone, verifiedWebsite, websitesFromName, robotsAllows, clearRobotsCache, scbAttributeMatch, websiteWithinBudget } from '@/lib/leads/websiteContact'
+import { websiteFromEmail, pageMatchesCompany, extractPhone, verifiedWebsite, websitesFromName, robotsAllows, clearRobotsCache, scbAttributeMatch, websiteWithinBudget, extractEmail, extractEmails, contactLinks } from '@/lib/leads/websiteContact'
+import { emailRole, bestEmail } from '@/lib/leads/emailRole'
 import { setResolverForTests } from '@/lib/safeFetch'
 import { contactRetryDelayMs } from '@/lib/leads/contactRetry'
+import { isPlaceOnlyName, isMissingCompanyName, MISSING_COMPANY_NAME } from '@/lib/leads/companyName'
+import { buildSalesEmailPrompt } from '@/lib/buildSalesEmailPrompt'
+import { EXAMPLE_DATA } from '@/lib/exampleData'
+import { savedLeadPayload } from '@/lib/leads/selection'
 import { issueContactGrant } from '@/lib/leads/contactGrant'
 
 // SCB:s företagsregister som alternativ leadkälla: mockade SCB-svar i API v1-format, inga riktiga anrop.
@@ -87,6 +95,13 @@ beforeEach(() => {
   })
 })
 
+async function usageOf(email: string): Promise<{ credits: number; searches: number }> {
+  const { rows } = await db.query<{ c: number; l: number }>(
+    `SELECT COALESCE(SUM(u.credits_used), 0)::int AS c, COALESCE(SUM(u.leads_used), 0)::int AS l FROM usage_counters u JOIN users ON users.id = u.user_id WHERE users.email = $1`, [email]
+  )
+  return { credits: rows[0].c, searches: rows[0].l }
+}
+
 async function creditsUsed(email: string): Promise<number> {
   const { rows } = await db.query<{ c: number }>(
     `SELECT COALESCE(SUM(u.credits_used), 0)::int AS c FROM usage_counters u JOIN users ON users.id = u.user_id WHERE users.email = $1`, [email]
@@ -94,16 +109,84 @@ async function creditsUsed(email: string): Promise<number> {
   return rows[0].c
 }
 
-test('standard är Google Places; SCB väljs bara med ZOLTRA_LEAD_SOURCE=scb', () => {
-  delete process.env.ZOLTRA_LEAD_SOURCE
-  assert.equal(sources.activeLeadSource(), 'google_places')
-  process.env.ZOLTRA_LEAD_SOURCE = 'okänd'
-  assert.equal(sources.activeLeadSource(), 'google_places')
-  process.env.ZOLTRA_LEAD_SOURCE = 'scb'
-  assert.equal(sources.activeLeadSource(), 'scb')
+test('leadkällan måste anges uttryckligen: scb eller google_places, annars ingen källa', () => {
+  try {
+    for (const value of [undefined, '', '   ', 'okänd', 'Google', 'SCB']) {
+      if (value === undefined) delete process.env.ZOLTRA_LEAD_SOURCE
+      else process.env.ZOLTRA_LEAD_SOURCE = value
+      assert.equal(sources.activeLeadSource(), null, `värdet ${JSON.stringify(value)} ska inte välja någon källa`)
+    }
+    process.env.ZOLTRA_LEAD_SOURCE = 'scb'
+    assert.equal(sources.activeLeadSource(), 'scb')
+    process.env.ZOLTRA_LEAD_SOURCE = ' scb '
+    assert.equal(sources.activeLeadSource(), 'scb')
+    process.env.ZOLTRA_LEAD_SOURCE = 'google_places'
+    assert.equal(sources.activeLeadSource(), 'google_places')
+  } finally {
+    process.env.ZOLTRA_LEAD_SOURCE = 'scb'
+  }
   // Äldre sparade leads utan källa räknas som Google Places
   assert.equal(sources.sourcePolicy(null).id, 'google_places')
   assert.equal(sources.SOURCE_POLICIES.scb.licenseStatus, 'muntligt_godkand', 'muntligt godkännande enligt ägaren – inte bekräftat')
+})
+
+test('saknad eller ogiltig leadkälla: tydligt 503 före kreditreservation, inga externa anrop och ingen intern information', async () => {
+  const email = 'scb-ingen-kalla@example.se'
+  const cookie = await createVerifiedUser(authRoute, email)
+  const branches = load<typeof BranchesRoute>('@/app/api/find-leads/branches/route').GET
+  const original = console.error
+  const logged: unknown[][] = []
+  console.error = (...args: unknown[]) => { logged.push(args) }
+  try {
+    for (const value of [undefined, '', 'google', 'okänd']) {
+      if (value === undefined) delete process.env.ZOLTRA_LEAD_SOURCE
+      else process.env.ZOLTRA_LEAD_SOURCE = value
+      resetFetchCalls()
+      const res = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
+      assert.equal(res.status, 503)
+      const data = await res.json()
+      assert.equal(data.error, sources.LEAD_SOURCE_NOT_CONFIGURED)
+      assert.deepEqual(data.leads, [])
+      assert.equal(data.quota, undefined)
+      const pre = await branches(request('/api/find-leads/branches?q=restaurang', { cookie }))
+      assert.equal(pre.status, 503)
+      const preData = await pre.json()
+      assert.equal(preData.error, sources.LEAD_SOURCE_NOT_CONFIGURED)
+      assert.equal(preData.source, undefined, 'ingen källa ska antas i förhandsvisningen')
+      // Inget anrop till SCB, Google eller AI
+      assert.deepEqual(fetchCalls, [])
+      // Beskedet avslöjar varken variabelnamn, nycklar eller källor
+      for (const body of [JSON.stringify(data), JSON.stringify(preData)]) {
+        for (const secret of ['ZOLTRA_LEAD_SOURCE', 'SCB_API_KEY', 'test-scb-nyckel', 'GOOGLE', 'google_places']) {
+          assert.ok(!body.includes(secret), `svaret innehåller ${secret}`)
+        }
+      }
+    }
+  } finally {
+    console.error = original
+    process.env.ZOLTRA_LEAD_SOURCE = 'scb'
+  }
+  // Inga krediter eller leadsökningar reserverade
+  assert.deepEqual(await usageOf(email), { credits: 0, searches: 0 })
+  // Serverloggen anger orsaken, utan värden
+  assert.ok(logged.some(args => String(args[0]).includes('ZOLTRA_LEAD_SOURCE saknas eller är ogiltig')))
+  // Med källan på plats fungerar sökningen och debiteras som vanligt
+  const ok = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
+  assert.equal(ok.status, 200)
+  assert.equal((await usageOf(email)).credits, 10)
+})
+
+test('uttryckligen konfigurerad Google Places används fortfarande', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'scb-google-kalla@example.se')
+  const branches = load<typeof BranchesRoute>('@/app/api/find-leads/branches/route').GET
+  try {
+    process.env.ZOLTRA_LEAD_SOURCE = 'google_places'
+    const pre = await branches(request('/api/find-leads/branches?q=restaurang', { cookie }))
+    assert.equal(pre.status, 200)
+    assert.deepEqual(await pre.json(), { source: 'google_places', branches: [] })
+  } finally {
+    process.env.ZOLTRA_LEAD_SOURCE = 'scb'
+  }
 })
 
 test('SCB-sökning: bransch och kommun, paginering, dubbletter, spärrar och saknade fält – 10 krediter', async () => {
@@ -111,9 +194,11 @@ test('SCB-sökning: bransch och kommun, paginering, dubbletter, spärrar och sak
   const res = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
   assert.equal(res.status, 200)
   const data = await res.json()
-  type Lead = { id: string; name: string; phone: string; email: string | null; website: string; sourceId: string; source: string; address: string; matchReason: string | null; industry: string | null; sizeClass: string | null; contactStatus: string }
+  type Lead = { id: string; name: string; phone: string; email: string | null; website: string; sourceId: string; source: string; address: string; matchReason: string | null; industry: string | null; sizeClass: string | null; contactStatus: string; isBestMatch: boolean }
   const leads = data.leads as Lead[]
   const byName = (n: string) => leads.find(l => l.name.startsWith(n))!
+  // Ingen relevansbedömning för SCB – därför ingen "bästa matchning" (bara sortering)
+  assert.ok(leads.every(l => l.isBestMatch === false))
 
   // Restaurang + café i Göteborg; livsmedelshandel, enskild firma och reklamspärrad tas bort; dubbletten 1001 en gång
   assert.deepEqual(leads.map(l => l.id).sort(), ['scb:1001', 'scb:1002', 'scb:1005', 'scb:1007'])
@@ -143,32 +228,41 @@ test('SCB-sökning: bransch och kommun, paginering, dubbletter, spärrar och sak
   assert.ok(!JSON.stringify(data).includes('test-scb-nyckel'), 'nyckeln lämnar aldrig servern')
 })
 
-test('SCB-sökning: tomt resultat är en genomförd sökning; okänd kommun eller bransch kostar inget', async () => {
+test('SCB-sökning: tomt resultat återförs; okänd kommun eller bransch kostar inget', async () => {
   const cookie = await createVerifiedUser(authRoute, 'scb-tom@example.se')
   const empty = await findLeads(request('/api/find-leads', { body: { ...SEARCH, searchCity: 'Stockholm' }, cookie }))
   assert.equal(empty.status, 200)
   const data = await empty.json()
   assert.deepEqual(data.leads, [])
   assert.match(data.message, /Inga arbetsställen hittades i Stockholm kommun/)
-  assert.equal(await creditsUsed('scb-tom@example.se'), 10)
+  assert.equal(await creditsUsed('scb-tom@example.se'), 0, '0 resultat: krediterna återförs')
 
   const city = await findLeads(request('/api/find-leads', { body: { ...SEARCH, searchCity: 'Atlantis' }, cookie }))
   assert.equal(city.status, 400)
   assert.match((await city.json()).error, /Kunde inte hitta kommunen "Atlantis"/)
   const industry = await findLeads(request('/api/find-leads', { body: { ...SEARCH, leadIndustry: 'rymdfärjor' }, cookie }))
   assert.equal(industry.status, 400)
-  assert.equal(await creditsUsed('scb-tom@example.se'), 10)
+  // Flera kommuner i sökfältet: begripligt fel före debitering och före SCB-anropet
+  const calls = fetchCalls.length
+  for (const searchCity of ['Falköping och Kungälv', 'Falköping, Kungälv']) {
+    const many = await findLeads(request('/api/find-leads', { body: { ...SEARCH, searchCity }, cookie }))
+    assert.equal(many.status, 400, searchCity)
+    assert.match((await many.json()).error, /en kommun i taget/, searchCity)
+  }
+  assert.equal(fetchCalls.length, calls, 'inga SCB-anrop för flera kommuner')
+  assert.equal(await creditsUsed('scb-tom@example.se'), 0)
 })
 
 test('SCB-fel (429, 401, 500, saknad nyckel) ger 503 och krediterna återförs', async () => {
   const cookie = await createVerifiedUser(authRoute, 'scb-fel@example.se')
   for (const status of [429, 401, 500]) {
     scb.clearScbCache()
-    override = path => (path.startsWith('/arbetsstallen/kommun/1480?') ? new Response('{}', { status }) : undefined)
+    override = path => (path.startsWith('/arbetsstallen/kommun/1480?') ? new Response('{}', { status, headers: { 'Retry-After': '1' } }) : undefined)
     const res = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
     assert.equal(res.status, 503, `SCB ${status}`)
-    assert.match((await res.json()).error, /SCB:s företagsregister svarar inte/)
+    assert.match((await res.json()).error, status === 429 ? /SCB begränsar antalet anrop just nu/ : /SCB:s företagsregister svarar inte/)
     assert.equal(await creditsUsed('scb-fel@example.se'), 0, `återfört efter ${status}`)
+    await new Promise(resolve => setTimeout(resolve, 300))
   }
 
   scb.clearScbCache()
@@ -179,6 +273,174 @@ test('SCB-fel (429, 401, 500, saknad nyckel) ger 503 och krediterna återförs',
   assert.equal(noKey.status, 503)
   assert.equal(fetchCalls.length, 0)
   assert.equal(await creditsUsed('scb-fel@example.se'), 0)
+})
+
+// ─── 429 från SCB: gemensam paus och högst ett nytt försök ─────────────────
+const LIST_1480 = '/arbetsstallen/kommun/1480?'
+const RATE_LIMITED = 'SCB begränsar antalet anrop just nu. Försök igen senare. Inga krediter eller leadsökningar har dragits.'
+const limitedResponse = (retryAfter?: string) => new Response(JSON.stringify({ title: 'Too Many Requests' }), { status: 429, headers: retryAfter ? { 'Retry-After': retryAfter } : {} })
+const quiet = async <T>(work: () => Promise<T>): Promise<T> => {
+  const [error, warn] = [console.error, console.warn]
+  console.error = () => {}; console.warn = () => {}
+  try { return await work() } finally { console.error = error; console.warn = warn }
+}
+const resetScbSlot = () => db.query(`UPDATE api_rate_limits SET window_start = clock_timestamp() - interval '1 minute' WHERE key = 'scb:slot'`)
+
+test('429: väntetid för det enda nya försöket – kort Retry-After, saknad, lång och utanför en sökning', () => {
+  const now = 1_000_000
+  const far = now + 100_000
+  assert.equal(scb.rateLimitRetryDelayMs(2, far, now), 2000)
+  assert.equal(scb.rateLimitRetryDelayMs(null, far, now), 5000, 'utan Retry-After: försiktiga 5 s')
+  assert.equal(scb.rateLimitRetryDelayMs(9, far, now), null, 'längre än kön tillåter: inget nytt försök')
+  assert.equal(scb.rateLimitRetryDelayMs(120, far, now), null)
+  assert.equal(scb.rateLimitRetryDelayMs(2, undefined, now), null, 'utanför en sökning (t.ex. kontaktuppslag): inget nytt försök')
+  assert.equal(scb.rateLimitRetryDelayMs(5, now + 10_000, now), null, 'ryms inte inom sökningens tidsgräns')
+})
+
+test('429 med kort Retry-After: ett nytt försök efter väntan, sökningen lyckas och debiteras som vanligt', async () => {
+  scb.clearScbCache()
+  const cookie = await createVerifiedUser(authRoute, 'scb-429-kort@example.se')
+  const times: number[] = []
+  override = path => {
+    // Bara första sidan (följande sidor har cursorId)
+    if (!path.startsWith(LIST_1480) || path.includes('cursorId')) return undefined
+    times.push(Date.now())
+    return times.length === 1 ? limitedResponse('1') : undefined
+  }
+  const res = await quiet(() => findLeads(request('/api/find-leads', { body: SEARCH, cookie })))
+  assert.equal(res.status, 200)
+  assert.ok((await res.json()).leads.length > 0)
+  assert.equal(times.length, 2, 'exakt ett nytt försök')
+  assert.ok(times[1] - times[0] >= 950, `väntade ${times[1] - times[0]} ms`)
+  assert.deepEqual(await usageOf('scb-429-kort@example.se'), { credits: 10, searches: 1 })
+  override = null
+})
+
+test('429 som består: högst ett nytt försök, tydligt besked och krediter och sökkvot återförda', async () => {
+  scb.clearScbCache()
+  const cookie = await createVerifiedUser(authRoute, 'scb-429-kvar@example.se')
+  let calls = 0
+  override = path => (path.startsWith(LIST_1480) ? (calls++, limitedResponse('1')) : undefined)
+  const res = await quiet(() => findLeads(request('/api/find-leads', { body: SEARCH, cookie })))
+  assert.equal(res.status, 503)
+  assert.equal((await res.json()).error, RATE_LIMITED)
+  assert.equal(calls, 2, 'första anropet och ett nytt försök, inga fler')
+  assert.deepEqual(await usageOf('scb-429-kvar@example.se'), { credits: 0, searches: 0 })
+  override = null
+})
+
+test('429 med lång Retry-After: inget nytt försök, besked och inga krediter dragna', async () => {
+  scb.clearScbCache()
+  const cookie = await createVerifiedUser(authRoute, 'scb-429-lang@example.se')
+  let calls = 0
+  override = path => (path.startsWith(LIST_1480) ? (calls++, limitedResponse('120')) : undefined)
+  const started = Date.now()
+  const res = await quiet(() => findLeads(request('/api/find-leads', { body: SEARCH, cookie })))
+  assert.equal(res.status, 503)
+  assert.equal((await res.json()).error, RATE_LIMITED)
+  assert.equal(calls, 1, 'inget nytt försök före Retry-After')
+  assert.ok(Date.now() - started < 5000, 'ingen väntan på ett försök som ändå inte görs')
+  assert.deepEqual(await usageOf('scb-429-lang@example.se'), { credits: 0, searches: 0 })
+  override = null
+  scb.clearScbCache()
+})
+
+test('429 utan Retry-After: ett nytt försök efter cirka 5 s', async () => {
+  scb.clearScbCache()
+  const times: number[] = []
+  override = path => (path === '/arbetsstallen/kommun/1480/count' ? (times.push(Date.now()), times.length === 1 ? limitedResponse() : undefined) : undefined)
+  await quiet(() => scb.runWithScbDeadline(Date.now() + 100_000, () => scb.scbGet('/arbetsstallen/kommun/1480/count')))
+  assert.equal(times.length, 2)
+  assert.ok(times[1] - times[0] >= 4900, `väntade ${times[1] - times[0]} ms`)
+  override = null
+})
+
+test('429: gemensam paus i databasen – en annan serverinstans väntar, och vid lång paus anropas SCB inte alls', async () => {
+  process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = '220'
+  try {
+    scb.clearScbCache()
+    await resetScbSlot()
+    const times: number[] = []
+    override = path => {
+      if (path === '/arbetsstallen/1001/full') return limitedResponse('2')
+      if (path === '/arbetsstallen/kommun/1480/count') times.push(Date.now())
+      return undefined
+    }
+    // Utanför en sökning: inget nytt försök, men pausen sparas
+    const limitedAt = Date.now()
+    await assert.rejects(quiet(() => scb.scbGet('/arbetsstallen/1001/full')), (err: InstanceType<typeof scb.ScbError>) => err.status === 429 && err.retryAfterSec === 2)
+    // "En annan instans": den lokala kön nollställs, bara databasen är gemensam
+    scb.clearScbCache()
+    await scb.scbGet('/arbetsstallen/kommun/1480/count')
+    assert.ok(times[0] - limitedAt >= 1900, `nästa anrop efter ${times[0] - limitedAt} ms`)
+
+    // Lång paus: andra anrop avbryts i Zoltras kö utan att SCB anropas
+    override = path => (path === '/arbetsstallen/1001/full' ? limitedResponse('60') : undefined)
+    await assert.rejects(quiet(() => scb.scbGet('/arbetsstallen/1001/full')))
+    scb.clearScbCache()
+    resetFetchCalls()
+    await assert.rejects(quiet(() => scb.scbGet('/arbetsstallen/kommun/1480/count')), (err: InstanceType<typeof scb.ScbError>) => scb.scbErrorKind(err) === 'throttled')
+    assert.ok(!fetchCalls.some(u => u.startsWith(SCB)), 'inget SCB-anrop under pausen')
+  } finally {
+    await resetScbSlot()
+    scb.clearScbCache()
+    override = null
+    process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = '0'
+  }
+})
+
+test('429 för flera samtidiga anrop: de nya försöken sprids ut i kön och görs inte samtidigt', async () => {
+  process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = '220'
+  try {
+    scb.clearScbCache()
+    await resetScbSlot()
+    const seen = new Map<string, number[]>()
+    override = path => {
+      if (!path.endsWith('/count')) return undefined
+      const list = seen.get(path) ?? []
+      list.push(Date.now())
+      seen.set(path, list)
+      return list.length === 1 ? limitedResponse('1') : undefined
+    }
+    const paths = ['/arbetsstallen/kommun/1480/count', '/arbetsstallen/kommun/1481/count', '/arbetsstallen/kommun/1482/count']
+    await quiet(() => scb.runWithScbDeadline(Date.now() + 100_000, () => Promise.all(paths.map(p => scb.scbGet(p)))))
+    const retries = paths.map(p => seen.get(p)!).map(t => { assert.equal(t.length, 2, 'högst ett nytt försök per anrop'); return t[1] }).sort((a, b) => a - b)
+    for (let i = 1; i < retries.length; i++) assert.ok(retries[i] - retries[i - 1] >= 250, `nya försök ${retries[i] - retries[i - 1]} ms isär`)
+  } finally {
+    await resetScbSlot()
+    scb.clearScbCache()
+    override = null
+    process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = '0'
+  }
+})
+
+test('429 med misslyckad återföring: inget löfte om krediterna, felet loggas', async () => {
+  scb.clearScbCache()
+  const email = 'scb-429-aterforing@example.se'
+  const cookie = await createVerifiedUser(authRoute, email)
+  override = path => path.startsWith(LIST_1480)
+    ? db.query('DELETE FROM usage_counters WHERE user_id = (SELECT id FROM users WHERE email = $1)', [email]).then(() => limitedResponse('120'))
+    : undefined
+  const logged: string[] = []
+  const [error, warn] = [console.error, console.warn]
+  console.error = (...args: unknown[]) => { logged.push(args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' ')) }
+  console.warn = (...args: unknown[]) => { logged.push(args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' ')) }
+  try {
+    const res = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
+    assert.equal(res.status, 503)
+    const body = await res.json()
+    assert.equal(body.error, 'SCB begränsar antalet anrop just nu. Försök igen senare. Krediterna kunde inte återföras automatiskt. Kontakta oss så rättar vi det.')
+    assert.doesNotMatch(body.error, /Inga krediter/)
+  } finally {
+    console.error = error
+    console.warn = warn
+    override = null
+    scb.clearScbCache()
+  }
+  assert.ok(logged.some(l => l.includes('SCB begränsade anropen: krediterna kunde inte återföras')))
+  // Loggen har status, feltyp och Retry-After, men ingen nyckel
+  assert.ok(logged.some(l => l.includes('"status":429') && l.includes('"kind":"rate_limited"') && l.includes('"retryAfterSec":120')))
+  assert.ok(!logged.some(l => l.includes('test-scb-nyckel')), 'nyckeln loggas aldrig')
 })
 
 test('sparade SCB-leads får källa, syns bara för ägaren och följer källans policy vid export', async () => {
@@ -201,8 +463,16 @@ test('sparade SCB-leads får källa, syns bara för ägaren och följer källans
 
   const exportData = async () => (await (await load<typeof ExportRoute>('@/app/api/account/export/route').POST(
     request('/api/account/export', { body: { password: 'säkert-lösenord-123' }, cookie: anna })
-  )).json()).savedLeads as { source: string }[]
+  )).json()).savedLeads as { source: string; source_attribution?: string }[]
   assert.deepEqual((await exportData()).map(l => l.source), ['scb'])
+  // SCB:s villkor: källa och egen bearbetning anges per rad, och reklamspärrar nämns i exporten
+  assert.deepEqual((await exportData()).map(l => l.source_attribution), ['Källa: SCB:s allmänna företagsregister. Egen bearbetning av Zoltra.'])
+  const notice = (await (await load<typeof ExportRoute>('@/app/api/account/export/route').POST(
+    request('/api/account/export', { body: { password: 'säkert-lösenord-123' }, cookie: anna })
+  )).json()).scbNotice as string
+  assert.match(notice, /Reklamspärrar kan ha registrerats hos SCB efter att uppgifterna hämtades/)
+  assert.equal(sources.sourcePolicy('scb').attribution, sources.SCB_ATTRIBUTION)
+  assert.equal(sources.scbAttribution('google_places'), undefined, 'Google Places-flödet är oförändrat')
 
   // Policyn styr: utan exporträtt utelämnas leadet, utan lagringsrätt nekas sparandet
   const policy = sources.SOURCE_POLICIES.scb
@@ -230,17 +500,316 @@ test('källans AI-policy styr om leadkontext skickas till mejlgeneratorn; kredit
     tone: 'Professionell', length: 'Kort', language: 'Svenska', cta: 'Boka möte',
     leadContext: '- SCB-KONTEXT Testgatan 1', leadSource: 'scb',
   }
+  // SCB:s policy tillåter inte extern AI: kontexten skickas inte (SCB-läget har egna tester i email-generator.test.ts)
   const policy = sources.SOURCE_POLICIES.scb
-  try {
-    policy.ai = false
-    assert.equal((await generate(request('/api/generate-email', { body, cookie }))).status, 200)
-    assert.ok(!claude.prompts.at(-1)!.includes('SCB-KONTEXT'))
-  } finally {
-    policy.ai = true
-  }
+  assert.equal(policy.ai, false)
   assert.equal((await generate(request('/api/generate-email', { body, cookie }))).status, 200)
-  assert.ok(claude.prompts.at(-1)!.includes('SCB-KONTEXT'))
+  assert.ok(!claude.prompts.at(-1)!.includes('SCB-KONTEXT'))
+  // SCB-läget (ZOLTRA_LEAD_SOURCE=scb): servern ignorerar klientens kontext och mottagarens namn även om policyn
+  // skulle ändras – klienten kan inte kringgå det
+  try {
+    policy.ai = true
+    assert.equal((await generate(request('/api/generate-email', { body, cookie }))).status, 200)
+    const prompt = claude.prompts.at(-1)!
+    assert.ok(!prompt.includes('SCB-KONTEXT') && !prompt.includes('Restaurang Hamnen'))
+    assert.match(prompt, /- Company: \{\{FÖRETAG\}\}/)
+  } finally {
+    policy.ai = false
+  }
   assert.equal(await creditsUsed('scb-ai@example.se'), 2)
+})
+
+test('spärrkoder: bara kod 1 tillåter; 2, 3, null, saknat och okänt värde spärrar (verifierat 2026-11-29)', () => {
+  assert.equal(scb.isBlocked(1), false)
+  for (const value of [2, 3, 0, 99, -1, null, undefined, '1', '', NaN]) assert.equal(scb.isBlocked(value), true, String(value))
+})
+
+test('spärrar vid sökning och kontaktuppslag: reklamkod 2 och okänd kod stänger allt, kanalspärrar per kanal, kodtabellfel öppnar inget', async () => {
+  const base = falkopingRow(FALKOPING_NAMES[0])
+  const rows = [
+    { ...base, cfarNr: 1401, ben: 'Tar emot reklam' },
+    { ...base, cfarNr: 1402, ben: 'Reklamspärr', reklamSparrTyp: 2 },
+    { ...base, cfarNr: 1403, ben: 'Reklam saknas', reklamSparrTyp: null },
+    { ...base, cfarNr: 1404, ben: 'Reklam okänd', reklamSparrTyp: 7 },
+  ]
+  const full = (cfarNr: number, codes: Record<string, unknown>) => jsonResponse({ ...base, cfarNr, aeStat: 1, anstKl: 3, naringsgrenar: [base.primarNaringsgren],
+    tel: '0515-10 00 00', epost: 'info@exempel.example', ...codes })
+  // Kodtabellerna svarar med fel: får inte öppna någon spärr
+  override = path => {
+    if (path.startsWith('/kodtabeller/') && path.includes('sparrtyp')) return jsonResponse({ title: 'Fel' }, 500)
+    if (path.startsWith('/arbetsstallen/kommun/1499/count')) return jsonResponse({ count: rows.length })
+    if (path.startsWith('/arbetsstallen/kommun/1499')) return jsonResponse({ pagination: { nextCursorId: null, limit: 5000, hasMore: false }, arbetsstallen: rows })
+    const codes: Record<string, Record<string, unknown>> = {
+      '1501': {}, '1502': { telefonSparrTyp: 2 }, '1503': { telefonSparrTyp: 3 }, '1504': { epostSparrTyp: 2 },
+      '1505': { telefonSparrTyp: null, epostSparrTyp: undefined }, '1506': { reklamSparrTyp: 2 }, '1507': { reklamSparrTyp: null },
+    }
+    const m = path.match(/^\/arbetsstallen\/(15\d\d)\/full$/)
+    return m ? full(Number(m[1]), codes[m[1]]) : undefined
+  }
+  const result = await scb.searchScbWorkplaces({ kod: '1499', namn: 'Falköping' }, [{ kod: '56110', namn: 'Restaurangverksamhet' }])
+  assert.deepEqual(result.leads.map(l => l.name).filter(n => /reklam/i.test(n)), ['Tar emot reklam'])
+  assert.equal(result.excluded.advertisingBlocked, 3, 'kod 2, null och okänd kod utesluts')
+
+  const contact = (cfarNr: number) => scb.getWorkplaceContact(cfarNr)
+  const open = await contact(1501)
+  assert.equal(open?.phone.status, 'verified')
+  assert.equal(open?.email.status, 'verified')
+  assert.deepEqual((await contact(1502))?.phone, { value: null, status: 'blocked' }, 'telemarketingspärr')
+  assert.deepEqual((await contact(1503))?.phone, { value: null, status: 'blocked' }, 'Nix-telefon')
+  assert.equal((await contact(1503))?.email.status, 'verified', 'telefonspärren gäller bara telefon')
+  assert.deepEqual((await contact(1504))?.email, { value: null, status: 'blocked' })
+  assert.equal((await contact(1504))?.phone.status, 'verified', 'e-postspärren gäller bara e-post')
+  const missing = await contact(1505)
+  assert.deepEqual([missing?.phone, missing?.email], [{ value: null, status: 'blocked' }, { value: null, status: 'blocked' }], 'saknade koder spärrar')
+  assert.equal(await contact(1506), null, 'reklamkod 2 stänger alla kanaler')
+  assert.equal(await contact(1507), null, 'saknad reklamkod stänger alla kanaler')
+})
+
+// ─── Reklamspärrar för sparade SCB-leads (lib/leads/scbChecks.ts) ──────────
+
+test('sparade SCB-leads: kontakter bara med verifierad, aktuell spärrstatus från SCB; fail closed i alla API-svar', async () => {
+  const leadsRoute = load<typeof LeadsRoute>('@/app/api/leads/route')
+  const itemRoute = load<typeof LeadItemRoute>('@/app/api/leads/[id]/route')
+  const statusRoute = load<typeof import('@/app/api/leads/[id]/status/route')>('@/app/api/leads/[id]/status/route')
+  const exportRoute = load<typeof ExportRoute>('@/app/api/account/export/route')
+  const cookie = await createVerifiedUser(authRoute, 'scb-sparr@example.se')
+  const PHONE = '031-200 20 01'
+  const EMAIL = 'kontakt@sparr.example'
+  const checks = () => db.query('SELECT count(*)::int AS n FROM scb_workplace_checks').then(r => Number(r.rows[0].n))
+  await db.query('DELETE FROM scb_workplace_checks WHERE cfar_nr BETWEEN 2001 AND 2099')
+  const before = await checks()
+
+  // Klienten sparar kontaktuppgifter: ingen spärrstatus skapas av det
+  const ids: Record<string, string> = {}
+  for (const n of [2001, 2002, 2003, 2004, 2005, 2006, 2007]) {
+    const res = await leadsRoute.POST(request('/api/leads', { body: { name: `Testbolag ${n}`, email: EMAIL, phone: PHONE, placeId: `scb:${n}`, source: 'scb' }, cookie }))
+    assert.equal(res.status, 201)
+    const { lead } = await res.json()
+    assert.deepEqual([lead.email, lead.phone, lead.scb_check?.reason], ['', '', 'unverified'], 'POST-svaret döljer utan kontroll')
+    ids[n] = lead.id
+  }
+  assert.equal(await checks(), before, 'klientdata skapar ingen spärrstatus')
+
+  const set = (cfar: number, r: unknown, t: unknown, e: unknown, status = 'verified', age = '1 day') => db.query(
+    `INSERT INTO scb_workplace_checks (cfar_nr, reklam_code, telefon_code, epost_code, status, checked_at) VALUES ($1, $2, $3, $4, $5, now() - $6::interval)
+     ON CONFLICT (cfar_nr) DO UPDATE SET reklam_code = $2, telefon_code = $3, epost_code = $4, status = $5, checked_at = now() - $6::interval`,
+    [cfar, r, t, e, status, age])
+  await set(2001, 1, 1, 1)                     // ospärrat
+  await set(2002, 2, 1, 1)                     // reklamspärr: allt döljs
+  await set(2003, 1, 3, 1)                     // Nix-telefon: bara telefon döljs
+  await set(2004, 1, 1, null)                  // e-postkod saknas: e-post döljs
+  await set(2005, 1, 1, 1, 'verified', '15 days') // för gammal
+  await set(2006, null, null, null, 'not_found')
+  // 2007: ingen rad
+
+  const byName = (leads: { name: string; email: string; phone: string; scb_check?: { reason: string; hidden: string[] } }[]) =>
+    Object.fromEntries(leads.filter(l => l.name.startsWith('Testbolag')).map(l => [l.name.slice(10), [l.email, l.phone, l.scb_check?.reason ?? null]]))
+  const expected = {
+    2001: [EMAIL, PHONE, null], 2002: ['', '', 'advertising'], 2003: [EMAIL, '', 'channel'], 2004: ['', PHONE, 'channel'],
+    2005: ['', '', 'unverified'], 2006: ['', '', 'unverified'], 2007: ['', '', 'unverified'],
+  }
+  const list = async () => byName((await (await leadsRoute.GET(request('/api/leads', { cookie }))).json()).leads)
+  assert.deepEqual(await list(), expected)
+  // Detaljvy (PATCH-svaret), statusbyte och kontoexport följer samma regler
+  const patched = (await (await itemRoute.PATCH(request(`/api/leads/${ids[2002]}`, { method: 'PATCH', body: { notes: 'x', nextFollowUp: null }, cookie }), params(ids[2002]))).json()).lead
+  assert.deepEqual([patched.email, patched.phone], ['', ''])
+  const statused = (await (await statusRoute.PUT(request(`/api/leads/${ids[2003]}/status`, { method: 'PUT', body: { status: 'kontaktad' }, cookie }), params(ids[2003]))).json()).lead
+  assert.deepEqual([statused.email, statused.phone], [EMAIL, ''])
+  const exported = await (await exportRoute.POST(request('/api/account/export', { body: { password: 'säkert-lösenord-123' }, cookie }))).json()
+  assert.deepEqual(byName(exported.savedLeads), expected)
+
+  // Ogiltigt cfarNr i ett SCB-lead: döljs
+  await db.query(`UPDATE lead_contacts SET place_id = 'scb:abc' WHERE id = $1`, [ids[2001]])
+  assert.deepEqual((await list())['2001'], ['', '', 'unverified'])
+  await db.query(`UPDATE lead_contacts SET place_id = 'scb:2001' WHERE id = $1`, [ids[2001]])
+
+  // Tabellen saknas (migrering inte körd): allt från SCB döljs, inget fel
+  await db.query('ALTER TABLE scb_workplace_checks RENAME TO scb_workplace_checks_tmp')
+  try {
+    const res = await leadsRoute.GET(request('/api/leads', { cookie }))
+    assert.equal(res.status, 200)
+    assert.ok(Object.values(byName((await res.json()).leads)).every(([e, p, r]) => e === '' && p === '' && r === 'unverified'))
+  } finally {
+    await db.query('ALTER TABLE scb_workplace_checks_tmp RENAME TO scb_workplace_checks')
+  }
+
+  // GDPR-spärrlistan kan inte kontrolleras: allt döljs även med ospärrad SCB-status
+  const key = process.env.ZOLTRA_SUPPRESSION_KEY
+  delete process.env.ZOLTRA_SUPPRESSION_KEY
+  try {
+    const body = await (await leadsRoute.GET(request('/api/leads', { cookie }))).json()
+    assert.equal(body.contactsHidden, true)
+    assert.deepEqual(byName(body.leads)['2001'].slice(0, 2), ['', ''])
+  } finally {
+    process.env.ZOLTRA_SUPPRESSION_KEY = key
+  }
+
+  // Spärrstatus skapas bara av SCB:s eget svar i kontaktuppslaget
+  await db.query('DELETE FROM scb_workplace_checks WHERE cfar_nr = 1001')
+  await scb.getWorkplaceContact(1001)
+  assert.deepEqual((await db.query('SELECT reklam_code, telefon_code, epost_code, status FROM scb_workplace_checks WHERE cfar_nr = 1001')).rows,
+    [{ reklam_code: 1, telefon_code: 1, epost_code: 1, status: 'verified' }])
+  await scb.getWorkplaceContact(1004)
+  assert.equal((await db.query('SELECT reklam_code FROM scb_workplace_checks WHERE cfar_nr = 1004')).rows[0].reklam_code, 2, 'reklamspärr sparas')
+})
+
+test('sökhistorik från SCB: sparade kontakter döljs utan verifierad, aktuell spärrstatus', async () => {
+  const history = load<typeof import('@/lib/leadSearches')>('@/lib/leadSearches')
+  const uid = (await db.query<{ id: string }>('SELECT id FROM users WHERE email = $1', ['scb-sparr@example.se'])).rows[0].id
+  const result = (id: string) => ({ id, name: id, address: '', phone: '', email: null, website: '', rating: 0, reviewCount: 0, distanceKm: 0, sourceId: 'scb' })
+  const saved = process.env.ZOLTRA_SEARCH_HISTORY_UNVERIFIED
+  process.env.ZOLTRA_SEARCH_HISTORY_UNVERIFIED = '1'
+  try {
+  const searchId = await history.saveLeadSearch(uid, 'scb', { leadIndustry: 'kafé', searchCity: 'Göteborg', searchRadiusKm: 0, branches: [] } as never, '',
+    [result('scb:2001'), result('scb:2007')] as never)
+  assert.ok(searchId)
+  const contact = { contactStatus: 'loaded', phone: { value: '031-1', status: 'verified', source: 'scb' }, email: { value: 'a@sparr.example', status: 'verified', source: 'scb' } }
+  await history.saveSearchContact(uid, searchId, 'scb', 'scb:2001', contact)
+  await history.saveSearchContact(uid, searchId, 'scb', 'scb:2007', contact)
+  const loaded = await history.getLeadSearch(uid, searchId!)
+  const c = loaded!.contacts as Record<string, { phone: { value: unknown; status: string }; email: { value: unknown; status: string } }>
+  assert.deepEqual([c['scb:2001'].phone.value, c['scb:2001'].email.value], ['031-1', 'a@sparr.example'], 'ospärrat och aktuellt')
+  assert.deepEqual([c['scb:2007'].phone, c['scb:2007'].email], [{ value: null, status: 'unverified' }, { value: null, status: 'unverified' }])
+  const exported = (await history.exportLeadSearches(uid)).find(s => s.id === searchId)!
+  assert.equal((exported.contacts as typeof c)['scb:2007'].email.value, null, 'exporten maskas likadant')
+  } finally {
+    if (saved === undefined) delete process.env.ZOLTRA_SEARCH_HISTORY_UNVERIFIED; else process.env.ZOLTRA_SEARCH_HISTORY_UNVERIFIED = saved
+  }
+})
+
+// ─── Omkontroll av spärrar (lib/leads/scbRecheck.ts, /api/cron/scb-recheck) ─
+
+async function recheckSetup(saved: number[]) {
+  await db.query(`DELETE FROM lead_contacts WHERE place_id LIKE 'scb:%'`)
+  await db.query('DELETE FROM scb_workplace_checks')
+  await db.query(`DELETE FROM api_rate_limits WHERE key IN ('lock:scb-recheck', 'scb:slot')`)
+  const idOf = async (email: string) => (await db.query<{ id: string }>('SELECT id FROM users WHERE email = $1', [email])).rows[0].id
+  const uid = await idOf('scb-sparr@example.se')
+  const other = await idOf('scb-anna@example.se')
+  // Samma arbetsställe sparat av två användare ska bara kontrolleras en gång
+  const seen = new Set<number>()
+  for (const n of saved) {
+    await db.query(`INSERT INTO lead_contacts (user_id, name, email, place_id, source) VALUES ($1, $2, '', $3, 'scb')`, [seen.has(n) ? other : uid, `Lead ${n}`, `scb:${n}`])
+    seen.add(n)
+  }
+  await db.query(`INSERT INTO lead_contacts (user_id, name, email, place_id, source) VALUES ($1, 'Ogiltigt', '', 'scb:abc', 'scb')`, [uid])
+}
+const setCheck = (cfar: number, codes: [unknown, unknown, unknown], age: string, status = 'verified') => db.query(
+  `INSERT INTO scb_workplace_checks (cfar_nr, reklam_code, telefon_code, epost_code, status, checked_at) VALUES ($1, $2, $3, $4, $5, now() - $6::interval)`,
+  [cfar, ...codes, status, age])
+const checkRow = async (cfar: number) => (await db.query(
+  `SELECT reklam_code, telefon_code, epost_code, status, round(extract(epoch FROM now() - checked_at) / 86400) AS days FROM scb_workplace_checks WHERE cfar_nr = $1`, [cfar])).rows[0]
+
+test('omkontroll: cron-routen kräver CRON_SECRET och är spärrad i Production', async () => {
+  const route = load<typeof import('@/app/api/cron/scb-recheck/route')>('@/app/api/cron/scb-recheck/route')
+  const call = (auth?: string) => route.GET(new NextRequest(`${BASE}/api/cron/scb-recheck`, { headers: auth ? { authorization: auth } : {} }))
+  await recheckSetup([])
+  const saved = { CRON_SECRET: process.env.CRON_SECRET, VERCEL_ENV: process.env.VERCEL_ENV }
+  try {
+    delete process.env.CRON_SECRET
+    assert.equal((await call('Bearer ')).status, 401, 'utan hemlighet nekas alla')
+    assert.equal((await call()).status, 401)
+    process.env.CRON_SECRET = 'test-cron-hemlighet'
+    assert.equal((await call('Bearer fel')).status, 401)
+    assert.equal((await call('test-cron-hemlighet')).status, 401)
+    process.env.VERCEL_ENV = 'production'
+    assert.equal((await call('Bearer test-cron-hemlighet')).status, 404, 'inte aktiverad i Production')
+    process.env.VERCEL_ENV = 'preview'
+    const ok = await call('Bearer test-cron-hemlighet')
+    assert.equal(ok.status, 200)
+    assert.deepEqual(await ok.json(), { checked: 0, failed: 0, staleOver10Days: 0, stoppedEarly: false })
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v
+  }
+})
+
+test('omkontroll: unika sparade arbetsställen, saknad status först; koder utan /full; 404 ger not_found; aktuella hoppas över', async () => {
+  const recheck = load<typeof import('@/lib/leads/scbRecheck')>('@/lib/leads/scbRecheck')
+  await recheckSetup([1001, 1001, 1004, 9999, 1002, 1006, 1003])
+  await setCheck(1002, [1, 1, 1], '2 days')  // aktuell: kontrolleras inte
+  await setCheck(1006, [2, 2, 2], '8 days')  // äldre än 7 dagar: kontrolleras om
+  const result = await recheck.recheckScbWorkplaces()
+  assert.deepEqual(result, { checked: 5, failed: 0, staleOver10Days: 0, stoppedEarly: false })
+  const lookups = fetchCalls.filter(u => u.includes('/arbetsstallen/') && !u.includes('/kommun/'))
+  assert.deepEqual(lookups.map(u => u.slice(u.indexOf('/arbetsstallen/'))).sort(),
+    ['/arbetsstallen/1001', '/arbetsstallen/1003', '/arbetsstallen/1004', '/arbetsstallen/1006', '/arbetsstallen/9999'], 'en gång per arbetsställe, aldrig /full')
+  assert.deepEqual(await checkRow(1001), { reklam_code: 1, telefon_code: 1, epost_code: 1, status: 'verified', days: '0' })
+  assert.equal((await checkRow(1004)).reklam_code, 2)
+  assert.equal((await checkRow(1006)).reklam_code, 1, 'ny verifierad status ersätter den gamla')
+  assert.equal((await checkRow(1003)).status, 'not_found', 'enskild näringsidkare: inga uppgifter')
+  assert.equal((await checkRow(9999)).status, 'not_found')
+  assert.equal((await checkRow(1002)).days, '2', 'aktuell kontroll lämnas orörd')
+})
+
+test('omkontroll: fel och 429 behåller tidigare status och tidpunkt; 429 avbryter; eftersläpning räknas', async () => {
+  const recheck = load<typeof import('@/lib/leads/scbRecheck')>('@/lib/leads/scbRecheck')
+  await recheckSetup([1001, 1002, 1005])
+  await setCheck(1001, [1, 1, 1], '12 days')
+  await setCheck(1005, [1, 1, 1], '9 days')
+  // 1002 saknar status: kontrolleras först, och SCB svarar 500
+  override = path => (path === '/arbetsstallen/1002' ? jsonResponse({ title: 'Fel' }, 500)
+    : path === '/arbetsstallen/1001' ? new Response('{}', { status: 429, headers: { 'Retry-After': '1' } }) : undefined)
+  const result = await recheck.recheckScbWorkplaces()
+  assert.equal(result.failed, 2)
+  assert.equal(result.checked, 0)
+  assert.equal(result.stoppedEarly, true, '429 avbryter körningen')
+  assert.equal(await checkRow(1002), undefined, 'inget sparat vid fel')
+  assert.deepEqual(await checkRow(1001), { reklam_code: 1, telefon_code: 1, epost_code: 1, status: 'verified', days: '12' }, 'tidigare status och tidpunkt behålls')
+  assert.equal((await checkRow(1005)).days, '9', 'inte kontrollerad efter 429')
+  assert.equal(result.staleOver10Days, 2, '1002 (ingen status) och 1001 (12 dagar)')
+  await db.query(`DELETE FROM api_rate_limits WHERE key = 'scb:slot'`)
+
+  // Tidsgräns i uppslaget: räknas som fel, inget ändras
+  override = path => (path.startsWith('/arbetsstallen/') ? Promise.reject(Object.assign(new Error('timeout'), { name: 'TimeoutError' })) : undefined)
+  const timeout = await recheck.recheckScbWorkplaces()
+  assert.equal(timeout.checked, 0)
+  assert.equal((await checkRow(1001)).days, '12')
+})
+
+test('omkontroll: en körning i taget, tidsbudget och gemensam takt mot SCB', async () => {
+  const recheck = load<typeof import('@/lib/leads/scbRecheck')>('@/lib/leads/scbRecheck')
+  await recheckSetup([1001, 1002, 1003])
+  // Pågående körning (färskt lås): ingen ny körning och inga SCB-anrop
+  await db.query(`INSERT INTO api_rate_limits (key, window_start, count) VALUES ('lock:scb-recheck', now(), 1)`)
+  resetFetchCalls()
+  const busy = await recheck.recheckScbWorkplaces()
+  assert.equal(busy.busy, true)
+  assert.equal(fetchCalls.length, 0)
+  // Ett utgånget lås (äldre än budgeten) tas över
+  await db.query(`UPDATE api_rate_limits SET window_start = now() - interval '1 hour' WHERE key = 'lock:scb-recheck'`)
+  // Ingen tid kvar i budgeten: inga uppslag startas
+  const noTime = await recheck.recheckScbWorkplaces({ budgetMs: 0 })
+  assert.deepEqual([noTime.checked, noTime.stoppedEarly, noTime.busy], [0, true, undefined])
+  assert.equal((await db.query(`SELECT 1 FROM api_rate_limits WHERE key = 'lock:scb-recheck'`)).rows.length, 0, 'låset släpps')
+  // Den gemensamma kön (ett anrop per intervall) gäller även omkontrollen
+  const interval = process.env.ZOLTRA_SCB_MIN_INTERVAL_MS
+  process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = '150'
+  scb.clearScbCache()
+  try {
+    const started = Date.now()
+    const timed = await recheck.recheckScbWorkplaces()
+    assert.equal(timed.checked, 3)
+    assert.ok(Date.now() - started >= 280, 'minst två intervall mellan tre anrop')
+  } finally {
+    process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = interval
+    scb.clearScbCache()
+  }
+})
+
+test('Production: SCB är enda företagskälla – Google Places och okonfigurerad källa godtas inte', () => {
+  const saved = { VERCEL_ENV: process.env.VERCEL_ENV, ZOLTRA_LEAD_SOURCE: process.env.ZOLTRA_LEAD_SOURCE }
+  try {
+    process.env.VERCEL_ENV = 'production'
+    process.env.ZOLTRA_LEAD_SOURCE = 'google_places'
+    assert.equal(sources.activeLeadSource(), null)
+    process.env.ZOLTRA_LEAD_SOURCE = 'scb'
+    assert.equal(sources.activeLeadSource(), 'scb')
+    process.env.VERCEL_ENV = 'preview'
+    process.env.ZOLTRA_LEAD_SOURCE = 'google_places'
+    assert.equal(sources.activeLeadSource(), 'google_places', 'Preview och lokalt oförändrat')
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v
+  }
 })
 
 test('enskilda näringsidkare känns igen på personnummerformat', () => {
@@ -419,6 +988,421 @@ test('SNI-matchning: kontrollerade synonymer först, inga vårdkoder för bageri
   assert.equal(fetchCalls.filter(u => u.endsWith('/kodtabeller/naringsgrenkoder')).length, 1, 'kodtabellen hämtas en gång (cachas)')
 })
 
+// Klartexter ur SCB:s SNI 2025-struktur (scb.se/sni2025, hämtad 9 november 2026) för de nya synonymerna och för
+// "kontor"-koder som aldrig får föreslås bara utifrån ordet kontor
+const SNI_2025 = [
+  ...REAL_SNI,
+  { kod: '25530', klartext: 'Metallegoarbeten' },
+  { kod: '28230', klartext: 'Tillverkning av kontorsmaskiner och kontorsutrustning, utom datorer och kringutrustning' },
+  { kod: '31001', klartext: 'Tillverkning av kontors- och butiksmöbler' },
+  { kod: '41000', klartext: 'Byggande av bostadshus och andra byggnader' },
+  { kod: '43320', klartext: 'Byggnadssnickeriarbeten' },
+  { kod: '43999', klartext: 'Annan övrig specialiserad bygg- och anläggningsverksamhet' },
+  { kod: '46472', klartext: 'Partihandel med kontorsmöbler' },
+  { kod: '56300', klartext: 'Barverksamhet' },
+  { kod: '68201', klartext: 'Uthyrning och förvaltning av egna eller arrenderade bostäder' },
+  { kod: '68202', klartext: 'Uthyrning och förvaltning av egna eller arrenderade industrilokaler' },
+  { kod: '68203', klartext: 'Uthyrning och förvaltning av egna eller arrenderade, andra lokaler' },
+  { kod: '68204', klartext: 'Förvaltning i bostadsrättsföreningar' },
+  { kod: '68209', klartext: 'Övrig förvaltning av egna eller arrenderade fastigheter' },
+  { kod: '68320', klartext: 'Fastighetsförvaltning på uppdrag' },
+  { kod: '69101', klartext: 'Advokatbyråverksamhet' },
+  { kod: '69102', klartext: 'Juridiska byråers verksamhet m.m.' },
+  { kod: '70100', klartext: 'Verksamheter som utövas av huvudkontor' },
+  { kod: '77330', klartext: 'Uthyrning och leasing av kontorsmaskiner, kontorsutrustning och datorer' },
+  { kod: '81210', klartext: 'Lokalvård' },
+  { kod: '81221', klartext: 'Rengöring av byggnader' },
+  { kod: '82100', klartext: 'Kontorstjänster' },
+  { kod: '95312', klartext: 'Plåt-, lack- och glasreparationer på motorfordon utom motorcyklar' },
+  { kod: '96210', klartext: 'Frisörer och barberare' },
+]
+
+test('SNI-matchning: synonymer i längre beskrivningar, pluralformer och nya verifierade branscher', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_2025)) : undefined)
+  const codes = async (terms: string[]) => (await scb.findNaringsgrenar(terms)).map(b => b.kod + (b.optional ? '?' : ''))
+  const cases: [string, string[]][] = [
+    ['små byggföretag', ['41000', '43320', '43999']],
+    ['lokala restauranger', ['56110', '56120']],
+    ['Restauranger i centrum', ['56110', '56120']],
+    ['pizzeria', ['56110']],
+    ['pizzerior', ['56110']],
+    ['frisörsalonger', ['96210']],
+    ['bilverkstäder', ['95311', '95312']],
+    ['bilverkstad', ['95311', '95312']],
+    ['mekanisk verkstad', ['25530']],
+    ['mekaniska verkstäder', ['25530']],
+    ['fastighetsbolag', ['68201', '68202', '68203']],
+    ['bostadsrättsföreningar', ['68204']],
+    ['advokatbyråer', ['69101', '69102']],
+    ['IT-konsulter', []], // 62100/62201 finns inte i testtabellen: bara koder som finns i SCB:s tabell används
+    // Synonymer och böjningsformer från testpersonens feedback
+    ['restaurang', ['56110', '56120']],
+    ['restaurangerna', ['56110', '56120']],
+    ['restaurang-', ['56110', '56120']], // "restaurang- och caféföretag" delas till "restaurang-"
+    ['restaurant', ['56110', '56120']],
+    ['restauranter', ['56110', '56120']],
+    ['krog', ['56110', '56120']],
+    ['krogar', ['56110', '56120']],
+    ['pizzerian', ['56110']],
+    ['pizzeriorna', ['56110']],
+    ['café', ['56110']],
+    ['kafé', ['56110']],
+    ['kaféet', ['56110']],
+    ['Caféet', ['56110']],
+    ['kaféerna', ['56110']],
+    ['bar', ['56300']],
+    ['bygg-', ['41000', '43320', '43999']],
+    // Inga nya delordsträffar eller fritextträffar
+    ['restaurangkedja', []],
+    ['krogshow', []],
+    ['pizza', []],
+    ['catering', []], // väntar på verifierade koder
+  ]
+  for (const [term, expected] of cases) assert.deepEqual(await codes([term]), expected, term)
+  // Fritext som tidigare: fastighetsförvaltning hittas i klartexten (förvald, inga synonymer i sökningen)
+  assert.deepEqual(await codes(['fastighetsförvaltning']), ['68320'])
+})
+
+// Alla koder i synonymlistan (övriga med neutral klartext), så att stavningsförslagen prövas mot alla synonymer
+const ALL_SYNONYM_CODES = ['10710', '47241', '96210', '96220', '95311', '95312', '25530', '86230', '81210', '81221', '81230',
+  '41000', '43320', '43999', '69201', '68310', '68201', '68202', '68203', '68204', '69101', '69102', '55101', '55103', '93130',
+  '43210', '43229', '43341', '47111', '47112', '47761', '62100', '62201', '73111', '49410', '56110', '56120', '56300']
+const SNI_ALL = [...SNI_2025, ...ALL_SYNONYM_CODES.filter(kod => !SNI_2025.some(r => r.kod === kod)).map(kod => ({ kod, klartext: `Testbransch ${kod}` }))]
+
+test('SNI-matchning: stavfel ger "Menade du" men aldrig en bransch utan bekräftelse', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_ALL)) : undefined)
+  const interpret = (terms: string[]) => scb.interpretNaringsgrenar(terms)
+
+  // Troliga stavfel: ett förslag, inga branscher och ingen automatisk korrigering
+  for (const [term, suggestion] of [['resturang', 'restaurang'], ['restarang', 'restaurang'], ['Resturanger', 'restaurang'],
+    ['restuarang', 'restaurang'], ['lokala resturanger', 'restaurang'], ['pizzzeria', 'pizzeria'], ['frisörsallong', 'frisörsalong'],
+    ['elektiker', 'elektriker'], ['redovisningsbyra', 'redovisningsbyrå'], ['rörmockare', 'rörmokare'], ['tandläkre', 'tandläkare']]) {
+    const r = await interpret([term])
+    assert.deepEqual(r.branches, [], term)
+    assert.deepEqual([r.terms[0].status, r.terms[0].suggestions, r.terms[0].note], ['typo', [suggestion], `Menade du: ${suggestion}?`], term)
+  }
+  // Korrekta ord fungerar som tidigare, utan förslag
+  for (const term of ['restaurang', 'restauranger', 'pizzeria', 'kafé', 'bageri', 'frisör', 'elektriker']) {
+    const r = await interpret([term])
+    assert.equal(r.terms[0].status, 'matched', term)
+    assert.equal(r.terms[0].suggestions, undefined, term)
+  }
+  // Flera branscher: de korrekta används, stavfelet föreslås men används inte
+  const multi = await interpret(['bageri', 'resturang', 'frisör'])
+  assert.deepEqual(multi.branches.map(b => b.kod), ['10710', '47241', '96210'])
+  assert.deepEqual(multi.terms.map(t => [t.status, t.suggestions]), [['matched', undefined], ['typo', ['restaurang']], ['matched', undefined]])
+
+  // Lika nära två olika branscher: båda visas som alternativ, ingen väljs
+  const two = await interpret(['mälare'])
+  assert.deepEqual([two.branches, two.terms[0].suggestions, two.terms[0].note], [[], ['mäklare', 'målare'], 'Menade du: mäklare eller målare?'])
+
+  // Osäkra ord, korta ord och ord som ligger nära en annan bransch ger inget förslag (ingen gissning)
+  for (const term of ['rest', 'resto', 'restaurangkedja', 'fiska', 'hotel', 'bagare', 'målning', 'mäklarfirma', 'städning',
+    'bilar', 'kafferosteri', 'xyzabc', 'gymnasium', 'florister', 'byggare', 'redovisare', 'konsult', 'ekonomi', 'it-support']) {
+    const r = await interpret([term])
+    assert.ok(!r.terms[0].suggestions, `${term}: ${r.terms[0].suggestions}`)
+    assert.ok(!r.branches.some(b => !b.optional && r.terms[0].status === 'typo'), term)
+  }
+  // Förslaget bekräftas genom att sökordet byts ut och tolkas på nytt som ett vanligt sökord
+  const fixed = replaceTerm(multi.terms, 'resturang', 'restaurang')
+  assert.equal(fixed, 'bageri, restaurang, frisör')
+  assert.deepEqual((await interpret(fixed.split(', '))).branches.map(b => b.kod), ['10710', '47241', '56110', '56120', '96210'])
+})
+
+test('SCB-sökning: ett stavfel ger "Menade du" och kostar inget', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_ALL)) : undefined)
+  scb.clearScbCache()
+  const cookie = await createVerifiedUser(authRoute, 'scb-stavfel@example.se')
+  const branches = load<typeof BranchesRoute>('@/app/api/find-leads/branches/route').GET
+  const res = await findLeads(request('/api/find-leads', { body: { ...SEARCH, leadIndustry: 'resturang' }, cookie }))
+  assert.equal(res.status, 400)
+  assert.match((await res.json()).error, /Menade du "restaurang"\? Ändra sökordet/)
+  assert.equal(await creditsUsed('scb-stavfel@example.se'), 0)
+  const preview = await (await branches(request('/api/find-leads/branches?q=resturang', { cookie }))).json()
+  assert.deepEqual([preview.branches, preview.terms[0].status, preview.terms[0].suggestions], [[], 'typo', ['restaurang']])
+  scb.clearScbCache()
+})
+
+test('SNI-matchning: kontor, tvetydiga och breda ord blir ingen förvald bransch och förklaras', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_2025)) : undefined)
+  const interpret = (terms: string[]) => scb.interpretNaringsgrenar(terms)
+  const codes = async (terms: string[]) => (await interpret(terms)).branches.map(b => b.kod + (b.optional ? '?' : ''))
+
+  // "kontor" är en arbetsplatstyp: inga kontorsmaskiner, kontorsmöbler, kontorstjänster eller fastighetskoder
+  for (const term of ['kontor', 'kontoren', 'Kontor']) {
+    const r = await interpret([term])
+    assert.deepEqual(r.branches, [], term)
+    assert.equal(r.terms[0].status, 'workplace')
+    assert.match(r.terms[0].note ?? '', /typ av arbetsplats/)
+  }
+  const mixed = await interpret(['restauranger', 'kaféer', 'kontor'])
+  assert.deepEqual(mixed.branches.map(b => b.kod), ['56110', '56120'])
+  assert.deepEqual(mixed.terms.map(t => [t.term, t.status]), [['restauranger', 'matched'], ['kaféer', 'matched'], ['kontor', 'workplace']])
+
+  // "verkstad" är tvetydigt: både bilverkstad och mekanisk verkstad föreslås, ingen är förvald
+  for (const term of ['verkstad', 'verkstäder']) {
+    assert.deepEqual(await codes([term]), ['95311?', '95312?', '25530?'], term)
+    assert.equal((await interpret([term])).terms[0].status, 'ambiguous')
+  }
+  // Breda ord och allmänna ord (tillverkningsindustri ger bara valbara exempel, inga förvalda koder)
+  for (const term of ['tillverkningsindustri', 'hantverkare i regionen', 'service']) {
+    const r = await interpret([term])
+    assert.ok(r.branches.every(b => b.optional), term)
+    assert.equal(r.terms[0].status, 'broad', term)
+  }
+  // Okänt ord och ord som inte fick plats bland högst 5 branscher
+  assert.equal((await interpret(['zzzbransch'])).terms[0].status, 'unmatched')
+  const full = await interpret(['byggföretag', 'bageri', 'frisör'])
+  assert.deepEqual(full.branches.map(b => b.kod), ['41000', '43320', '43999', '10710', '47241'])
+  assert.deepEqual(full.terms[2], { term: 'frisör', status: 'unmatched', codes: [], note: 'Högst 5 branscher per sökning – ta bort ett annat sökord för att få med detta.' })
+})
+
+// Metallkoder ur SCB:s SNI 2025-register, för breda tillverkningsord och metallbearbetning
+const SNI_METAL = [
+  ...SNI_ALL,
+  { kod: '25400', klartext: 'Smidning och formning av metall och pulvermetallurgi' },
+  { kod: '25510', klartext: 'Beläggning och överdragning av metall' },
+]
+
+test('SNI-matchning: breda tillverkningsord förklaras och ger bara valbara exempel', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_METAL)) : undefined)
+  const interpret = (terms: string[]) => scb.interpretNaringsgrenar(terms)
+  for (const term of ['tillverkningsföretag', 'tillverkningsföretagen', 'tillverkningsindustri', 'tillverkning', 'tillverkare',
+    'industriföretag', 'industri', 'industrier']) {
+    const r = await interpret([term])
+    assert.equal(r.terms[0].status, 'broad', term)
+    assert.match(r.terms[0].note ?? '', /Vilken typ av tillverkning söker du\?/, term)
+    // Aldrig de första "Tillverkning av …"-koderna ur registret, bara verifierade exempel som inte är förvalda
+    assert.deepEqual(r.branches.map(b => b.kod + (b.optional ? '?' : '')), ['25400?', '25510?', '25530?', '10710?'], term)
+  }
+  // "tillverkning av …" söks som tidigare mot klartexten
+  assert.deepEqual((await interpret(['tillverkning av kontorsmaskiner'])).branches.map(b => b.kod), ['28230'])
+})
+
+test('SNI-matchning: metallbearbetning visar relevanta metallbranscher som alternativ', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_METAL)) : undefined)
+  const interpret = (terms: string[]) => scb.interpretNaringsgrenar(terms)
+  const codes = async (terms: string[]) => (await interpret(terms)).branches.map(b => b.kod + (b.optional ? '?' : ''))
+  for (const term of ['metallbearbetning', 'Metallbearbetning']) {
+    const r = await interpret([term])
+    assert.equal(r.terms[0].status, 'ambiguous', term)
+    assert.deepEqual(r.branches.map(b => b.kod + (b.optional ? '?' : '')), ['25400?', '25510?', '25530?'], term)
+  }
+  // Mekanisk verkstad är oförändrat förvald
+  assert.deepEqual(await codes(['mekanisk verkstad']), ['25530'])
+  // Flera branscher: restaurangkoderna förvalda, metallbranscherna valbara
+  assert.deepEqual(await codes(['restaurang', 'metallbearbetning']), ['56110', '56120', '25400?', '25510?', '25530?'])
+  // Bara koder som finns i appens kodtabell visas
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_ALL)) : undefined)
+  scb.clearScbCache()
+  assert.deepEqual(await codes(['metallbearbetning']), ['25530?'])
+  scb.clearScbCache()
+})
+
+test('SNI-matchning: upp till tre stavfel i långa ord, restriktivt för korta ord', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_METAL)) : undefined)
+  scb.clearScbCache()
+  const interpret = (terms: string[]) => scb.interpretNaringsgrenar(terms)
+  for (const [term, suggestion] of [
+    ['metallbearbeting', 'metallbearbetning'], // ett fel
+    ['metalbearbeting', 'metallbearbetning'], // två fel
+    ['metalbaerbeting', 'metallbearbetning'], // tre fel (borttagning, omkastning, borttagning)
+    ['tillverkningsföretg', 'tillverkningsföretag'],
+    ['tilverkningsföretg', 'tillverkningsföretag'],
+    ['tilverknigsföretg', 'tillverkningsföretag'],
+    ['redovisnigsbyra', 'redovisningsbyrå'],
+    ['redvisnigsbyra', 'redovisningsbyrå'],
+    ['metallegoarbten', 'metallegoarbeten'], // ord ur SCB:s klartext
+  ]) {
+    const r = await interpret([term])
+    assert.deepEqual(r.branches, [], term)
+    assert.deepEqual([r.terms[0].status, r.terms[0].suggestions], ['typo', [suggestion]], term)
+  }
+  // Korta ord: högst ett fel, och ord under fem tecken får inga förslag
+  for (const term of ['brgri', 'restrng', 'bgri', 'krpg', 'tillverkxyzabcq', 'metallxyzbearb']) {
+    assert.ok(!(await interpret([term])).terms[0].suggestions, term)
+  }
+  // Efter bekräftelsen tolkas förslaget som ett vanligt sökord: metallbranscherna visas som val
+  const typo = await interpret(['metallbearbeting', 'byggföretag'])
+  assert.deepEqual(typo.branches.map(b => b.kod), ['41000', '43320', '43999'])
+  const fixed = replaceTerm(typo.terms, 'metallbearbeting', 'metallbearbetning')
+  assert.equal(fixed, 'metallbearbetning, byggföretag')
+  const after = await interpret(fixed.split(', '))
+  assert.deepEqual(after.branches.map(b => b.kod + (b.optional ? '?' : '')), ['41000', '43320', '43999', '25400?', '25510?'])
+  // Ord ur klartexten söks som fritext efter bekräftelsen
+  assert.deepEqual((await interpret(['metallegoarbeten'])).branches.map(b => b.kod), ['25530'])
+  // Befintliga branscher oförändrade
+  for (const [term, expected] of [['restaurang', ['56110', '56120']], ['byggföretag', ['41000', '43320', '43999']], ['redovisningsbyrå', ['69201']]] as const) {
+    assert.deepEqual((await interpret([term])).branches.map(b => b.kod), expected, term)
+  }
+  scb.clearScbCache()
+})
+
+test('SCB-sökning: breda ord, metallbearbetning och stavfel kostar inga krediter', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_METAL)) : undefined)
+  scb.clearScbCache()
+  const cookie = await createVerifiedUser(authRoute, 'scb-tillverkning@example.se')
+  for (const [term, error] of [['tillverkningsföretag', /Prova ett annat ord/], ['metallbearbetning', /Prova ett annat ord/],
+    ['metallbearbeting', /Menade du "metallbearbetning"\?/]] as const) {
+    const res = await findLeads(request('/api/find-leads', { body: { ...SEARCH, leadIndustry: term }, cookie }))
+    assert.equal(res.status, 400, term)
+    assert.match((await res.json()).error, error, term)
+  }
+  assert.equal(await creditsUsed('scb-tillverkning@example.se'), 0)
+  scb.clearScbCache()
+})
+
+// Målgruppsbeskrivningen ("Vilka kunder vill du nå?") ger bara kontrollerade branschord som valbara förslag
+const LONG_IT_AUDIENCE = 'IT-konsultföretag, mjukvaruföretag och IT-tjänsteleverantörer som vill öka sin försäljning, hitta nya kunder och utveckla sin marknadsföring.'
+const SNI_ENERGY = [...SNI_ALL, { kod: '35300', klartext: 'Försörjning av värme och kyla' }]
+
+test('målgrupp → branschförslag: bara kontrollerade branschord, aldrig lösryckta ord eller orelaterade koder', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_ENERGY)) : undefined)
+  scb.clearScbCache()
+  const cases: [string, string[]][] = [
+    [LONG_IT_AUDIENCE, ['it-konsult']],
+    ['IT-konsultföretag och mjukvaruföretag', ['it-konsult']],
+    ['Redovisningsbyråer och ekonomikonsulter', ['redovisningsbyrå']],
+    ['Restauranger och kaféer', ['restaurang', 'kafé']],
+    ['Byggföretag och elektriker', ['byggföretag', 'elektriker']],
+    ['Mekaniska verkstäder i regionen', ['mekanisk verkstad']],
+    ['Små och medelstora företag som vill öka sin försäljning, försörjning och marknadsföring', []],
+    ['', []],
+  ]
+  for (const [audience, expected] of cases) assert.deepEqual(await scb.audienceIndustries(audience), expected, audience)
+  // Varje förslag tolkas som en vanlig bransch när användaren väljer det
+  const picked = await scb.interpretNaringsgrenar(['it-konsult', 'redovisningsbyrå', 'kafé'])
+  assert.deepEqual(picked.terms.map(t => t.status), ['matched', 'matched', 'matched'])
+  assert.deepEqual(picked.branches.map(b => b.kod), ['62100', '62201', '69201', '56110'])
+
+  // Vanliga ord i branschfältet ger ingen energiförsörjning: inget stavningsförslag och ingen kod
+  for (const term of ['försäljning', 'marknadsföring', 'hitta nya kunder', 'utveckla sin marknadsföring']) {
+    const r = await scb.interpretNaringsgrenar([term])
+    assert.ok(!r.branches.some(b => b.kod === '35300'), term)
+    assert.ok(!(r.terms[0].suggestions ?? []).includes('försörjning'), term)
+  }
+  // Stavfel i kontrollerade branschord fungerar som tidigare
+  assert.deepEqual((await scb.interpretNaringsgrenar(['metallbearbeting'])).terms[0].suggestions, ['metallbearbetning'])
+  assert.deepEqual((await scb.interpretNaringsgrenar(['resturang'])).terms[0].suggestions, ['restaurang'])
+  scb.clearScbCache()
+})
+
+test('målgrupp i förhandsvisning och sökning: bara förslag, ingen tolkning eller sökning av beskrivningen', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_ENERGY)) : undefined)
+  scb.clearScbCache()
+  const email = 'scb-malgrupp@example.se'
+  const cookie = await createVerifiedUser(authRoute, email)
+  const branches = load<typeof BranchesRoute>('@/app/api/find-leads/branches/route').GET
+  const audience = encodeURIComponent(LONG_IT_AUDIENCE)
+  // Tomt branschfält: inga branscher och inga tolkade ord, bara förslagen
+  const empty = await (await branches(request(`/api/find-leads/branches?q=&audience=${audience}`, { cookie }))).json()
+  assert.deepEqual([empty.branches, empty.terms, empty.suggestions], [[], [], ['it-konsult']])
+  // Egna branschord tolkas som tidigare; målgruppen påverkar inte tolkningen
+  const own = await (await branches(request(`/api/find-leads/branches?q=restaurang&audience=${audience}`, { cookie }))).json()
+  assert.deepEqual(own.branches.map((b: { kod: string }) => b.kod), ['56110', '56120'])
+  assert.deepEqual(own.terms.map((t: { term: string }) => t.term), ['restaurang'])
+  assert.deepEqual(own.suggestions, ['it-konsult'])
+  // Sökning utan egna branscher: målgruppen används inte som sökord, inget dras
+  const res = await findLeads(request('/api/find-leads', { body: { ...SEARCH, leadIndustry: '', targetAudience: LONG_IT_AUDIENCE }, cookie }))
+  assert.equal(res.status, 400)
+  assert.equal((await res.json()).error, 'Ange vilka branscher du vill söka efter.')
+  assert.deepEqual(await usageOf(email), { credits: 0, searches: 0 })
+  scb.clearScbCache()
+})
+
+test('steg 2 i sidan: branschfältet fylls aldrig från målgruppen, förslagen läggs till utan att skriva över', () => {
+  const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
+  assert.doesNotMatch(page, /suggestIndustries/)
+  const toLeads = page.slice(page.indexOf('const goToLeads'), page.indexOf("setActiveTab('leads')", page.indexOf('const goToLeads')))
+  assert.doesNotMatch(toLeads, /leadIndustry/, 'branschfältet rörs inte vid steg 2')
+  // Ett förslag läggs till efter användarens egna ord
+  assert.match(page, /leadIndustry: prev\.leadIndustry\.trim\(\) \? `\$\{prev\.leadIndustry\.trim\(\)\.replace\(\/,\$\/, ''\)\}, \$\{s\}` : s/)
+  assert.match(page, /Förslag utifrån din målgrupp/)
+})
+
+test('SNI-matchning: inga lösa delord och inga vårdkoder i längre beskrivningar', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_2025)) : undefined)
+  const codes = async (terms: string[]) => (await scb.findNaringsgrenar(terms)).map(b => b.kod)
+  // Synonymer bara som hela ord: "bar" i barnfamiljer, "bygg" i bygghandel, "it" i "kvalitet", "fik" i "trafik"
+  assert.deepEqual(await codes(['barnfamiljer']), [])
+  assert.ok(!(await codes(['bygghandel'])).includes('41000'))
+  assert.deepEqual(await codes(['kvalitetsföretag']), [])
+  assert.deepEqual(await codes(['trafikskolor']), [])
+  // Bagerier och kaféer i längre beskrivningar ger inga boenden med särskild service
+  for (const term of ['små bagerier med service', 'kaféer och service', 'lokala bagerier']) {
+    const result = await codes([term])
+    assert.ok(result.length > 0 && result.every(k => !k.startsWith('87')), `${term}: ${result.join(',')}`)
+  }
+  // Ett tvetydigt ord får inte ge bilverkstäder som förvalda koder i sökningen
+  const cookie = await createVerifiedUser(authRoute, 'scb-sni-verkstad@example.se')
+  const res = await findLeads(request('/api/find-leads', { body: { ...SEARCH, leadIndustry: 'verkstäder' }, cookie }))
+  assert.equal(res.status, 400)
+  assert.equal(await creditsUsed('scb-sni-verkstad@example.se'), 0)
+})
+
+test('SNI-förhandsvisning: visar ord som inte blev en bransch och kräver godkännande för en delvis tolkad sökning', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'scb-sni-terms@example.se')
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_2025)) : undefined)
+  const branches = load<typeof BranchesRoute>('@/app/api/find-leads/branches/route').GET
+  const p = await (await branches(request(`/api/find-leads/branches?q=${encodeURIComponent('restauranger, kontor och verkstäder')}`, { cookie }))).json()
+  assert.deepEqual(p.branches.map((b: { kod: string; optional?: boolean }) => [b.kod, b.optional ?? false]),
+    [['56110', false], ['56120', false], ['95311', true], ['95312', true], ['25530', true]])
+  assert.deepEqual(p.terms.map((t: { term: string; status: string }) => [t.term, t.status]), [['restauranger', 'matched'], ['kontor', 'workplace'], ['verkstäder', 'ambiguous']])
+
+  // Förvalt: bara restaurangkoderna; kontor och verkstäder visas som ej tolkade och en kryssruta krävs
+  const excluded = new Set(['95311', '95312', '25530'])
+  assert.deepEqual(unresolvedTerms(p.terms, excluded).map(t => t.term), ['kontor', 'verkstäder'])
+  const html = (confirmPartial: boolean) => renderToStaticMarkup(createElement(BranchPreview, {
+    branches: p.branches, terms: p.terms, excluded, onToggle: () => {}, confirmPartial, onConfirmPartial: () => {} }))
+  const text = html(false).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+  assert.match(text, /Det här ingår inte i sökningen/)
+  assert.match(text, /&quot;kontor&quot; – Kontor är en typ av arbetsplats/)
+  // Tvetydiga ord med valbara branscher förklaras neutralt, inte i varningen
+  assert.match(text, /Verkstäder omfattar flera branscher\. Markera de verksamheter du vill hitta\./)
+  assert.doesNotMatch(text, /&quot;verkstäder&quot; –/)
+  assert.match(text, /Sök ändå, bara på de valda branscherna/)
+  // Väljer användaren en verkstadsbransch är ordet tolkat
+  assert.deepEqual(unresolvedTerms(p.terms, new Set(['95311', '95312'])).map(t => t.term), ['kontor'])
+  // Allt tolkat: ingen varning
+  assert.deepEqual(unresolvedTerms([{ term: 'bageri', status: 'matched', codes: ['10710'] }], new Set()), [])
+  // Sökningen stoppas i appen tills användaren godkänt (kontrolleras före anropet som drar krediter)
+  const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
+  const gate = page.indexOf('unresolvedTerms(branchTerms, excludedSni).length && !confirmPartial')
+  assert.ok(gate > 0 && gate < page.indexOf("fetch('/api/find-leads', {"), 'godkännandet kontrolleras före sökanropet')
+})
+
+test('SNI-förhandsvisning: breda ord med valbara branscher visas neutralt, utan varning och utan förval', async () => {
+  override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(SNI_METAL)) : undefined)
+  scb.clearScbCache()
+  const render = (r: Awaited<ReturnType<typeof scb.interpretNaringsgrenar>>, excluded: Set<string>) => renderToStaticMarkup(createElement(BranchPreview, {
+    branches: r.branches, terms: r.terms, excluded, onToggle: () => {}, confirmPartial: false, onConfirmPartial: () => {} }))
+    .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+  for (const [term, label] of [['metallbearbetning', 'Metallbearbetning'], ['tillverkningsföretag', 'Tillverkningsföretag'], ['industri', 'Industri']]) {
+    const r = await scb.interpretNaringsgrenar([term])
+    const excluded = defaultExcludedSni(r.branches)
+    assert.ok(r.branches.length > 0 && r.branches.every(b => excluded.has(b.kod)), `${term}: inget förvalt`)
+    const text = render(r, excluded)
+    assert.match(text, new RegExp(`${label} omfattar flera branscher\\. Markera de verksamheter du vill hitta\\.`), term)
+    assert.match(text, /markera de som passar/, term)
+    assert.doesNotMatch(text, /Det här ingår inte i sökningen/, term)
+  }
+  // Ord som inte kan kopplas till en bransch ger fortfarande ett tydligt besked
+  const unknown = await scb.interpretNaringsgrenar(['zzzbransch'])
+  assert.match(render(unknown, new Set()), /Ingen bransch i SCB:s register matchar/)
+  const mixed = await scb.interpretNaringsgrenar(['restaurang', 'zzzbransch'])
+  assert.match(render(mixed, new Set()), /Det här ingår inte i sökningen.*zzzbransch/)
+  scb.clearScbCache()
+})
+
+test('företagsprofil: "Vilka kunder vill du nå?" är ett flerradigt fält som "Vad säljer du?"', () => {
+  const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
+  const field = page.slice(page.indexOf('<Field id="company-target"'), page.indexOf('<Field id="company-city"'))
+  assert.match(field, /<textarea\s+id="company-target"/)
+  assert.match(field, /rows=\{2\}/)
+  assert.match(field, /aria-describedby="company-target-hint"/)
+  assert.match(field, /targetAudience: e\.target\.value/)
+})
+
 test('SNI-förhandsvisning: förslagen markeras, och en sökning utan eget val använder bara de förvalda koderna', async () => {
   const cookie = await createVerifiedUser(authRoute, 'scb-sni-forslag@example.se')
   override = path => (path === '/kodtabeller/naringsgrenkoder' ? new Response(JSON.stringify(REAL_SNI)) : undefined)
@@ -458,20 +1442,20 @@ test('leadkortet märker källa, AI-bedömning, beräknade värden och saknade u
     sourceId: 'scb' as const, industry: 'Detaljhandel med bröd', sizeClass: '5-9 anställda' }
   const text = (lead: object) => renderToStaticMarkup(createElement(LeadCard, { lead: lead as never })).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
   const pending = text({ ...base, contactStatus: 'pending' })
-  assert.match(pending, /Detaljhandel med bröd · 5-9 anställda Källa: SCB/)
+  assert.match(pending, /Detaljhandel med bröd · 5-9 anställda på arbetsstället Källa: SCB/)
   assert.match(pending, /Hämtar kontaktuppgifter/)
   assert.ok(!/Ingen bekräftad webbplats/.test(pending), 'saknad webbplats visas först när uppslaget är klart')
   const loaded = text({ ...base, contactStatus: 'loaded', email: 'info@bageri.example', emailStatus: 'verified', emailSource: 'scb', phoneStatus: 'blocked',
     website: 'https://bageri.example/', websiteSource: 'website' })
   assert.match(loaded, /Telefon spärrad för marknadsföring/)
-  assert.match(loaded, /info@bageri\.example Källa: SCB/)
-  assert.match(loaded, /Öppna hemsida ↗ Källa: företagets webbplats/)
-  assert.match(text({ ...base, contactStatus: 'loaded', phone: '031-12 34 56', phoneStatus: 'verified', phoneSource: 'website' }), /031-12 34 56 Källa: företagets webbplats.*Ingen bekräftad webbplats/)
+  assert.match(loaded, /info@bageri\.example Registrerad hos SCB/)
+  assert.match(loaded, /Öppna hemsida ↗ Från företagets webbplats/)
+  assert.match(text({ ...base, contactStatus: 'loaded', phone: '031-12 34 56', phoneStatus: 'verified', phoneSource: 'website' }), /031-12 34 56 Från företagets webbplats.*Ingen bekräftad webbplats/)
   assert.match(text({ ...base, contactStatus: 'loaded', phoneStatus: 'missing', emailStatus: 'missing' }), /Telefon saknas i registret.*E-post saknas i registret/)
   const google = text({ ...base, sourceId: 'google_places', source: 'Google Places', industry: null, sizeClass: null, matchReason: 'Nära centrum', distanceKm: 1.24 })
   assert.match(google, /AI-bedömning: Nära centrum/)
   assert.match(google, /≈ 1,2 km bort \(beräknat\)/)
-  assert.ok(!/Källa: SCB|Ingen bekräftad webbplats/.test(google))
+  assert.ok(!/Källa: SCB|Registrerad hos SCB|Ingen bekräftad webbplats/.test(google))
 })
 
 test('webbplatskontroll: bara företagsdomäner, namn eller organisationsnummer måste matcha, inga gissade nummer', () => {
@@ -594,6 +1578,118 @@ test('kontaktrutten: namnbaserad webbplats kräver organisationsnummer; telefon 
   const ok = await get('scb:1007')
   assert.deepEqual(ok.website, { value: 'https://namnlosarestaurangen.se/', status: 'verified', source: 'website' })
   assert.deepEqual(ok.phone, { value: '031-11 22 33', status: 'verified', source: 'website', scope: 'company' })
+})
+
+// ─── E-post: allmän kontaktadress före funktionsadress ─────────────────────
+test('e-postens sannolika användning: allmän, funktionsadress eller övrig', () => {
+  for (const e of ['info@vadscnc.se', 'kontakt@x.se', 'Hello@x.com', 'hej@x.se', 'post@x.se', 'contact@x.com']) assert.equal(emailRole(e), 'general', e)
+  for (const e of ['invoice@vadscnc.se', 'faktura@x.se', 'fakturor.inkommande@x.se', 'finance@jeeves.se', 'hr.enterpriseab@visma.com',
+    'noreply@x.se', 'no-reply@x.se', 'ekonomi@x.se', 'lön@x.se', 'jobb@x.se', 'gdpr@x.se']) assert.equal(emailRole(e), 'function', e)
+  for (const e of ['ceti@omicron.se', 'EMEA-GL@windriver.com', 'anna.svensson@x.se', 'boka@kvarnen.example', 'information.center@x.se', '', null]) {
+    assert.equal(emailRole(e), 'other', String(e))
+  }
+})
+
+test('e-post på webbplatsen: alla kandidater samlas, allmän adress väljs oavsett ordning, annars som tidigare', () => {
+  const url = 'https://vadscnc.example/'
+  const mail = (...addrs: string[]) => addrs.map(a => `<a href="mailto:${a}">${a}</a>`).join(' ')
+  assert.equal(extractEmail(mail('invoice@vadscnc.example', 'info@vadscnc.example'), url), 'info@vadscnc.example')
+  assert.equal(extractEmail(mail('info@vadscnc.example', 'invoice@vadscnc.example'), url), 'info@vadscnc.example')
+  assert.equal(extractEmail(mail('hr@vadscnc.example', 'anna@vadscnc.example', 'kontakt@vadscnc.example'), url), 'kontakt@vadscnc.example')
+  // Inga allmänna adresser: övrig adress före funktionsadress, annars den första (som tidigare)
+  assert.equal(extractEmail(mail('faktura@vadscnc.example', 'anna@vadscnc.example'), url), 'anna@vadscnc.example')
+  assert.equal(extractEmail(mail('anna@vadscnc.example', 'bo@vadscnc.example'), url), 'anna@vadscnc.example')
+  assert.equal(extractEmail(mail('invoice@vadscnc.example'), url), 'invoice@vadscnc.example', 'bara en funktionsadress: den visas')
+  // Adress i texten på egen domän räknas, främmande domän i texten och blockerade adresser räknas inte
+  assert.deepEqual(extractEmails(`${mail('invoice@vadscnc.example')} Skriv till info@vadscnc.example eller sales@annan.example. logo@2x.png`, url),
+    ['invoice@vadscnc.example', 'info@vadscnc.example'])
+  assert.deepEqual(extractEmails(mail('Info@vadscnc.example', 'info@vadscnc.example'), url), ['Info@vadscnc.example'], 'dubbletter tas bort')
+  assert.equal(extractEmail('<p>Ingen e-post här</p>', url), null)
+  assert.equal(bestEmail([]), null)
+})
+
+test('kontaktlänkar från startsidan: bara interna http(s)-länkar på samma värd', () => {
+  const html = `<a href="https://annan.example/kontakt">Kontakt (extern)</a>
+    <a href="mailto:info@firma.example">Kontakta oss</a><a href="tel:0701">Kontakt</a><a href="javascript:void(0)">Kontakt</a>
+    <a href="https://user:pw@firma.example/kontakt">Kontakt</a><a href="#kontakt">Kontakt</a>
+    <a href="/om-oss/kontakta-oss">Hör av dig</a><a href="hitta-hit"><span>Kontakt</span></a><a href="/contact?lang=en#form">Contact</a>
+    <a href="https://www.firma.example/kontakt">Kontakt på annan värd</a><a href="/om-oss">Om oss</a>`
+  assert.deepEqual(contactLinks(html, 'https://firma.example/'),
+    ['https://firma.example/om-oss/kontakta-oss', 'https://firma.example/hitta-hit', 'https://firma.example/contact?lang=en'])
+  assert.deepEqual(contactLinks('<a href="https://annan.example/contact">Contact</a>', 'https://firma.example/'), [])
+})
+
+test('webbplatsen: kontaktsidan hittas via startsidans länk, extern kontaktlänk följs aldrig', async () => {
+  WEBSITES['https://lankad.example/'] = '<h1>Länkad Teknik AB</h1><p>Org.nr 556000-0042</p><a href="/sv/kontakta-oss">Kontakta oss</a> <a href="mailto:faktura@lankad.example">Faktura</a>'
+  WEBSITES['https://lankad.example/sv/kontakta-oss'] = '<a href="mailto:info@lankad.example">info@lankad.example</a> <a href="tel:036-12 34 56">036-12 34 56</a>'
+  const site = await verifiedWebsite('faktura@lankad.example', 'Länkad Teknik AB', '165560000042', 'Jönköping')
+  assert.equal(site.url, 'https://lankad.example/')
+  assert.equal(site.url && extractEmail(site.html, site.url), 'info@lankad.example', 'allmän adress från kontaktsidan före startsidans fakturaadress')
+  assert.ok(!fetchCalls.includes('https://lankad.example/kontakt'), 'högst en kontaktsida: den länkade')
+
+  resetFetchCalls()
+  WEBSITES['https://extern.example/'] = '<h1>Extern Länk AB</h1><p>Org.nr 556000-0043</p><a href="https://annan-doman.example/kontakt">Kontakt</a>'
+  WEBSITES['https://annan-doman.example/kontakt'] = '<a href="mailto:info@annan-doman.example">Mejla</a>'
+  const ext = await verifiedWebsite('info@extern.example', 'Extern Länk AB', '165560000043', 'Jönköping')
+  assert.equal(ext.url, 'https://extern.example/')
+  assert.ok(!fetchCalls.some(u => u.startsWith('https://annan-doman.example')), 'extern domän hämtas aldrig')
+  assert.equal(ext.url && extractEmail(ext.html, ext.url), null)
+})
+
+test('kontaktrutten: funktionsadress hos SCB ersätts bara av en allmän adress från en bekräftad webbplats', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'scb-funktionsadress@example.se')
+  const grant = await grantFor('scb-funktionsadress@example.se')
+  const contact = load<typeof ContactRoute>('@/app/api/find-leads/contact/route').POST
+  // Arbetsställe 1001 (org.nr 556000-0001) med en annan registrerad e-post
+  const lookup = async (epost: string) => {
+    override = path => (path === '/arbetsstallen/1001/full'
+      ? mockScbResponse(path).json().then(d => new Response(JSON.stringify({ ...d, epost })))
+      : undefined)
+    scb.clearScbCache()
+    clearRobotsCache()
+    return (await contact(request('/api/find-leads/contact', { body: { id: 'scb:1001', grant }, cookie }))).json()
+  }
+  const site = (domain: string, body: string) => { WEBSITES[`https://${domain}/`] = `<h1>Restaurang Hamnen AB</h1><p>Org.nr 556000-0001</p>${body}` }
+
+  // Vads CNC: invoice@ hos SCB, info@ på webbplatsen
+  site('vadscnc.example', '<a href="mailto:invoice@vadscnc.example">Faktura</a> <a href="mailto:info@vadscnc.example">Info</a>')
+  const vads = await lookup('invoice@vadscnc.example')
+  assert.deepEqual(vads.email, { value: 'info@vadscnc.example', status: 'verified', source: 'website', scope: 'company', registeredValue: 'invoice@vadscnc.example' })
+
+  // Forterro: finance@ hos SCB, allmän adress på den bekräftade webbplatsen
+  site('jeeves.example', '<p>Kontakta oss på kontakt@jeeves.example</p>')
+  assert.deepEqual((await lookup('finance@jeeves.example')).email,
+    { value: 'kontakt@jeeves.example', status: 'verified', source: 'website', scope: 'company', registeredValue: 'finance@jeeves.example' })
+
+  // Visma: HR-adress hos SCB och ingen bättre adress på webbplatsen – SCB:s adress behålls
+  site('visma.example', '<a href="mailto:sales@visma.example">Sälj</a>')
+  assert.deepEqual((await lookup('hr.enterpriseab@visma.example')).email, { value: 'hr.enterpriseab@visma.example', status: 'verified', source: 'scb', scope: 'workplace' })
+
+  // Omicron Ceti: en vanlig SCB-adress ersätts aldrig av en annan adress på webbplatsen
+  site('omicron.example', '<a href="mailto:ceti@omicron.example">Mejla</a>')
+  assert.deepEqual((await lookup('info@omicron.example')).email, { value: 'info@omicron.example', status: 'verified', source: 'scb', scope: 'workplace' })
+  site('omicron.example', '<a href="mailto:info@omicron.example">Mejla</a>')
+  assert.deepEqual((await lookup('ceti@omicron.example')).email, { value: 'ceti@omicron.example', status: 'verified', source: 'scb', scope: 'workplace' })
+
+  // Webbplats som inte kan kopplas till företaget: SCB:s funktionsadress behålls
+  WEBSITES['https://osaker.example/'] = '<h1>Helt Annat Företag</h1><a href="mailto:info@osaker.example">Info</a>'
+  const unsure = await lookup('faktura@osaker.example')
+  assert.equal(unsure.website.reason, 'not_confirmed')
+  assert.deepEqual(unsure.email, { value: 'faktura@osaker.example', status: 'verified', source: 'scb', scope: 'workplace' })
+  override = null
+})
+
+test('leadkortet: källa som registrerad hos SCB eller från webbplatsen, funktionsadress märks neutralt', () => {
+  const base = { id: 'scb:1', name: 'Visma Enterprise AB', address: 'Storgatan 1', phone: '', website: '', rating: null, reviewCount: null, googleMapsUrl: '',
+    source: 'SCB:s företagsregister', distanceKm: null, isBestMatch: false, matchReason: null, sourceId: 'scb' as const, industry: null, sizeClass: null, contactStatus: 'loaded' }
+  const text = (lead: object) => renderToStaticMarkup(createElement(LeadCard, { lead: lead as never })).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+  const hr = text({ ...base, email: 'hr.enterpriseab@visma.com', emailStatus: 'verified', emailSource: 'scb', emailScope: 'workplace' })
+  assert.match(hr, /hr\.enterpriseab@visma\.com Registrerad hos SCB Kan vara en faktura- eller funktionsadress/)
+  const info = text({ ...base, email: 'info@vadscnc.se', emailStatus: 'verified', emailSource: 'website', emailScope: 'company' })
+  assert.match(info, /info@vadscnc\.se Från företagets webbplats · gäller företaget/)
+  assert.doesNotMatch(info, /funktionsadress/)
+  // Inget i kortet påstår att e-postadressen är kontrollerad eller levereras
+  assert.doesNotMatch(hr + info, /[Vv]erifierad/)
 })
 
 // DNS i testerna: bara de angivna värdnamnen finns (som i setup.ts annars: allt utom "intern" är publikt)
@@ -751,8 +1847,8 @@ test('samma företag: exakta dubbletter bort, arbetsställen på olika adresser 
   assert.ok(!/arbetsställen för samma/.test(card({ workplaceCount: 1 })))
   const scoped = card({ contactStatus: 'loaded', phone: '0515-11 22 33', phoneStatus: 'verified', phoneSource: 'website', phoneScope: 'company',
     email: 'krog@falkoping.example', emailStatus: 'verified', emailSource: 'scb', emailScope: 'workplace' })
-  assert.match(scoped, /0515-11 22 33 Källa: företagets webbplats · gäller företaget/)
-  assert.match(scoped, /krog@falkoping\.example Källa: SCB(?! · gäller företaget)/)
+  assert.match(scoped, /0515-11 22 33 Från företagets webbplats · gäller företaget/)
+  assert.match(scoped, /krog@falkoping\.example Registrerad hos SCB(?! · gäller företaget)/)
 })
 
 test('valt lead identifieras med id: två arbetsställen med samma namn ger rätt adress i mejlets leadkontext', () => {
@@ -765,12 +1861,64 @@ test('valt lead identifieras med id: två arbetsställen med samma namn ger rät
   assert.equal(chosen?.id, 'scb:2002')
   const context = buildLeadContext(chosen)
   assert.match(context, /Hamngatan 9/)
-  assert.match(context, /031-222 22 22/)
-  assert.ok(!context.includes('Storgatan 1') && !context.includes('031-111 11 11'), 'inget från det andra arbetsstället')
+  assert.ok(!context.includes('Storgatan 1'), 'inget från det andra arbetsstället')
+  // Telefonnummer skickas aldrig till AI:n (dataminimering)
+  assert.ok(!context.includes('031-222 22 22') && !context.includes('031-111 11 11'))
   // Ändrat mottagarnamn eller inget val: ingen leadkontext alls (aldrig ett annat företag)
   assert.equal(findSelectedLead(leads, 'scb:2002', 'Ett annat företag AB'), undefined)
   assert.equal(findSelectedLead(leads, null, 'Pizzeria Kedjan AB'), undefined)
   assert.equal(buildLeadContext(undefined), '')
+})
+
+test('valt lead: branschfältet får företagets SCB-bransch, inte hela sökningens målgrupp', () => {
+  const base = { phone: '', website: '', email: null, rating: null, reviewCount: null, googleMapsUrl: '', source: 'SCB:s företagsregister', sourceId: 'scb' as const, distanceKm: null, isBestMatch: false, matchReason: null, address: '' }
+  const bygg: LeadResult = { ...base, id: 'scb:3001', name: 'Thomas Claesson Bygg AB', industry: 'Byggande av bostadshus och andra byggnader' }
+  assert.equal(prospectIndustryFor(bygg, 'byggföretag, elektriker'), 'Byggande av bostadshus och andra byggnader')
+  // Utan SCB-bransch: ett enda sökord används, en bred målgrupp med flera branscher används inte
+  const utan: LeadResult = { ...bygg, industry: null }
+  assert.equal(prospectIndustryFor(utan, 'byggföretag'), 'byggföretag')
+  assert.equal(prospectIndustryFor(utan, 'byggföretag, elektriker'), '')
+  assert.equal(prospectIndustryFor(utan, 'bageri och kafé'), '')
+  const google: LeadResult = { ...base, id: 'g:1', name: 'Kafé X', sourceId: 'google_places', source: 'Google Places' }
+  assert.equal(prospectIndustryFor(google, ' kafé '), 'kafé')
+})
+
+test('SCB-resultat: ingen "Bästa matchningen" och sorteringstexten beskriver faktisk sortering', () => {
+  const base = { id: 'scb:3001', name: 'Kafé Exempel AB', address: 'Storgatan 1', phone: '', website: '', email: null, rating: null, reviewCount: null,
+    googleMapsUrl: '', source: 'SCB', distanceKm: null, matchReason: null }
+  const text = (lead: object) => renderToStaticMarkup(createElement(LeadCard, { lead: { ...base, ...lead } as never })).replace(/<[^>]+>/g, ' ')
+  // Även en äldre sparad sökning med flaggan satt visar ingen märkning för SCB
+  assert.ok(!/Bästa matchningen/.test(text({ sourceId: 'scb', isBestMatch: true })))
+  // Google Places rankas av AI och behåller märkningen
+  assert.match(text({ sourceId: 'google_places', isBestMatch: true, matchReason: 'Nära centrum' }), /Bästa matchningen/)
+  assert.equal(sources.sourcePolicy('scb').sortLabel, 'Sorterade efter närmaste kommun, sedan 1–49 anställda, 50+, 0 anställda och okänd storlek')
+  assert.equal(sources.sourcePolicy('google_places').sortLabel, 'Sorterade efter relevans')
+  const page = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
+  assert.ok(page.includes('sourcePolicy(leadResults[0].sourceId).sortLabel') && !page.includes('Störst först'))
+})
+
+test('leadkontext: registeruppgifter som fakta, webbplatsen märkt med källa – aldrig e-post eller telefon', () => {
+  const lead: LeadResult = { id: 'scb:3002', name: 'Bygg Exempel AB', address: 'Industrivägen 2, 521 40 Falköping', sourceId: 'scb',
+    source: 'SCB:s företagsregister', rating: null, reviewCount: null, googleMapsUrl: '', distanceKm: null, isBestMatch: false, matchReason: null,
+    industry: 'Byggande av bostadshus', sizeClass: '5-9 anställda', contactStatus: 'loaded',
+    phone: '0515-12 34 56', phoneStatus: 'verified', phoneSource: 'scb', phoneScope: 'workplace',
+    email: 'info@bygg.example', emailStatus: 'verified', emailSource: 'website', emailScope: 'company',
+    website: 'https://bygg.example', websiteStatus: 'unconfirmed', websiteSource: 'website' }
+  const context = buildLeadContext(lead)
+  assert.match(context, /^- Bygg Exempel AB \| Industrivägen 2, 521 40 Falköping$/m)
+  assert.match(context, /Bransch: Byggande av bostadshus \(enligt SCB:s företagsregister\)/)
+  assert.match(context, /Storlek: 5-9 anställda \(enligt SCB:s företagsregister\)/)
+  // Dataminimering: e-postadress och telefonnummer behövs inte för mejlets innehåll
+  assert.ok(!/Telefon|0515-12 34 56|E-post|info@bygg\.example/.test(context), 'ingen e-post eller telefon i leadkontexten')
+  assert.match(context, /Webbplats: https:\/\/bygg\.example \(från företagets webbplats, gäller företaget, inte nödvändigtvis detta arbetsställe, obekräftad, kan tillhöra ett annat företag\)$/m)
+  // Utan status räknas webbplatsen aldrig som bekräftad
+  assert.match(buildLeadContext({ ...lead, websiteStatus: undefined }), /Webbplats: .*obekräftad/)
+  // Google Places: källan anges, och inte heller här skickas telefon eller e-post
+  const google = buildLeadContext({ ...lead, sourceId: 'google_places', source: 'Google Places', industry: null, sizeClass: null, rating: 4.5, reviewCount: 12, email: 'info@bygg.example' })
+  assert.match(google, /Webbplats: https:\/\/bygg\.example \(enligt Google Places, gäller företaget\)/)
+  assert.match(google, /Betyg på Google: 4\.5 \(12 omdömen\)/)
+  assert.ok(!/Telefon|0515|E-post|@/.test(google))
+  assert.ok(!/SCB/.test(google))
 })
 
 test('sparat lead får kontaktuppgifterna när de hämtats efteråt; tomma värden skriver inte över', async () => {
@@ -801,6 +1949,9 @@ test('tidsgräns för hela sökningen: avbryts före maxDuration med 504, kredit
   await assert.rejects(withDeadline(Promise.resolve('för sent'), 0), SearchTimeoutError)
 
   const cookie = await createVerifiedUser(authRoute, 'scb-deadline@example.se')
+  // Tidigare förbrukning: en genomförd sökning (10 krediter, 1 sökning) påverkas inte av den avbrutna
+  assert.equal((await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))).status, 200)
+  assert.deepEqual(await usageOf('scb-deadline@example.se'), { credits: 10, searches: 1 })
   // SCB:s listor svarar långsamt (som vid hög last); sökningens tidsgräns sätts kort i testet
   override = path => path.startsWith('/arbetsstallen/') && path.includes('limit=')
     ? new Promise(resolve => setTimeout(() => resolve(mockScbResponse(path)), 400))
@@ -811,18 +1962,46 @@ test('tidsgräns för hela sökningen: avbryts före maxDuration med 504, kredit
   try {
     const res = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
     assert.equal(res.status, 504)
-    assert.match((await res.json()).error, /tog för lång tid.*Inga krediter har dragits/)
+    assert.equal((await res.json()).error, 'Sökningen tog för lång tid och avbröts. Inga krediter eller leadsökningar har förbrukats. Prova en mindre radie eller färre branscher.')
   } finally {
     console.error = original
     delete process.env.ZOLTRA_SCB_SEARCH_DEADLINE_MS
   }
-  assert.equal(await creditsUsed('scb-deadline@example.se'), 0)
+  assert.deepEqual(await usageOf('scb-deadline@example.se'), { credits: 10, searches: 1 }, 'exakt den avbrutna reservationen återförd')
   // Den avbrutna sökningen håller inte kvar låset: nästa sökning går igenom
   override = null
   await new Promise(resolve => setTimeout(resolve, 500))
   const next = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
   assert.equal(next.status, 200)
-  assert.equal(await creditsUsed('scb-deadline@example.se'), 10)
+  assert.deepEqual(await usageOf('scb-deadline@example.se'), { credits: 20, searches: 2 })
+})
+
+test('tidsgräns med misslyckad återföring: inget löfte om återförda krediter, felet loggas och ingen andra återföring', async () => {
+  const email = 'scb-deadline-fel@example.se'
+  const cookie = await createVerifiedUser(authRoute, email)
+  // Förbrukningsraden försvinner efter reservationen, så återföringen kan inte bekräftas av databasen
+  override = path => path.startsWith('/arbetsstallen/') && path.includes('limit=')
+    ? db.query('DELETE FROM usage_counters WHERE user_id = (SELECT id FROM users WHERE email = $1)', [email])
+      .then(() => new Promise<Response>(resolve => setTimeout(() => resolve(mockScbResponse(path)), 400)))
+    : undefined
+  process.env.ZOLTRA_SCB_SEARCH_DEADLINE_MS = '150'
+  const logged: string[] = []
+  const original = console.error
+  console.error = (...args: unknown[]) => { logged.push(args.map(String).join(' ')) }
+  try {
+    const res = await findLeads(request('/api/find-leads', { body: SEARCH, cookie }))
+    assert.equal(res.status, 504)
+    const { error } = await res.json()
+    assert.equal(error, 'Sökningen tog för lång tid och avbröts. Krediterna kunde inte återföras automatiskt. Kontakta oss så rättar vi det.')
+    assert.doesNotMatch(error, /Inga krediter/)
+  } finally {
+    console.error = original
+    delete process.env.ZOLTRA_SCB_SEARCH_DEADLINE_MS
+  }
+  // En återföring försöktes (förbrukningsraden saknas), ingen andra i finally
+  assert.equal(logged.filter(l => l.includes('Kunde inte återföra krediter')).length, 1, 'högst en återföring per reservation')
+  assert.ok(logged.some(l => l.includes('SCB-sökningen avbröts: krediterna kunde inte återföras')))
+  await new Promise(resolve => setTimeout(resolve, 500))
 })
 
 test('SCB-takt över alla serverinstanser: högst 4 anrop inom varje sekund, även vid fönstergränser', async () => {
@@ -935,4 +2114,106 @@ test('SCB-takt utan databas: inget anrop till SCB (fail closed), tillfälligt fe
     console.error = error
     process.env.ZOLTRA_SCB_MIN_INTERVAL_MS = '0'
   }
+})
+
+// Arbetsställen i Falköping (kommun 1499) vars benämning är orten, en annan ort eller ett riktigt namn med orten i
+const FALKOPING_NAMES = [
+  [1301, '165560001301', 'FALKÖPING'], // juridiskt namn finns
+  [1302, '165560001302', 'falköping'], // juridiskt namn saknas (404)
+  [1303, '165560001303', 'SKÖVDE'],
+  [1304, '165560001304', 'Falköpings Pizzeria'],
+  [1305, '165560001305', 'Restaurang Falköping AB'],
+  [1306, '165560001306', 'Falköping'], // uppslaget av juridiskt namn misslyckas (500)
+] as const
+const falkopingRow = ([cfarNr, peOrgNr, ben]: readonly [number, string, string]) => ({
+  cfarNr, peOrgNr, ben, primarNaringsgren: { rangordning: 1, naringsgren: '56110', andelProcent: 100, avdelningsKod: 'I' },
+  postAdress: { gatuAdress: 'Box 1', postNr: '52101', postOrt: 'FALKÖPING' },
+  belagenhetsadress: { lan: '14', kommun: '1499', bGatuAdress: `Storgatan ${cfarNr % 100}`, bPostNr: '521 41', bPostOrt: 'FALKÖPING' },
+  aeStat: '1', anstKl: '3', reklamSparrTyp: 1, telefonSparrTyp: 1, epostSparrTyp: 1,
+})
+const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+const falkopingOverride = (path: string) => {
+  if (path.startsWith('/arbetsstallen/kommun/1499/count')) return jsonResponse({ count: FALKOPING_NAMES.length })
+  if (path.startsWith('/arbetsstallen/kommun/1499')) return jsonResponse({ pagination: { nextCursorId: null, limit: 5000, hasMore: false }, arbetsstallen: FALKOPING_NAMES.map(falkopingRow) })
+  const full = path.match(/^\/arbetsstallen\/(13\d\d)\/full$/)
+  if (full) {
+    const { primarNaringsgren, aeStat, anstKl, ...rest } = falkopingRow(FALKOPING_NAMES.find(r => r[0] === Number(full[1]))!)
+    return jsonResponse({ ...rest, aeStat: 1, anstKl: 3, naringsgrenar: [primarNaringsgren], tel: '0515-10 00 00' })
+  }
+  if (path === '/juridiskaenheter/165560001301') return jsonResponse({ peOrgNr: '165560001301', namn: 'Exempelrestauranger AB (testdata)' })
+  if (path === '/juridiskaenheter/165560001306') return jsonResponse({ title: 'Fel' }, 500)
+  return undefined
+}
+
+test('företagsnamn: en benämning som bara är orten jämförs efter normalisering, riktiga namn behålls', () => {
+  assert.equal(isPlaceOnlyName('FALKÖPING', ['Falköping']), true)
+  assert.equal(isPlaceOnlyName('falköping', ['FALKÖPING']), true)
+  assert.equal(isPlaceOnlyName(' Falköping ', ['Falköping kommun']), true)
+  assert.equal(isPlaceOnlyName('Falköpings Pizzeria', ['Falköping']), false)
+  assert.equal(isPlaceOnlyName('Restaurang Falköping AB', ['Falköping']), false)
+  assert.equal(isPlaceOnlyName('SKÖVDE', ['FALKÖPING', 'Falköping']), false)
+  assert.equal(isPlaceOnlyName('', ['Falköping']), false)
+  assert.ok(isMissingCompanyName(MISSING_COMPANY_NAME) && isMissingCompanyName('Namn saknas i registret') && isMissingCompanyName(' '))
+  assert.ok(!isMissingCompanyName('Falköpings Pizzeria'))
+})
+
+test('företagsnamn i sökningen: ortsbenämning ger juridiskt namn eller "Företagsnamn saknas", aldrig orten', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'scb-namn@example.se')
+  override = falkopingOverride
+  const data = await (await findLeads(request('/api/find-leads', { body: { leadIndustry: 'restaurang', searchCity: 'Falköping', searchRadiusKm: 10 }, cookie }))).json()
+  const byId = new Map((data.leads as LeadResult[]).map(l => [l.id, l]))
+  const named = (cfar: number) => [byId.get(`scb:${cfar}`)?.name, byId.get(`scb:${cfar}`)?.nameSource]
+  assert.deepEqual(named(1301), ['Exempelrestauranger AB (testdata)', 'legal'])
+  assert.deepEqual(named(1302), [MISSING_COMPANY_NAME, 'missing'])
+  assert.deepEqual(named(1303), ['SKÖVDE', 'workplace'])
+  assert.deepEqual(named(1304), ['Falköpings Pizzeria', 'workplace'])
+  assert.deepEqual(named(1305), ['Restaurang Falköping AB', 'workplace'])
+  assert.deepEqual(named(1306), [MISSING_COMPANY_NAME, 'missing'])
+  // Övriga uppgifter behålls för leads utan namn
+  assert.equal(byId.get('scb:1302')?.address, 'Storgatan 2, 521 41 FALKÖPING')
+  assert.equal(byId.get('scb:1302')?.orgNr, '556000-1302')
+  // Juridiskt namn slås bara upp för ortsbenämningar – inte för riktiga namn
+  const lookups = fetchCalls.filter(u => u.includes('/juridiskaenheter/')).map(u => u.slice(-4)).sort()
+  assert.deepEqual(lookups, ['1301', '1302', '1306'])
+  assert.equal(await creditsUsed('scb-namn@example.se'), 10)
+
+  // Tidsgränsen för detaljuppslag passerad: inget uppslag, ingen ort som namn
+  resetFetchCalls()
+  assert.equal(await scb.workplaceName({ ben: 'FALKÖPING', peOrgNr: '165560001301' }, ['FALKÖPING'], false), null)
+  assert.ok(!fetchCalls.length)
+  assert.deepEqual(await scb.workplaceName({ ben: 'Falköpings Pizzeria' }, ['Falköping'], false), { name: 'Falköpings Pizzeria', nameSource: 'workplace' })
+})
+
+test('företagsnamn i kontaktuppslaget: samma namnval som i sökningen', async () => {
+  override = falkopingOverride
+  assert.equal((await scb.getWorkplaceContact(1301))?.name, 'Exempelrestauranger AB (testdata)')
+  assert.equal((await scb.getWorkplaceContact(1302))?.name, '')
+  assert.equal((await scb.getWorkplaceContact(1306))?.name, '')
+  assert.equal((await scb.getWorkplaceContact(1304))?.name, 'Falköpings Pizzeria')
+  assert.equal((await scb.getWorkplaceContact(1303))?.name, 'SKÖVDE')
+})
+
+test('företagsnamn: märkning i leadkortet, sparat lead och AI-mejl utan påhittat namn', () => {
+  const base = { id: 'scb:1301', address: 'Agnestadsgatan 1, 521 40 Falköping', phone: '0515-10 00 00', website: '', email: null, rating: null, reviewCount: null,
+    googleMapsUrl: '', source: 'SCB:s företagsregister', sourceId: 'scb' as const, distanceKm: null, isBestMatch: false, matchReason: null, industry: 'Restaurangverksamhet' }
+  const text = (lead: object) => renderToStaticMarkup(createElement(LeadCard, { lead: lead as never })).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+  assert.match(text({ ...base, name: 'Exempelrestauranger AB', nameSource: 'legal' }), /Exempelrestauranger AB Juridiskt företagsnamn/)
+  assert.ok(!/Juridiskt företagsnamn/.test(text({ ...base, name: 'Falköpings Pizzeria', nameSource: 'workplace' })))
+  assert.match(text({ ...base, name: MISSING_COMPANY_NAME, nameSource: 'missing' }), /Företagsnamn saknas Agnestadsgatan 1/)
+
+  // Sparade leads får samma namn som sökresultatet
+  assert.equal(savedLeadPayload({ ...base, name: 'Exempelrestauranger AB', nameSource: 'legal' }).name, 'Exempelrestauranger AB')
+
+  // Leadkontext och prompt: reservtexten skickas aldrig som företagsnamn
+  const missing: LeadResult = { ...base, name: MISSING_COMPANY_NAME, nameSource: 'missing' }
+  const context = buildLeadContext(missing)
+  assert.ok(!context.includes(MISSING_COMPANY_NAME))
+  assert.match(context, /^- Agnestadsgatan 1, 521 40 Falköping/)
+  const prompt = buildSalesEmailPrompt({ ...EXAMPLE_DATA, prospectName: MISSING_COMPANY_NAME }, context)
+  assert.ok(!prompt.includes(MISSING_COMPANY_NAME))
+  assert.match(prompt, /- Company: Unknown – the company name is missing\. Never mention, guess or invent a company name/)
+  // Ett riktigt namn skickas som tidigare
+  const named = buildSalesEmailPrompt({ ...EXAMPLE_DATA, prospectName: 'Falköpings Pizzeria' }, buildLeadContext({ ...base, name: 'Falköpings Pizzeria' }))
+  assert.match(named, /- Company: Falköpings Pizzeria\n/)
+  assert.match(named, /- Falköpings Pizzeria \| Agnestadsgatan 1/)
 })

@@ -190,6 +190,8 @@ test('leadsökning: okänd stad kostar inget och gör inga Places-anrop; genomf�
   const data = await empty.json()
   assert.deepEqual(data.leads, [])
   assert.deepEqual(data.quota, quotaWith(10, 1))
+  // Google Places behåller sin kreditmodell: även 0 resultat debiteras (återföringen gäller bara SCB)
+  assert.equal((await usage()).credits_used, 10)
 })
 
 test('leadsökning: ogiltig indata nekas innan krediter eller externa anrop', async () => {

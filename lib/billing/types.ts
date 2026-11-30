@@ -1,6 +1,8 @@
 // Delade typer för abonnemangsstatus (klientsäkra – ingen Stripe-kod här).
 export interface BillingStatus {
   available: { pro: boolean; pro_max: boolean }
+  /** Introduktionserbjudandet: active = visas (konfigurerat), eligible = gäller för inloggat konto */
+  introOffer?: { active: boolean; eligible: boolean }
   subscription: {
     /** Planen som faktiskt gäller nu (bestäms av servern) */
     activePlanId: string
@@ -13,6 +15,8 @@ export interface BillingStatus {
     cancelAt?: string | null
     paymentFailed: boolean
     canManage: boolean
+    /** När introduktionspriset upphör (kontot har utnyttjat erbjudandet), annars null */
+    introEndsAt?: string | null
   } | null
 }
 

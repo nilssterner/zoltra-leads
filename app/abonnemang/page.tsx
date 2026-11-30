@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import HeaderQuota from '@/components/HeaderQuota'
 import { PLANS, PlanId } from '@/lib/plans'
-import { formatSek } from '@/lib/pricing'
+import { formatSek, introPrice } from '@/lib/pricing'
 import { UserQuota } from '@/lib/quota'
 import { BillingStatus, fetchBillingStatus } from '@/lib/billing/types'
 
@@ -122,10 +122,17 @@ export default function AbonnemangPage() {
                     {hasSubscription && badge && <span className={`text-xs font-medium border rounded-full px-2.5 py-0.5 ${badge.cls}`}>{badge.text}</span>}
                   </div>
                   {hasSubscription ? (
-                    <p className="text-sm text-slate-600 mt-1">
-                      {formatSek(stripePlan!.price)} kr/mån inkl. moms
-                      {!sub!.cancelAtPeriodEnd && sub!.currentPeriodEnd ? ` · förnyas ${date(sub!.currentPeriodEnd)}` : ''}
-                    </p>
+                    <>
+                      <p className="text-sm text-slate-600 mt-1">
+                        {formatSek(stripePlan!.price)} kr/mån inkl. moms
+                        {!sub!.cancelAtPeriodEnd && sub!.currentPeriodEnd ? ` · förnyas ${date(sub!.currentPeriodEnd)}` : ''}
+                      </p>
+                      {sub!.introEndsAt && (
+                        <p className="text-sm text-accent-700 mt-1">
+                          Introduktionspris {formatSek(introPrice(stripePlan!.price))} kr/mån inkl. moms till {date(sub!.introEndsAt)}. Därefter ordinarie pris, {formatSek(stripePlan!.price)} kr/mån inkl. moms, automatiskt.
+                        </p>
+                      )}
+                    </>
                   ) : (
                     <p className="text-sm text-slate-600 mt-1">Free – {PLANS.free.limits.credits} engångskrediter och {PLANS.free.limits.leadSearches} leadsökningar.</p>
                   )}
@@ -170,6 +177,7 @@ export default function AbonnemangPage() {
                     </button>
                     <p className="text-xs text-slate-500 text-center -mt-0.5">
                       Till {otherPlan.name}, {formatSek(otherPlan.price)} kr/mån · {otherPlan.limits.credits.toLocaleString('sv-SE')} krediter
+                      {sub!.introEndsAt ? ` (introduktionspris ${formatSek(introPrice(otherPlan.price))} kr/mån inkl. moms till ${date(sub!.introEndsAt)})` : ''}
                     </p>
                     <button
                       type="button" onClick={() => open('manage')} disabled={busy !== null}

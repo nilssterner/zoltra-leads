@@ -23,7 +23,7 @@ interface ResultCardsProps {
 
 function Card({ title, children, copyText }: { title: string; children: React.ReactNode; copyText: string }) {
   return (
-    <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+    <div className="bg-white rounded-2xl border border-slate-200 shadow-card overflow-hidden">
       <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100 bg-slate-50">
         <h3 className="text-sm font-semibold text-slate-700">{title}</h3>
         <CopyButton text={copyText} />
@@ -34,7 +34,7 @@ function Card({ title, children, copyText }: { title: string; children: React.Re
 }
 
 const fullEmail = (d: EmailDraft) => `Ämne: ${d.subject}\n\n${d.body}`
-const inputClass = 'w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition'
+const inputClass = 'w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 bg-white text-slate-900 shadow-sm placeholder:text-slate-500 hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition'
 
 export default function ResultCards({ result, onExport, onRegenerate, regenerateDisabledReason, onSelectionChange, initialSelection, onSave }: ResultCardsProps) {
   // Äldre historik saknar ämnesrad per förslag – då används subjectLines i samma ordning

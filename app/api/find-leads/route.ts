@@ -10,7 +10,8 @@ import { getUserId } from '@/lib/db/session'
 import { suggestIndustries } from '@/lib/searchSuggestions'
 import { isMockMode } from '@/lib/mockMode'
 import { logApiCosts, CostEntry } from '@/lib/apiCosts'
-import { activeLeadSource } from '@/lib/leads/sources'
+import { activeLeadSource, LEAD_SOURCE_NOT_CONFIGURED, logLeadSourceNotConfigured } from '@/lib/leads/sources'
+import { maskLeadResults } from '@/lib/leads/suppression'
 import { searchLeadsScb } from '@/lib/leads/scbSearch'
 import { mockGeocode, mockSearchPlaces, mockRankLeads, mockExtractEmail } from '@/lib/mock/external'
 
@@ -228,6 +229,11 @@ export async function POST(req: NextRequest) {
       { status: 401 }
     )
   }
+  // Ingen källa väljs automatiskt: utan giltig ZOLTRA_LEAD_SOURCE avbryts sökningen innan krediter reserveras
+  if (!activeLeadSource()) {
+    logLeadSourceNotConfigured()
+    return NextResponse.json({ leads: [], error: LEAD_SOURCE_NOT_CONFIGURED, isMock: false }, { status: 503 })
+  }
   const userLimited = await enforceRateLimit([`find-leads:user:${userId}`], RATE_LIMIT, RATE_WINDOW_MS, { leads: [], isMock: false })
   if (userLimited) return userLimited
 
@@ -248,7 +254,7 @@ export async function POST(req: NextRequest) {
 
 async function searchLeads(req: NextRequest, userId: string) {
   const body = await req.json().catch(() => ({})) as LeadSearchRequestBody
-  // Alternativ primär källa (ZOLTRA_LEAD_SOURCE=scb). Standard är Google Places som tidigare.
+  // Källan är redan kontrollerad i POST: scb eller uttryckligen google_places
   if (activeLeadSource() === 'scb') return searchLeadsScb(userId, body)
   // Branscher kan utelämnas: då härleds de från företagsprofilens målgrupp
   const leadIndustry = body.leadIndustry?.trim() || suggestIndustries(body.targetAudience)
@@ -429,6 +435,9 @@ async function searchLeads(req: NextRequest, userId: string) {
     await Promise.all(leads.map(async lead => {
       if (lead.website) lead.email = mock ? await mockExtractEmail(lead.website) : await extractEmailFromWebsite(lead.website)
     }))
+    // Spärrade kontaktuppgifter (invändning mot direktmarknadsföring) lämnas inte ut. Kan spärrlistan inte
+    // kontrolleras visas företagen utan telefon och e-post (lib/leads/suppression.ts).
+    leads = (await maskLeadResults(leads)).leads
     if (leads.length > 0) leads[0].isBestMatch = true
 
     succeeded = true

@@ -213,6 +213,12 @@ test('/api/quota visar krediter från databasen och ignorerar förfalskad kvotco
   assert.equal(res.cookies.get('zoltra_quota')?.value, '')
 })
 
+test('/api/quota visar ingen AI-konfiguration (den tillfälliga diagnostiken är borttagen)', async () => {
+  const body = await (await quotaRoute.GET(request('/api/quota', { cookie: cookies.annan }))).json()
+  assert.ok(!('aiConfigured' in body))
+  assert.deepEqual(Object.keys(body), ['quota'])
+})
+
 test('Free-krediter ges en gång per normaliserad e-postadress, även efter att kontot raderats', async () => {
   assert.equal(usage.normalizeEmail('Fri.Kund+nyhetsbrev@GoogleMail.com'), 'frikund@gmail.com')
   assert.equal(usage.normalizeEmail('Info+test@Foretag.se'), 'info@foretag.se')
