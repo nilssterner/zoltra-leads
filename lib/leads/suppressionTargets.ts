@@ -34,9 +34,8 @@ export const SUPPRESSION_TARGETS: Record<'preview' | 'production', SuppressionTa
   },
   production: {
     name: 'production', identity: 'neon:noisy-bar-83666831/br-bitter-cake-b91gx9ub/neondb', gitRef: 'main',
-    // Privat lager i Frankfurt, kopplat endast till Production. Nyckelns fingeravtryck fylls i när det visats i
-    // Production-byggets logg (bygget stoppas med key_unpinned tills dess).
-    blobStoreId: 'store_JhdeCRc5kjQiFWBQ', keyIdPrefix: null,
+    // Privat lager i Frankfurt, kopplat endast till Production. Nyckelns fingeravtryck från Production-byggets logg.
+    blobStoreId: 'store_JhdeCRc5kjQiFWBQ', keyIdPrefix: 'e2701a9d',
   },
 }
 
