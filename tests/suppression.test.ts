@@ -746,20 +746,23 @@ test('byggkontrollen: verify bara i Preview för stripe-preview, alla andra Verc
   assert.equal(checkMode({}), 'local')
   assert.equal(checkMode({ VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'stripe-preview' }), 'preview')
   assert.equal(checkMode({ VERCEL: '1', VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'stripe-preview' }), 'block')
-  assert.equal(checkMode({ VERCEL: '1', VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'main' }), 'block', 'Production är inte aktiverad')
+  assert.equal(checkMode({ VERCEL: '1', VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'main' }), 'production', 'Production är aktiverad: verify krävs')
   assert.equal(checkMode({ VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'main' }), 'block')
   assert.equal(checkMode({ VERCEL: '1', VERCEL_ENV: 'preview' }), 'block')
-  assert.deepEqual(JSON.parse(readFileSync(path.join(PROJECT_ROOT, 'lib/launch-gate.json'), 'utf8')), { productionEnabled: false, scbRecheckInProduction: false })
+  assert.deepEqual(JSON.parse(readFileSync(path.join(PROJECT_ROOT, 'lib/launch-gate.json'), 'utf8')), { productionEnabled: true, scbRecheckInProduction: false })
   const config = require(path.join(PROJECT_ROOT, 'next.config.js')) as (phase: string) => unknown
   const saved = { VERCEL: process.env.VERCEL, VERCEL_ENV: process.env.VERCEL_ENV, VERCEL_GIT_COMMIT_REF: process.env.VERCEL_GIT_COMMIT_REF }
   const setEnv = (env: Record<string, string | undefined>) => {
     for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k]; else process.env[k] = v
   }
   try {
-    // Bara Preview av stripe-preview får köra next build på Vercel
-    setEnv({ VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'stripe-preview' })
-    assert.ok(config('phase-production-build'))
-    for (const [env, ref] of [['production', 'stripe-preview'], ['production', 'main'], ['preview', 'main'], ['development', 'stripe-preview'], [undefined, undefined]]) {
+    // Bara Preview av stripe-preview och (med lanseringen aktiverad) Production av main får köra next build på Vercel;
+    // byggkontrollen kräver dessutom verify ok
+    for (const [env, ref] of [['preview', 'stripe-preview'], ['production', 'main']]) {
+      setEnv({ VERCEL: '1', VERCEL_ENV: env, VERCEL_GIT_COMMIT_REF: ref })
+      assert.ok(config('phase-production-build'), `${env}/${ref}`)
+    }
+    for (const [env, ref] of [['production', 'stripe-preview'], ['preview', 'main'], ['development', 'stripe-preview'], ['development', 'main'], [undefined, undefined]]) {
       setEnv({ VERCEL: '1', VERCEL_ENV: env, VERCEL_GIT_COMMIT_REF: ref })
       assert.throws(() => config('phase-production-build'), /spärrat på Vercel/, `${env}/${ref}`)
       assert.ok(config('phase-development-server'))
@@ -864,8 +867,10 @@ test('spärrkontrollen vid körning: bara miljöns egen databas och lager; Produ
   assert.equal(environmentMismatch(prod.identity, vercel({ VERCEL_ENV: 'preview', BLOB_STORE_ID: preview.blobStoreId! })), 'target_identity_mismatch')
   assert.equal(environmentMismatch(preview.identity, vercel({ VERCEL_ENV: 'preview', BLOB_STORE_ID: 'store_annan' })), 'target_store_mismatch')
   assert.equal(environmentMismatch(preview.identity, vercel({ VERCEL_ENV: 'development' })), 'target_unknown')
-  assert.equal(environmentMismatch(prod.identity, vercel({ VERCEL_ENV: 'production', BLOB_STORE_ID: 'store_prod' })), 'production_not_enabled')
-  assert.equal(environmentMismatch(preview.identity, vercel({ VERCEL_ENV: 'production', BLOB_STORE_ID: preview.blobStoreId! })), 'production_not_enabled')
+  // Production (aktiverad): bara Production-databasen och Production-lagret
+  assert.equal(environmentMismatch(prod.identity, vercel({ VERCEL_ENV: 'production', BLOB_STORE_ID: prod.blobStoreId! })), null)
+  assert.equal(environmentMismatch(prod.identity, vercel({ VERCEL_ENV: 'production', BLOB_STORE_ID: preview.blobStoreId! })), 'target_store_mismatch')
+  assert.equal(environmentMismatch(preview.identity, vercel({ VERCEL_ENV: 'production', BLOB_STORE_ID: prod.blobStoreId! })), 'target_identity_mismatch')
 })
 
 test('databasidentitet: Neon-projekt, gren och databas från servern; klientstyrda värden godtas aldrig', async () => {
