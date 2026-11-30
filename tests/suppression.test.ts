@@ -817,15 +817,24 @@ test('byggkontrollen för Production: eget lager och egen nyckel krävs; Preview
   const prod = SUPPRESSION_TARGETS.production
   const preview = SUPPRESSION_TARGETS.preview
   const env = { VERCEL_OIDC_TOKEN: 'oidc', BLOB_STORE_ID: 'store_prod', DATABASE_URL: 'postgres://u:p@ep-prod-1.x.neon.tech/neondb' }
-  // Som i koden i dag: Production-lagret och fingeravtrycken är inte fastställda – Production stoppas
-  assert.equal(prod.blobStoreId, null)
-  assert.equal(precheck(env, 'production', 'aaaaaaaa'), 'blob_store_unconfigured')
+  // Som i koden i dag: Production-lagret och Preview-fingeravtrycket är fastställda, Production-fingeravtrycket inte
+  assert.equal(prod.blobStoreId, 'store_JhdeCRc5kjQiFWBQ')
+  assert.notEqual(prod.blobStoreId, preview.blobStoreId)
+  assert.equal(preview.keyIdPrefix, 'bb67b7f3')
+  assert.equal(prod.keyIdPrefix, null)
+  const live = { ...env, BLOB_STORE_ID: prod.blobStoreId! }
+  assert.equal(precheck(live, 'production', 'bb67b7f3'), 'preview_key_in_production')
+  assert.equal(precheck(live, 'production', 'aaaaaaaa'), 'key_unpinned', 'Production stoppas tills fingeravtrycket är fastställt')
+  assert.equal(precheck({ ...live, BLOB_STORE_ID: preview.blobStoreId! }, 'preview', 'aaaaaaaa'), 'key_mismatch', 'Preview godtar bara sin egen nyckel')
   const saved = { store: prod.blobStoreId, key: prod.keyIdPrefix, previewKey: preview.keyIdPrefix }
   try {
+    prod.blobStoreId = null
+    assert.equal(precheck(env, 'production', 'aaaaaaaa'), 'blob_store_unconfigured')
     prod.blobStoreId = 'store_prod'
     assert.equal(precheck({ ...env, BLOB_STORE_ID: preview.blobStoreId! }, 'production', 'aaaaaaaa'), 'preview_store_in_production')
     assert.equal(precheck({ ...env, BLOB_STORE_ID: 'store_annan' }, 'production', 'aaaaaaaa'), 'blob_store_mismatch')
     assert.equal(precheck(env, 'production', ''), 'key_missing')
+    preview.keyIdPrefix = null
     assert.equal(precheck(env, 'production', 'aaaaaaaa'), 'preview_key_unpinned')
     preview.keyIdPrefix = 'bbbbbbbb'
     assert.equal(precheck(env, 'production', 'bbbbbbbb'), 'preview_key_in_production')

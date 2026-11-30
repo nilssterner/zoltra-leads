@@ -30,12 +30,13 @@ export interface SuppressionTarget {
 export const SUPPRESSION_TARGETS: Record<'preview' | 'production', SuppressionTarget> = {
   preview: {
     name: 'preview', identity: 'neon:noisy-bar-83666831/br-broad-lake-b9847l48/neondb', gitRef: 'stripe-preview',
-    blobStoreId: 'store_AipKWjCJ4Q8vvnX8', keyIdPrefix: null,
+    blobStoreId: 'store_AipKWjCJ4Q8vvnX8', keyIdPrefix: 'bb67b7f3',
   },
   production: {
     name: 'production', identity: 'neon:noisy-bar-83666831/br-bitter-cake-b91gx9ub/neondb', gitRef: 'main',
-    // Fylls i när Production-lagret är skapat och nyckeln satt (fingeravtrycket visas i Production-byggets logg)
-    blobStoreId: null, keyIdPrefix: null,
+    // Privat lager i Frankfurt, kopplat endast till Production. Nyckelns fingeravtryck fylls i när det visats i
+    // Production-byggets logg (bygget stoppas med key_unpinned tills dess).
+    blobStoreId: 'store_JhdeCRc5kjQiFWBQ', keyIdPrefix: null,
   },
 }
 
