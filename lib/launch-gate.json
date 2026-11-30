@@ -1,4 +1,4 @@
 {
   "productionEnabled": true,
-  "scbRecheckInProduction": false
+  "scbRecheckInProduction": true
 }

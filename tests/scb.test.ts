@@ -712,8 +712,10 @@ test('omkontroll: cron-routen kräver CRON_SECRET och är spärrad i Production'
     process.env.CRON_SECRET = 'test-cron-hemlighet'
     assert.equal((await call('Bearer fel')).status, 401)
     assert.equal((await call('test-cron-hemlighet')).status, 401)
+    // Production: aktiverad (lib/launch-gate.json), men fortfarande bara med rätt hemlighet
     process.env.VERCEL_ENV = 'production'
-    assert.equal((await call('Bearer test-cron-hemlighet')).status, 404, 'inte aktiverad i Production')
+    assert.equal((await call('Bearer fel')).status, 401)
+    assert.equal((await call('Bearer test-cron-hemlighet')).status, 200, 'aktiverad i Production')
     process.env.VERCEL_ENV = 'preview'
     const ok = await call('Bearer test-cron-hemlighet')
     assert.equal(ok.status, 200)

@@ -749,7 +749,7 @@ test('byggkontrollen: verify bara i Preview för stripe-preview, alla andra Verc
   assert.equal(checkMode({ VERCEL: '1', VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'main' }), 'production', 'Production är aktiverad: verify krävs')
   assert.equal(checkMode({ VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'main' }), 'block')
   assert.equal(checkMode({ VERCEL: '1', VERCEL_ENV: 'preview' }), 'block')
-  assert.deepEqual(JSON.parse(readFileSync(path.join(PROJECT_ROOT, 'lib/launch-gate.json'), 'utf8')), { productionEnabled: true, scbRecheckInProduction: false })
+  assert.deepEqual(JSON.parse(readFileSync(path.join(PROJECT_ROOT, 'lib/launch-gate.json'), 'utf8')), { productionEnabled: true, scbRecheckInProduction: true })
   const config = require(path.join(PROJECT_ROOT, 'next.config.js')) as (phase: string) => unknown
   const saved = { VERCEL: process.env.VERCEL, VERCEL_ENV: process.env.VERCEL_ENV, VERCEL_GIT_COMMIT_REF: process.env.VERCEL_GIT_COMMIT_REF }
   const setEnv = (env: Record<string, string | undefined>) => {
