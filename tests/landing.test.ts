@@ -78,7 +78,7 @@ test('FAQ: kort, tangentbordsnåbar och med samma siffror som prisplanerna och k
   const markup = html(Faq)
   const t = text(markup)
   assert.equal((markup.match(/<details/g) ?? []).length, 6)
-  assert.match(t, /Free är gratis och ger 30 krediter en gång\. Pro kostar 899 kr\/mån och Premium 1 499 kr\/mån inklusive moms, det vill säga 719,20 kr respektive 1 199,20 kr exklusive moms\./)
+  assert.match(t, /Free är gratis och ger 30 krediter en gång\. Pro kostar 899 kr\/mån och Premium 1 499 kr\/mån exklusive moms, det vill säga 1 123,75 kr respektive 1 873,75 kr inklusive 25 % moms\./)
   assert.match(t, /En leadsökning kostar 10 krediter och tre mejlförslag kostar 1 kredit/)
   assert.match(t, /Free ger högst 2 leadsökningar\. Pro ger 1 300 krediter och högst 100 sökningar per månad, Premium 3 000 krediter och högst 200 sökningar/)
   assert.match(t, /Utskick direkt från Zoltra finns inte i dag/)

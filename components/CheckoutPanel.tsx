@@ -2,7 +2,7 @@
 import { useRef, useState } from 'react'
 import { useDialogFocus } from '@/components/useDialogFocus'
 import { PLANS } from '@/lib/plans'
-import { priceExclVat, vatIncluded, formatSek, introPrice, INTRO_OFFER, INTRO_OFFER_LAST_DAY } from '@/lib/pricing'
+import { priceInclVat, vatAmount, formatSek, introPrice, INTRO_OFFER, INTRO_OFFER_LAST_DAY } from '@/lib/pricing'
 
 // Val före Stripe Checkout: bekräftelse att köpet görs för ett företag (endast B2B), abonnemangsvillkor och
 // samtycke till att tjänsten börjar direkt. Servern kräver samma bekräftelse.
@@ -55,10 +55,12 @@ export default function CheckoutPanel({ planId, intro: introOffered, onOfferChan
     window.location.href = data.url
   }
 
-  const total = `${formatSek(plan.price)} kr`
-  const excl = `${formatSek(priceExclVat(plan.price))} kr`
-  const vat = `${formatSek(vatIncluded(plan.price))} kr`
-  const introTotal = `${formatSek(introPrice(plan.price))} kr`
+  // Priserna i planen är exklusive moms; Stripe lägger på 25 % svensk moms
+  const excl = `${formatSek(plan.price)} kr`
+  const vat = `${formatSek(vatAmount(plan.price))} kr`
+  const total = `${formatSek(priceInclVat(plan.price))} kr`
+  const introExcl = `${formatSek(introPrice(plan.price))} kr`
+  const introTotal = `${formatSek(priceInclVat(introPrice(plan.price)))} kr`
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40" onClick={e => { if (e.target === e.currentTarget) onClose() }}>
@@ -66,14 +68,14 @@ export default function CheckoutPanel({ planId, intro: introOffered, onOfferChan
         <div>
           <h2 id="checkout-title" className="text-lg font-bold text-slate-900">Teckna {plan.name}</h2>
           {intro ? (
-            // Introduktionspris: bara priser inklusive moms (nuvarande, preliminära prismodellen), ingen exklusive-uppdelning
+            // Introduktionspris: exklusive moms, med beloppet inklusive moms som kunden betalar
             <>
               <dl className="mt-3 text-sm text-slate-700 space-y-1">
-                <div className="flex justify-between font-semibold text-accent-700"><dt>Introduktionspris, de {INTRO_OFFER.months} första månaderna (−{INTRO_OFFER.percentOff} %)</dt><dd className="whitespace-nowrap pl-2">{introTotal}/mån</dd></div>
-                <div className="flex justify-between border-t border-slate-100 pt-1"><dt>Ordinarie pris därefter</dt><dd className="whitespace-nowrap pl-2">{total}/mån</dd></div>
+                <div className="flex justify-between font-semibold text-accent-700"><dt>Introduktionspris exkl. moms, de {INTRO_OFFER.months} första månaderna (−{INTRO_OFFER.percentOff} %)</dt><dd className="whitespace-nowrap pl-2">{introExcl}/mån</dd></div>
+                <div className="flex justify-between border-t border-slate-100 pt-1"><dt>Ordinarie pris exkl. moms därefter</dt><dd className="whitespace-nowrap pl-2">{excl}/mån</dd></div>
               </dl>
               <p className="text-xs text-slate-600 mt-2">
-                Priserna är inklusive 25 % moms. Du betalar {introTotal}/mån de {INTRO_OFFER.months} första kalendermånaderna från abonnemangsstart. Därefter gäller ordinarie pris, {total}/mån, automatiskt. Rabatten visas också i Stripes betalningsformulär. Erbjudandet gäller köp som slutförs senast {INTRO_OFFER_LAST_DAY}.
+                Priserna är exklusive 25 % moms. Du betalar {introTotal}/mån inklusive moms de {INTRO_OFFER.months} första kalendermånaderna från abonnemangsstart. Därefter gäller ordinarie pris, {total}/mån inklusive moms, automatiskt. Rabatten visas också i Stripes betalningsformulär. Erbjudandet gäller köp som slutförs senast {INTRO_OFFER_LAST_DAY}.
               </p>
             </>
           ) : (
@@ -90,7 +92,7 @@ export default function CheckoutPanel({ planId, intro: introOffered, onOfferChan
 
         <label className="flex items-start gap-2 text-sm text-slate-700">
           <input type="checkbox" className="mt-1" checked={isBusiness} onChange={e => setIsBusiness(e.target.checked)} required />
-          <span>Jag köper för ett företag eller i min näringsverksamhet. Zoltra Leads säljs inte till privatpersoner.</span>
+          <span>Jag köper för ett svenskt företag (till exempel aktiebolag, handelsbolag eller enskild firma) i dess verksamhet. Zoltra Leads säljs inte till privatpersoner eller utländska företag. Företagsnamn, faktureringsadress och eventuellt momsregistreringsnummer anger du i Stripes betalningsformulär.</span>
         </label>
 
         <label className="flex items-start gap-2 text-sm text-slate-700">
@@ -107,7 +109,7 @@ export default function CheckoutPanel({ planId, intro: introOffered, onOfferChan
         <div className="flex gap-2">
           <button type="button" onClick={onClose} className="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-semibold text-sm hover:bg-slate-50 transition-colors">Avbryt</button>
           <button type="submit" disabled={state.loading || state.redirecting} className="flex-1 py-2.5 rounded-xl bg-slate-900 text-white font-semibold text-sm hover:bg-slate-800 disabled:opacity-60 transition-colors">
-            {state.loading || state.redirecting ? 'Öppnar betalning…' : `Gå till betalning – ${intro ? introTotal : total}/mån`}
+            {state.loading || state.redirecting ? 'Öppnar betalning…' : `Gå till betalning – ${intro ? introTotal : total}/mån inkl. moms`}
           </button>
         </div>
         <p className="text-xs text-slate-500">Betalningen sker hos Stripe. Planen aktiveras när betalningen är bekräftad.</p>

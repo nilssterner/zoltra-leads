@@ -4,7 +4,7 @@ import { queryOne } from '@/lib/db'
 import { enforceRateLimit } from '@/lib/rateLimit'
 import { serviceUnavailable } from '@/lib/usage'
 import { LEGAL_VERSIONS } from '@/lib/legal'
-import { getStripe, isPaidPlanId, paidPlanAvailable, priceIdFor, appBaseUrl, assertPriceMatches, PriceMismatchError, logStripeError, introCouponId, introOfferConfigured, assertIntroCoupon, IntroCouponError } from '@/lib/billing/config'
+import { getStripe, isPaidPlanId, paidPlanAvailable, priceIdFor, taxRateId, appBaseUrl, assertPriceMatches, assertTaxRate, PriceMismatchError, logStripeError, introCouponId, introOfferConfigured, assertIntroCoupon, IntroCouponError } from '@/lib/billing/config'
 import { introOfferEligible, reserveIntroOffer } from '@/lib/billing/introOffer'
 import { acquireInflight, releaseInflight } from '@/lib/costCaps'
 import { PLANS } from '@/lib/plans'
@@ -75,8 +75,9 @@ async function createCheckout(
   expectIntro: boolean | null
 ) {
   try {
-    // Säljer aldrig till ett annat pris än det Zoltra visar
+    // Säljer aldrig till ett annat pris än det Zoltra visar, och lägger bara på den svenska momsen en gång
     await assertPriceMatches(stripe, planId, priceId)
+    await assertTaxRate(stripe, taxRateId()!)
   } catch (err) {
     if (err instanceof PriceMismatchError) console.error('[zoltra] Stripe-priset stämmer inte med Zoltras prislista:', err.message)
     else logStripeError('Stripe-priset kunde inte hämtas', err)
@@ -139,7 +140,6 @@ async function createCheckout(
       await stripe.checkout.sessions.expire(s.id)
     }
 
-    const automaticTax = process.env.STRIPE_AUTOMATIC_TAX === '1'
     const base = appBaseUrl()
     // Samma val inom samma minut ger samma Checkout-session (skydd mot dubbla anrop)
     const idempotencyKey = `zoltra-checkout-${userId}-${planId}-${customerType}-${introFlag}-${Math.floor(Date.now() / 60_000)}`
@@ -149,7 +149,9 @@ async function createCheckout(
       client_reference_id: userId,
       line_items: [{ price: priceId, quantity: 1 }],
       metadata: { userId, planId, customerType, introOffer: introFlag },
-      subscription_data: { metadata: { userId, planId, introOffer: introFlag } },
+      // Pris exklusive moms + fast svensk moms 25 % (STRIPE_TAX_RATE_SE) på abonnemanget: gäller alla dess fakturor,
+      // även efter planbyte i kundportalen (radens pris byts, abonnemangets momssats ligger kvar)
+      subscription_data: { metadata: { userId, planId, introOffer: introFlag }, default_tax_rates: [taxRateId()!] },
       // Rabatten läggs på av servern; kunden kan inte ange egna rabattkoder
       ...(intro && couponId ? {
         discounts: [{ coupon: couponId }],
@@ -159,7 +161,11 @@ async function createCheckout(
       locale: 'sv',
       success_url: `${base}/?betalning=klar`,
       cancel_url: `${base}/?betalning=avbruten#pris`,
-      ...(automaticTax ? { automatic_tax: { enabled: true }, billing_address_collection: 'required' as const } : {}),
+      // Faktureringsuppgifter för svenska företag samlas in i Checkout: företagsnamn och faktureringsadress krävs,
+      // momsregistreringsnummer är valfritt (alla företag är inte momsregistrerade). Stripe kontrollerar bara formatet
+      // och kan inte begränsa faktureringslandet före betalning – se docs/stripe.md.
+      billing_address_collection: 'required' as const,
+      name_collection: { business: { enabled: true } },
       tax_id_collection: { enabled: true },
       customer_update: { address: 'auto' as const, name: 'auto' as const },
     }, { idempotencyKey })

@@ -1,18 +1,18 @@
-// Gemensam prisdefinition. Priserna i lib/plans.ts anges INKLUSIVE 25 % moms (Pro 899 kr, Premium 1 499 kr)
-// och är exakt det belopp kunden betalar. Exklusive moms och momsbelopp räknas fram härifrån –
-// momsen läggs aldrig på priset en gång till.
+// Gemensam prisdefinition. Priserna i lib/plans.ts anges EXKLUSIVE 25 % moms (Pro 899 kr, Premium 1 499 kr):
+// betalplanerna säljs endast till svenska företag. Stripe lägger på momsen en gång med den fasta svenska momssatsen
+// (STRIPE_TAX_RATE_SE, lib/billing/config.ts). Momsbelopp och pris inklusive moms räknas fram härifrån.
 export const VAT_RATE = 0.25
 
 const round2 = (n: number) => Math.round(n * 100) / 100
 
-/** 899 → 719,20 */
-export function priceExclVat(priceInclVat: number): number {
-  return round2(priceInclVat / (1 + VAT_RATE))
+/** Pris inklusive moms: 899 → 1 123,75 */
+export function priceInclVat(priceExclVat: number): number {
+  return round2(priceExclVat * (1 + VAT_RATE))
 }
 
-/** Momsen som ingår i ett pris inklusive moms: 899 → 179,80 */
-export function vatIncluded(priceInclVat: number): number {
-  return round2(priceInclVat - priceExclVat(priceInclVat))
+/** Momsen på ett pris exklusive moms: 899 → 224,75 */
+export function vatAmount(priceExclVat: number): number {
+  return round2(priceExclVat * VAT_RATE)
 }
 
 /**

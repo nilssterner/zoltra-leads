@@ -1,5 +1,5 @@
 import { PLANS } from '@/lib/plans'
-import { priceExclVat, formatSek, introPrice, INTRO_OFFER, INTRO_OFFER_LAST_DAY } from '@/lib/pricing'
+import { priceInclVat, formatSek, introPrice, INTRO_OFFER, INTRO_OFFER_LAST_DAY } from '@/lib/pricing'
 
 function CheckIcon() {
   return (
@@ -70,22 +70,21 @@ export default function Pricing({ available, onChoose, introOffer }: PricingProp
                         <span className={`text-4xl font-bold tracking-tight ${isHighlighted ? 'text-white' : 'text-slate-900'}`}>
                           {formatSek(plan.price)} kr
                         </span>
-                        <span className={`text-sm ${muted}`}>/mån inkl. moms</span>
+                        <span className={`text-sm ${muted}`}>/mån exkl. moms</span>
                       </div>
-                      {/* Med introduktionspris visas bara priser inklusive moms (enligt den nuvarande, preliminära
-                          prismodellen), så att exklusive-priset inte blandas ihop med introduktionspriset */}
+                      {/* Priser exklusive moms (betalplanerna säljs endast till svenska företag) */}
                       {introOffer ? (
                         <>
                           <p className={`text-sm mt-1 ${muted}`}>Ordinarie månadspris · förnyas varje månad</p>
                           <div className={`mt-3 rounded-xl px-3 py-2.5 text-sm ${isHighlighted ? 'bg-white/10 text-white' : 'bg-accent-50 text-slate-900'}`}>
                             <p className={`text-xs font-semibold uppercase tracking-wider ${isHighlighted ? 'text-accent-200' : 'text-accent-700'}`}>Introduktionspris för nya kunder</p>
-                            <p className="mt-1"><strong>{formatSek(introPrice(plan.price))} kr/mån inkl. moms</strong> de {INTRO_OFFER.months} första månaderna</p>
-                            <p className={`mt-0.5 ${muted}`}>Därefter ordinarie pris, {formatSek(plan.price)} kr/mån inkl. moms, automatiskt</p>
+                            <p className="mt-1"><strong>{formatSek(introPrice(plan.price))} kr/mån exkl. moms</strong> de {INTRO_OFFER.months} första månaderna</p>
+                            <p className={`mt-0.5 ${muted}`}>Därefter ordinarie pris, {formatSek(plan.price)} kr/mån exkl. moms, automatiskt</p>
                           </div>
                         </>
                       ) : (
                         <p className={`text-sm mt-1 ${muted}`}>
-                          {formatSek(priceExclVat(plan.price))} kr/mån exkl. moms · förnyas varje månad
+                          {formatSek(priceInclVat(plan.price))} kr/mån inkl. moms · förnyas varje månad
                         </p>
                       )}
                     </>
@@ -154,8 +153,8 @@ export default function Pricing({ available, onChoose, introOffer }: PricingProp
 
         <p className="text-center text-xs text-slate-500 mt-8">
           {introOffer
-            ? 'Alla priser, även introduktionspriset, är inklusive 25 % moms. Priset exklusive moms finns i abonnemangsvillkoren. '
-            : 'Priserna är inklusive 25 % moms. Priset exklusive moms visas under. '}
+            ? 'Alla priser, även introduktionspriset, är exklusive 25 % moms. Betalplanerna säljs endast till svenska företag. '
+            : 'Priserna är exklusive 25 % moms. Betalplanerna säljs endast till svenska företag. '}
           Läs mer i <a href="/abonnemangsvillkor" className="underline underline-offset-2 hover:text-slate-800">abonnemangsvillkoren</a>.
         </p>
         {introOffer && (

@@ -124,12 +124,12 @@ export default function AbonnemangPage() {
                   {hasSubscription ? (
                     <>
                       <p className="text-sm text-slate-600 mt-1">
-                        {formatSek(stripePlan!.price)} kr/mån inkl. moms
+                        {formatSek(stripePlan!.price)} kr/mån exkl. moms
                         {!sub!.cancelAtPeriodEnd && sub!.currentPeriodEnd ? ` · förnyas ${date(sub!.currentPeriodEnd)}` : ''}
                       </p>
                       {sub!.introEndsAt && (
                         <p className="text-sm text-accent-700 mt-1">
-                          Introduktionspris {formatSek(introPrice(stripePlan!.price))} kr/mån inkl. moms till {date(sub!.introEndsAt)}. Därefter ordinarie pris, {formatSek(stripePlan!.price)} kr/mån inkl. moms, automatiskt.
+                          Introduktionspris {formatSek(introPrice(stripePlan!.price))} kr/mån exkl. moms till {date(sub!.introEndsAt)}. Därefter ordinarie pris, {formatSek(stripePlan!.price)} kr/mån exkl. moms, automatiskt.
                         </p>
                       )}
                     </>
@@ -177,7 +177,7 @@ export default function AbonnemangPage() {
                     </button>
                     <p className="text-xs text-slate-500 text-center -mt-0.5">
                       Till {otherPlan.name}, {formatSek(otherPlan.price)} kr/mån · {otherPlan.limits.credits.toLocaleString('sv-SE')} krediter
-                      {sub!.introEndsAt ? ` (introduktionspris ${formatSek(introPrice(otherPlan.price))} kr/mån inkl. moms till ${date(sub!.introEndsAt)})` : ''}
+                      {sub!.introEndsAt ? ` (introduktionspris ${formatSek(introPrice(otherPlan.price))} kr/mån exkl. moms till ${date(sub!.introEndsAt)})` : ''}
                     </p>
                     <button
                       type="button" onClick={() => open('manage')} disabled={busy !== null}

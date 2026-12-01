@@ -68,6 +68,10 @@ async function checkoutCompleted(client: PoolClient, event: Stripe.Event, sessio
      WHERE user_id = $1 AND (stripe_subscription_id IS NULL OR status = ANY($3))`,
     [row.user_id, idOf(session.subscription), ENDED]
   )
+  // Endast svenska företag: avvikande eller saknat faktureringsland registreras för manuell kontroll. Förmånerna
+  // hålls inne av fakturahändelserna (invoicePaid) tills avvikelsen är hanterad. Ingen automatisk återbetalning.
+  const country = obj(obj(session.customer_details).address).country
+  if (country !== 'SE') await recordCountryReview(client, event.id, row.user_id)
   // Rabatterad Checkout (Zoltras egen metadata): erbjudandet är utnyttjat från händelsens tidpunkt
   if (obj(session.metadata).introOffer === '1') await redeemIntroOffer(client, row.user_id, event.created, event.id)
   return 'processed'
@@ -129,7 +133,7 @@ function invoiceSubscriptionId(invoice: Obj): string | null {
   return idOf(obj(obj(invoice.parent).subscription_details).subscription) ?? idOf(invoice.subscription)
 }
 
-async function invoicePaid(client: PoolClient, invoice: Obj): Promise<EventResult> {
+async function invoicePaid(client: PoolClient, invoice: Obj, eventId: string): Promise<EventResult> {
   const subId = invoiceSubscriptionId(invoice)
   if (!subId) return 'ignored' // inte en abonnemangsfaktura
   const lines = ((obj(invoice.lines).data as unknown[] | undefined) ?? []).map(obj)
@@ -150,6 +154,14 @@ async function invoicePaid(client: PoolClient, invoice: Obj): Promise<EventResul
   const row = rows[0]
   if (!row) throw new RetryLaterError('Fakturan kan inte kopplas till ett abonnemang ännu')
 
+  // Endast svenska företag: fakturans faktureringsland måste vara SE och ingen landsavvikelse får vara ohanterad.
+  // Annars ger fakturan inga betalda förmåner (paid_through ändras inte) och registreras för manuell kontroll.
+  if (obj(invoice.customer_address).country !== 'SE') {
+    await recordCountryReview(client, eventId, row.user_id)
+    return 'processed'
+  }
+  if (await countryReviewOpen(client, row.user_id)) return 'processed'
+
   // Ny period: den betalda planen gäller. Samma period (t.ex. proraterad uppgradering): den högre behålls.
   const invoicePlan = paidPlans[0] ?? null
   const samePeriod = row.paid_through != null && new Date(row.paid_through).getTime() >= periodEnd * 1000
@@ -166,6 +178,20 @@ async function invoicePaid(client: PoolClient, invoice: Obj): Promise<EventResul
     [row.user_id, paidPlanId, periodEnd]
   )
   return 'processed'
+}
+
+/** Avvikande faktureringsland (endast svenska företag säljs till): registreras en gång per händelse för manuell kontroll */
+async function recordCountryReview(client: PoolClient, eventId: string, userId: string): Promise<void> {
+  console.error('[zoltra] Köp med faktureringsland utanför Sverige eller utan land – betalda förmåner hålls inne', { event: eventId })
+  await client.query(
+    `INSERT INTO billing_reviews (stripe_event_id, type, user_id) VALUES ($1, 'billing_country', $2) ON CONFLICT (stripe_event_id) DO NOTHING`,
+    [eventId, userId])
+}
+
+/** Finns en ohanterad landsavvikelse för kontot? Då ges inga betalda förmåner förrän den är hanterad (resolved_at). */
+async function countryReviewOpen(client: PoolClient, userId: string): Promise<boolean> {
+  const { rows } = await client.query(`SELECT 1 FROM billing_reviews WHERE user_id = $1 AND type = 'billing_country' AND resolved_at IS NULL LIMIT 1`, [userId])
+  return rows.length > 0
 }
 
 async function invoiceFailed(client: PoolClient, invoice: Obj): Promise<EventResult> {
@@ -207,7 +233,7 @@ async function apply(client: PoolClient, event: Stripe.Event): Promise<EventResu
     case 'customer.subscription.paused':
     case 'customer.subscription.resumed': return subscriptionChanged(client, event, o)
     case 'invoice.paid':
-    case 'invoice.payment_succeeded': return invoicePaid(client, o)
+    case 'invoice.payment_succeeded': return invoicePaid(client, o, event.id)
     case 'invoice.payment_failed': return invoiceFailed(client, o)
     case 'charge.refunded':
     case 'charge.dispute.created':

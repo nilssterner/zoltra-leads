@@ -22,7 +22,7 @@ export interface PlanLimits {
 export interface Plan {
   id: PlanId
   name: string
-  /** Pris per månad i kronor INKLUSIVE 25 % moms (det kunden betalar). Se lib/pricing.ts. */
+  /** Pris per månad i kronor EXKLUSIVE 25 % moms (svenska företag). Se lib/pricing.ts. */
   price: number
   /** Inaktiva planer behandlas som Free även om de står i databasen. Betalplaner aktiveras med Stripe. */
   enabled: boolean

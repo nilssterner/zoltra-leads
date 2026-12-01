@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import LegalLayout, { Section } from '@/components/LegalLayout'
 import { PLANS, CREDIT_COSTS } from '@/lib/plans'
-import { priceExclVat, formatSek, introPrice, INTRO_OFFER, INTRO_OFFER_LAST_DAY } from '@/lib/pricing'
+import { priceInclVat, formatSek, introPrice, INTRO_OFFER, INTRO_OFFER_LAST_DAY } from '@/lib/pricing'
 
 export const metadata: Metadata = { title: 'Abonnemangsvillkor | Zoltra Leads' }
 
@@ -13,8 +13,10 @@ export default function AbonnemangsvillkorPage() {
     <LegalLayout title="Abonnemangsvillkor">
       <Section title="Vem kan teckna en betalplan">
         <p>
-          Betalplanerna Pro och Premium säljs endast till företag och andra som köper i sin näringsverksamhet. När du tecknar
-          en betalplan bekräftar du att du köper för ett företag. Zoltra Leads säljs inte till privatpersoner.
+          Betalplanerna Pro och Premium säljs endast till svenska företag, till exempel aktiebolag, handelsbolag och enskilda
+          firmor, som köper i sin verksamhet. När du tecknar en betalplan bekräftar du att du köper för ett svenskt företag
+          och anger företagets namn och svenska faktureringsadress i betalningsformuläret. Zoltra Leads säljs inte till
+          privatpersoner eller utländska företag. Ett köp som inte uppfyller detta kan sägas upp av oss och återbetalas.
         </p>
         <p>
           Har du tecknat ett abonnemang som privatperson innan de här villkoren började gälla påverkas det inte, och du har kvar
@@ -26,11 +28,11 @@ export default function AbonnemangsvillkorPage() {
         <ul>
           <li><strong>{free.name}:</strong> 0 kr. {free.limits.credits} krediter en gång och högst {free.limits.leadSearches} leadsökningar.</li>
           <li>
-            <strong>{pro.name}:</strong> {formatSek(pro.price)} kr/mån inklusive moms ({formatSek(priceExclVat(pro.price))} kr exklusive moms).
+            <strong>{pro.name}:</strong> {formatSek(pro.price)} kr/mån exklusive moms ({formatSek(priceInclVat(pro.price))} kr inklusive 25 % moms).
             {' '}{pro.limits.credits.toLocaleString('sv-SE')} krediter och högst {pro.limits.leadSearches} leadsökningar per period.
           </li>
           <li>
-            <strong>{premium.name}:</strong> {formatSek(premium.price)} kr/mån inklusive moms ({formatSek(priceExclVat(premium.price))} kr exklusive moms).
+            <strong>{premium.name}:</strong> {formatSek(premium.price)} kr/mån exklusive moms ({formatSek(priceInclVat(premium.price))} kr inklusive 25 % moms).
             {' '}{premium.limits.credits.toLocaleString('sv-SE')} krediter och högst {premium.limits.leadSearches} leadsökningar per period.
           </li>
         </ul>

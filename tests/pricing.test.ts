@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import Pricing from '@/components/Pricing'
 import QuotaBar from '@/components/QuotaBar'
 import { PLANS } from '@/lib/plans'
-import { priceExclVat, vatIncluded, formatSek } from '@/lib/pricing'
+import { priceInclVat, vatAmount, formatSek } from '@/lib/pricing'
 import CheckoutPanel from '@/components/CheckoutPanel'
 
 // Prisvisningen: tre planer, rätt priser och inga löften om funktioner som inte finns.
@@ -15,11 +15,11 @@ const text = renderToStaticMarkup(createElement(Pricing))
   .replace(/<[^>]+>/g, ' ')
   .replace(/[\s  ]+/g, ' ')
 
-test('visar exakt Free 0 kr, Pro 899 kr/mån och Premium 1 499 kr/mån inkl. moms', () => {
+test('visar exakt Free 0 kr, Pro 899 kr/mån och Premium 1 499 kr/mån exkl. moms', () => {
   assert.match(text, /Free 0 kr/)
-  assert.match(text, /Pro 899 kr \/mån inkl\. moms 719,20 kr\/mån exkl\. moms/)
-  assert.match(text, /Premium 1 499 kr \/mån inkl\. moms 1 199,20 kr\/mån exkl\. moms/)
-  assert.match(text, /Priserna är inklusive 25 % moms/)
+  assert.match(text, /Pro 899 kr \/mån exkl\. moms 1 123,75 kr\/mån inkl\. moms/)
+  assert.match(text, /Premium 1 499 kr \/mån exkl\. moms 1 873,75 kr\/mån inkl\. moms/)
+  assert.match(text, /Priserna är exklusive 25 % moms\. Betalplanerna säljs endast till svenska företag/)
   assert.match(text, /förnyas varje månad/)
   assert.ok(!/Pro Max|\bStart\b|395|995|2 495/.test(text), 'gamla planer eller priser visas')
 })
@@ -80,22 +80,23 @@ test('kreditrutan förklarar när krediter eller sökningar tar slut', () => {
     /Gratiskrediterna har redan använts för den här e-postadressen/)
 })
 
-test('gemensam prisdefinition: 25 % moms ingår i priset och läggs aldrig på igen', () => {
-  assert.deepEqual([priceExclVat(899), vatIncluded(899)], [719.2, 179.8])
-  assert.deepEqual([priceExclVat(1499), vatIncluded(1499)], [1199.2, 299.8])
-  assert.equal(priceExclVat(899) + vatIncluded(899), 899)
-  assert.equal(formatSek(719.2).replace(/[\u00a0\u202f]/g, ' '), '719,20')
+test('gemensam prisdefinition: priser exklusive moms, 25 % svensk moms läggs på en gång', () => {
+  assert.deepEqual([priceInclVat(899), vatAmount(899)], [1123.75, 224.75])
+  assert.deepEqual([priceInclVat(1499), vatAmount(1499)], [1873.75, 374.75])
+  assert.equal(899 + vatAmount(899), priceInclVat(899))
+  assert.equal(formatSek(1123.75).replace(/[\u00a0\u202f]/g, ' '), '1 123,75')
   assert.deepEqual([PLANS.pro.price, PLANS.pro_max.price], [899, 1499])
 })
 
 test('köprutan visar totalpris, moms, månadsvis förnyelse och när abonnemanget börjar gälla', () => {
-  for (const [planId, total, excl, vat, credits] of [['pro', '899', '719,20', '179,80', '1 300'], ['pro_max', '1 499', '1 199,20', '299,80', '3 000']] as const) {
+  for (const [planId, total, excl, vat, credits] of [['pro', '1 123,75', '899', '224,75', '1 300'], ['pro_max', '1 873,75', '1 499', '374,75', '3 000']] as const) {
     const t = renderToStaticMarkup(createElement(CheckoutPanel, { planId, onClose: () => {} })).replace(/<[^>]+>/g, ' ').replace(/[\s\u00a0\u202f]+/g, ' ')
     assert.match(t, new RegExp(`Pris exkl\\. moms ${excl} kr/mån Moms 25 % ${vat} kr/mån Att betala per månad ${total} kr`))
     assert.match(t, new RegExp(`${credits} krediter blir tillgängliga när betalningen är bekräftad`))
     assert.match(t, /förnyas automatiskt varje månad tills du säger upp det/)
-    assert.match(t, new RegExp(`Gå till betalning – ${total} kr/mån`))
+    assert.match(t, new RegExp(`Gå till betalning – ${total} kr/mån inkl\\. moms`))
     assert.match(t, /abonnemangsvillkoren/)
-    assert.ok(!/1 123,75|1 873,75/.test(t))
+    assert.match(t, /svenskt företag/)
+    assert.ok(!/1 404,69|2 342,19/.test(t), 'momsen läggs inte på två gånger')
   }
 })

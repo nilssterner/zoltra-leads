@@ -2,6 +2,28 @@
 
 **Status:** förberett 28 oktober 2026. Inga Stripe-nycklar är satta, så betalplanerna visas som "Går inte att teckna ännu" och inga Stripe-anrop görs.
 
+## Svensk B2B-prissättning (2026-12-01)
+
+- Pro 899 kr och Premium 1 499 kr per månad **exklusive** moms (`lib/plans.ts`). Stripe-priserna ska ha
+  `tax_behavior: exclusive` och exakt de beloppen; priser inklusive moms avvisas (`priceMismatch`).
+- Fast svensk moms 25 %: `STRIPE_TAX_RATE_SE` (Tax Rate: aktiv, 25 %, exklusive, land SE – kontrolleras före varje
+  Checkout) läggs som `subscription_data.default_tax_rates`, så den följer abonnemangets alla fakturor även efter
+  planbyte i kundportalen. `STRIPE_AUTOMATIC_TAX` får inte vara satt (då stängs kassan), så momsen läggs på en gång.
+- Checkout samlar in företagsnamn (`name_collection.business`), faktureringsadress (krävs) och valfritt
+  momsregistreringsnummer. Kunden bekräftar i köprutan att köpet görs för ett svenskt företag.
+- **Begränsning:** Stripe Checkout kan inte begränsa faktureringslandet före betalning, och Stripe verifierar inte
+  företagsstatus (momsregistreringsnummer kontrolleras bara till formatet vid betalning, mot myndighetsregister i
+  efterhand). Före betalning bygger regeln på kundens bekräftelse och villkoren.
+- **Kontroll efter Checkout** (`lib/billing/webhook.ts`): är faktureringslandet i `checkout.session.completed`
+  eller på fakturan (`customer_address`) inte `SE`, eller saknas det, registreras händelsen som `billing_country` i
+  `billing_reviews` och fakturan ger inga betalda förmåner (`paid_through` ändras inte). Så länge en sådan avvikelse
+  är ohanterad (`resolved_at IS NULL`) ger inga fakturor förmåner. Ingen automatisk återbetalning: avvikelsen
+  hanteras manuellt (säg upp och återbetala i Stripe, eller sätt `resolved_at` efter kontroll – förmånerna gäller
+  då från nästa betalda faktura).
+- Gamla pris-id (inklusive moms) kan anges efter komma i `STRIPE_PRICE_PRO`/`STRIPE_PRICE_PREMIUM` så att befintliga
+  abonnemang känns igen; alla testabonnemang på de gamla priserna är avslutade.
+
+
 ## Flöde
 
 1. **Prissidan:** användaren väljer Pro eller Premium. Knappen visas bara när servern rapporterar att planen är köpbar (`/api/billing/status`).

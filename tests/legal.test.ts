@@ -39,14 +39,15 @@ test('integritetspolicyn täcker användare, kontaktpersoner, grunder, mottagare
   assert.ok(!/lagras inte din information på servern|genererar aldrig/.test(t), 'gamla felaktiga påståenden borta')
 })
 
-test('abonnemangsvillkor: endast företag, priser inkl. moms, förnyelse och uppsägning', () => {
+test('abonnemangsvillkor: endast svenska företag, priser exkl. moms, förnyelse och uppsägning', () => {
   const t = text(render(Abonnemangsvillkor))
   assert.ok(!/går ännu inte att teckna/.test(t), 'betalplanerna beskrivs som tillgängliga')
-  assert.match(t, /säljs endast till företag/)
+  assert.match(t, /säljs endast till svenska företag/)
+  assert.match(t, /enskilda\s+firmor/)
   assert.match(t, /förnyas och debiteras automatiskt varje månad/)
   assert.match(t, /Uppsägningen gäller från slutet av den period du har betalat för/)
-  assert.match(t, /Pro: 899 kr\/mån inklusive moms \(719,20 kr exklusive moms\)/)
-  assert.match(t, /Premium: 1 499 kr\/mån inklusive moms \(1 199,20 kr exklusive moms\)/)
+  assert.match(t, /Pro: 899 kr\/mån exklusive moms \(1 123,75 kr inklusive 25 % moms\)/)
+  assert.match(t, /Premium: 1 499 kr\/mån exklusive moms \(1 873,75 kr inklusive 25 % moms\)/)
   assert.match(t, /rättigheter du har som konsument enligt tvingande lag/, 'befintliga konsumentabonnemang påverkas inte')
   assert.match(t, /förs inte över till nästa period/)
 })
@@ -84,9 +85,9 @@ test('registrering länkar till villkor och integritetspolicy utan förkryssad r
 
 test('priskorten visar pris både exklusive och inklusive moms', () => {
   const t = text(render(Pricing))
-  assert.match(t, /899 kr \/mån inkl\. moms 719,20 kr\/mån exkl\. moms/)
-  assert.match(t, /1 499 kr \/mån inkl\. moms 1 199,20 kr\/mån exkl\. moms/)
-  assert.ok(!/1 123,75|1 873,75/.test(t), 'momsen läggs inte på två gånger')
+  assert.match(t, /899 kr \/mån exkl\. moms 1 123,75 kr\/mån inkl\. moms/)
+  assert.match(t, /1 499 kr \/mån exkl\. moms 1 873,75 kr\/mån inkl\. moms/)
+  assert.ok(!/1 404,69|2 342,19/.test(t), 'momsen läggs inte på två gånger')
 })
 
 test('juridiska versioner: ändrad villkorstext kräver höjd version i lib/legal.ts', () => {
@@ -99,7 +100,7 @@ test('juridiska versioner: ändrad villkorstext kräver höjd version i lib/lega
   const recorded = {
     villkor: ['app/villkor/page.tsx', '2026-11-02', 'f0be32b43b77fbf9'],
     integritet: ['app/integritet/page.tsx', '2026-11-29', 'bdf0bb0510a35276'],
-    abonnemangsvillkor: ['app/abonnemangsvillkor/page.tsx', '2026-11-12.2', '037fad5ad67fc7f2'],
+    abonnemangsvillkor: ['app/abonnemangsvillkor/page.tsx', '2026-12-01', '192fbfc748ea466f'],
   } as const
   for (const [doc, [file, version, digest]] of Object.entries(recorded)) {
     assert.deepEqual([LEGAL_VERSIONS[doc as keyof typeof LEGAL_VERSIONS], hash(file)], [version, digest],

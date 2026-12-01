@@ -28,6 +28,7 @@ const ENV = {
   STRIPE_WEBHOOK_SECRET: 'whsec_zoltra_test',
   STRIPE_PRICE_PRO: 'price_pro_test',
   STRIPE_PRICE_PREMIUM: 'price_premium_test',
+  STRIPE_TAX_RATE_SE: 'txr_se_test',
 }
 let db: TestDb
 let stopDb: () => Promise<void>
@@ -44,12 +45,20 @@ const STRIPE_EVENTS: unknown[] = []
 // Checkout-sessioner i den mockade Stripe-kontot (skapade, listade och avslutade)
 type MockSession = { id: string; status: string; customer: string | null; metadata: Record<string, string | null>; url: string; failExpire?: boolean; coupon?: string | null }
 const CHECKOUT_SESSIONS: MockSession[] = []
-// Prisobjekt i Stripe, uppsatta som i testkontot: 899 / 1 499 kr inklusive moms
+// Prisobjekt i Stripe, uppsatta som i testkontot: 899 / 1 499 kr exklusive moms
 const PRICES: Record<string, { unit_amount: number; tax_behavior: string }> = {
-  price_pro_test: { unit_amount: 89900, tax_behavior: 'inclusive' },
-  price_premium_test: { unit_amount: 149900, tax_behavior: 'inclusive' },
-  price_pro_moms_tva_ganger: { unit_amount: 112375, tax_behavior: 'inclusive' }, // 25 % pålagt en gång till – fel
-  price_pro_exklusive_utan_skatt: { unit_amount: 71920, tax_behavior: 'exclusive' }, // ingen moms skulle läggas på
+  price_pro_test: { unit_amount: 89900, tax_behavior: 'exclusive' },
+  price_premium_test: { unit_amount: 149900, tax_behavior: 'exclusive' },
+  price_pro_inklusive: { unit_amount: 89900, tax_behavior: 'inclusive' }, // momsen skulle räknas två gånger – fel
+  price_pro_moms_pa_lagd: { unit_amount: 112375, tax_behavior: 'exclusive' }, // 25 % redan pålagt i beloppet – fel
+}
+// Momssatser i Stripe: den svenska (25 %, exklusive, SE) och flera som avviker
+const TAX_RATES: Record<string, Record<string, unknown>> = {
+  txr_se_test: { object: 'tax_rate', active: true, percentage: 25, inclusive: false, country: 'SE' },
+  txr_inklusive: { object: 'tax_rate', active: true, percentage: 25, inclusive: true, country: 'SE' },
+  txr_tolv: { object: 'tax_rate', active: true, percentage: 12, inclusive: false, country: 'SE' },
+  txr_norge: { object: 'tax_rate', active: true, percentage: 25, inclusive: false, country: 'NO' },
+  txr_inaktiv: { object: 'tax_rate', active: false, percentage: 25, inclusive: false, country: 'SE' },
 }
 // Kuponger i Stripe för introduktionserbjudandet: en korrekt och flera som avviker
 const INTRO_COUPON = { object: 'coupon', valid: true, percent_off: 20, amount_off: null, duration: 'repeating', duration_in_months: 2, applies_to: null }
@@ -128,6 +137,8 @@ beforeEach(() => {
       return json({ object: 'list', data, has_more: false, url: '/v1/events' })
     }
     const price = url.match(/\/v1\/prices\/([^/?]+)/)?.[1]
+    const taxRate = url.match(/\/v1\/tax_rates\/([^/?]+)/)?.[1]
+    if (taxRate && TAX_RATES[taxRate]) return json({ id: taxRate, ...TAX_RATES[taxRate] })
     if (price && PRICES[price]) return json({ id: price, object: 'price', active: true, currency: 'sek', type: 'recurring', recurring: { interval: 'month', interval_count: 1 }, ...PRICES[price] })
     const couponId = url.match(/\/v1\/coupons\/([^/?]+)/)?.[1]
     if (couponId) {
@@ -158,8 +169,10 @@ const subscription = (o: { id: string; customer: string; userId?: string; status
 const line = (price: string, amount: number, end: number, start = end - 30 * DAY) =>
   ({ amount, period: { start, end }, pricing: { type: 'price_details', price_details: { price } } })
 
+// Faktureringsuppgifter från Checkout: endast svenska företag (lib/billing/webhook.ts håller annars inne förmånerna)
+const SWEDISH_BUYER = { address: { country: 'SE' } }
 const invoice = (subId: string, customer: string, end: number, lines = [line(ENV.STRIPE_PRICE_PRO, 89900, end)]) => ({
-  id: `in_${++eventCounter}`, object: 'invoice', customer,
+  id: `in_${++eventCounter}`, object: 'invoice', customer, customer_address: { country: 'SE' },
   parent: { subscription_details: { subscription: subId } },
   lines: { data: lines },
 })
@@ -181,7 +194,7 @@ async function plan(email: string) {
 /** Kund + aktivt, betalt Pro-abonnemang via verifierade händelser. */
 async function subscribe(email: string, customer: string, subId: string, at = now) {
   const uid = await userId(email)
-  await send(event('checkout.session.completed', { id: `cs_${subId}`, object: 'checkout.session', mode: 'subscription', customer, subscription: subId, client_reference_id: uid }, at))
+  await send(event('checkout.session.completed', { id: `cs_${subId}`, object: 'checkout.session', mode: 'subscription', customer_details: SWEDISH_BUYER, customer, subscription: subId, client_reference_id: uid }, at))
   await send(event('customer.subscription.created', subscription({ id: subId, customer, userId: uid }), at))
   await send(event('invoice.paid', invoice(subId, customer, now + 29 * DAY), at))
   return uid
@@ -241,6 +254,12 @@ test('checkout skapar en kund per konto och sparar samtycket; planen aktiveras i
   assert.equal(session.get('line_items[0][price]'), ENV.STRIPE_PRICE_PRO)
   assert.equal(session.get('subscription_data[metadata][userId]'), uid)
   assert.equal(session.get('tax_id_collection[enabled]'), 'true', 'företag kan ange momsregistreringsnummer')
+  // Faktureringsuppgifter för företag och fast svensk moms på abonnemanget (inte Stripe Tax)
+  assert.equal(session.get('billing_address_collection'), 'required')
+  assert.equal(session.get('name_collection[business][enabled]'), 'true')
+  assert.equal(session.get('subscription_data[default_tax_rates][0]'), ENV.STRIPE_TAX_RATE_SE)
+  assert.equal(session.get('automatic_tax[enabled]'), null)
+  assert.equal(session.get('line_items[0][tax_rates][0]'), null, 'momsen läggs bara på en gång')
   assert.match(session.get('success_url')!, /betalning=klar/)
 
   const { rows } = await db.query<{ customer_type: string; immediate_start_consent: boolean; terms_version: string }>(
@@ -275,7 +294,7 @@ test('webhook: ogiltig signatur eller saknad konfiguration ändrar ingenting', a
 test('köp: planen gäller först när perioden är betald; krediter 1 300 för Pro', async () => {
   await createVerifiedUser(authRoute, 'stripe-pro@example.se')
   const uid = await userId('stripe-pro@example.se')
-  await send(event('checkout.session.completed', { id: 'cs_pro', object: 'checkout.session', mode: 'subscription', customer: 'cus_pro', subscription: 'sub_pro', client_reference_id: uid }))
+  await send(event('checkout.session.completed', { id: 'cs_pro', object: 'checkout.session', mode: 'subscription', customer_details: SWEDISH_BUYER, customer: 'cus_pro', subscription: 'sub_pro', client_reference_id: uid }))
   await send(event('customer.subscription.created', subscription({ id: 'sub_pro', customer: 'cus_pro', userId: uid, status: 'incomplete' })))
   assert.equal((await plan('stripe-pro@example.se')).planId, 'free')
   await send(event('customer.subscription.updated', subscription({ id: 'sub_pro', customer: 'cus_pro', userId: uid }), now + 1))
@@ -366,6 +385,38 @@ test('misslyckad betalning, nedgradering, uppsägning och avslut', async () => {
   assert.equal((await db.query<{ s: string }>('SELECT status AS s FROM subscriptions WHERE user_id = $1', [uid])).rows[0].s, 'canceled')
 })
 
+test('endast svenska företag: faktureringsland utanför SE eller saknat ger inga förmåner och registreras för granskning', async () => {
+  const reviews = async (uid: string) => (await db.query<{ type: string; resolved_at: Date | null }>(
+    `SELECT type, resolved_at FROM billing_reviews WHERE user_id = $1 ORDER BY id`, [uid])).rows
+  const at = now
+  // Checkout med tyskt faktureringsland: fakturan (även med svensk adress) ger ingen betald plan
+  await createVerifiedUser(authRoute, 'stripe-land-de@example.se')
+  const de = await userId('stripe-land-de@example.se')
+  await send(event('checkout.session.completed', { id: 'cs_de', object: 'checkout.session', mode: 'subscription',
+    customer_details: { address: { country: 'DE' } }, customer: 'cus_de', subscription: 'sub_de', client_reference_id: de }, at))
+  await send(event('customer.subscription.created', subscription({ id: 'sub_de', customer: 'cus_de', userId: de }), at))
+  const paid = await send(event('invoice.paid', invoice('sub_de', 'cus_de', now + 29 * DAY), at))
+  assert.equal(paid.status, 200, 'ingen ny leverans från Stripe behövs')
+  assert.equal((await plan('stripe-land-de@example.se')).planId, 'free', 'inga betalda förmåner')
+  assert.deepEqual((await reviews(de)).map(r => r.type), ['billing_country'])
+  // Fakturan saknar land eller har ett annat land: hålls inne och registreras
+  await createVerifiedUser(authRoute, 'stripe-land-no@example.se')
+  const no = await userId('stripe-land-no@example.se')
+  await send(event('checkout.session.completed', { id: 'cs_no', object: 'checkout.session', mode: 'subscription',
+    customer_details: SWEDISH_BUYER, customer: 'cus_no', subscription: 'sub_no', client_reference_id: no }, at))
+  await send(event('customer.subscription.created', subscription({ id: 'sub_no', customer: 'cus_no', userId: no }), at))
+  await send(event('invoice.paid', { ...invoice('sub_no', 'cus_no', now + 29 * DAY), customer_address: { country: 'NO' } }, at))
+  assert.equal((await plan('stripe-land-no@example.se')).planId, 'free')
+  await send(event('invoice.paid', { ...invoice('sub_no', 'cus_no', now + 29 * DAY), customer_address: null }, at))
+  assert.equal((await plan('stripe-land-no@example.se')).planId, 'free', 'saknat land ger inga förmåner')
+  assert.equal((await reviews(no)).length, 2)
+  // Efter manuell kontroll (resolved_at): nästa svenska faktura ger förmånerna, ingen automatisk återbetalning
+  await db.query(`UPDATE billing_reviews SET resolved_at = now() WHERE user_id = $1`, [no])
+  await send(event('invoice.paid', invoice('sub_no', 'cus_no', now + 29 * DAY), at))
+  assert.equal((await plan('stripe-land-no@example.se')).planId, 'pro')
+  assert.ok(!stripeRequests.some(r => r.url.includes('/v1/refunds')), 'ingen automatisk återbetalning')
+})
+
 test('kontoisolering: en Stripe-kund kopplas aldrig om till ett annat konto', async () => {
   await createVerifiedUser(authRoute, 'stripe-agare@example.se')
   await createVerifiedUser(authRoute, 'stripe-annan@example.se')
@@ -373,7 +424,7 @@ test('kontoisolering: en Stripe-kund kopplas aldrig om till ett annat konto', as
   const other = await userId('stripe-annan@example.se')
 
   // Checkout för en annan användare med samma kund ignoreras
-  assert.equal((await send(event('checkout.session.completed', { id: 'cs_iso2', object: 'checkout.session', mode: 'subscription', customer: 'cus_iso', subscription: 'sub_iso2', client_reference_id: other }))).body.result, 'ignored')
+  assert.equal((await send(event('checkout.session.completed', { id: 'cs_iso2', object: 'checkout.session', mode: 'subscription', customer_details: SWEDISH_BUYER, customer: 'cus_iso', subscription: 'sub_iso2', client_reference_id: other }))).body.result, 'ignored')
   // Metadata med fel användare ändrar inte ägaren: kunden avgör
   await send(event('customer.subscription.updated', subscription({ id: 'sub_iso', customer: 'cus_iso', userId: other, price: ENV.STRIPE_PRICE_PREMIUM }), now + 1))
   await send(event('invoice.paid', invoice('sub_iso', 'cus_iso', now + 29 * DAY, [line(ENV.STRIPE_PRICE_PREMIUM, 60000, now + 29 * DAY)])))
@@ -410,34 +461,49 @@ test('befintligt abonnemang: nytt köp nekas, kundportal öppnas, kontoradering 
   assert.match((await del.json()).error, /Säg upp ditt abonnemang/)
 })
 
-test('kassan säljer bara om Stripe-priset motsvarar Zoltras prislista (899 / 1 499 kr inkl. moms)', async () => {
-  const { priceMismatch } = config
+test('kassan säljer bara med priser exklusive moms (899 / 1 499 kr) och den svenska momssatsen 25 %', async () => {
+  const { priceMismatch, taxRateMismatch } = config
   const price = (unit_amount: number, tax_behavior: string, extra = {}) =>
     ({ active: true, currency: 'sek', type: 'recurring', recurring: { interval: 'month', interval_count: 1 }, unit_amount, tax_behavior, ...extra }) as never
-  assert.equal(priceMismatch('pro', price(89900, 'inclusive')), null)
-  assert.equal(priceMismatch('pro_max', price(149900, 'inclusive')), null)
-  // Momsen får inte läggas på två gånger
-  assert.match(priceMismatch('pro', price(112375, 'inclusive'))!, /belopp eller moms stämmer inte/)
-  assert.match(priceMismatch('pro', price(89900, 'exclusive'))!, /belopp eller moms/)
-  // Exklusive moms (719,20 kr) godtas bara när Stripe Tax lägger på momsen
-  assert.match(priceMismatch('pro', price(71920, 'exclusive'))!, /Stripe Tax är inte aktiverat/)
-  process.env.STRIPE_AUTOMATIC_TAX = '1'
-  assert.equal(priceMismatch('pro', price(71920, 'exclusive')), null)
-  assert.equal(priceMismatch('pro_max', price(119920, 'exclusive')), null)
-  delete process.env.STRIPE_AUTOMATIC_TAX
-  assert.match(priceMismatch('pro', price(89900, 'unspecified'))!, /belopp eller moms/)
-  assert.match(priceMismatch('pro', price(89900, 'inclusive', { currency: 'eur' }))!, /SEK/)
-  assert.match(priceMismatch('pro', price(89900, 'inclusive', { recurring: { interval: 'year', interval_count: 1 } }))!, /månadsvis/)
-  assert.match(priceMismatch('pro', price(89900, 'inclusive', { active: false }))!, /inaktivt/)
+  assert.equal(priceMismatch('pro', price(89900, 'exclusive')), null)
+  assert.equal(priceMismatch('pro_max', price(149900, 'exclusive')), null)
+  // Momsen får inte läggas på två gånger: priser inklusive moms eller med momsen i beloppet avvisas
+  assert.match(priceMismatch('pro', price(89900, 'inclusive'))!, /inte exklusive moms/)
+  assert.match(priceMismatch('pro', price(112375, 'exclusive'))!, /beloppet stämmer inte/)
+  assert.match(priceMismatch('pro', price(89900, 'unspecified'))!, /inte exklusive moms/)
+  assert.match(priceMismatch('pro', price(89900, 'exclusive', { currency: 'eur' }))!, /SEK/)
+  assert.match(priceMismatch('pro', price(89900, 'exclusive', { recurring: { interval: 'year', interval_count: 1 } }))!, /månadsvis/)
+  assert.match(priceMismatch('pro', price(89900, 'exclusive', { active: false }))!, /inaktivt/)
+  // Momssatsen: aktiv, 25 %, exklusive, Sverige
+  assert.equal(taxRateMismatch(TAX_RATES.txr_se_test as never), null)
+  assert.match(taxRateMismatch(TAX_RATES.txr_inklusive as never)!, /inklusive/)
+  assert.match(taxRateMismatch(TAX_RATES.txr_tolv as never)!, /25 %/)
+  assert.match(taxRateMismatch(TAX_RATES.txr_norge as never)!, /Sverige/)
+  assert.match(taxRateMismatch(TAX_RATES.txr_inaktiv as never)!, /inaktiv/)
 
   const cookie = await createVerifiedUser(authRoute, 'stripe-pris@example.se')
-  for (const wrongPrice of ['price_pro_moms_tva_ganger', 'price_pro_exklusive_utan_skatt']) {
+  for (const wrongPrice of ['price_pro_inklusive', 'price_pro_moms_pa_lagd']) {
     process.env.STRIPE_PRICE_PRO = wrongPrice
     const wrong = await checkout(cookie, VALID_CHECKOUT)
     assert.equal(wrong.status, 503)
     assert.match((await wrong.json()).error, /priset inte kunde bekräftas/)
   }
-  assert.ok(!stripeRequests.some(r => r.url.endsWith('/v1/checkout/sessions')), 'ingen Checkout med fel pris')
+  process.env.STRIPE_PRICE_PRO = ENV.STRIPE_PRICE_PRO
+  for (const wrongRate of ['txr_inklusive', 'txr_tolv', 'txr_norge', 'txr_inaktiv']) {
+    process.env.STRIPE_TAX_RATE_SE = wrongRate
+    const wrong = await checkout(cookie, VALID_CHECKOUT)
+    assert.equal(wrong.status, 503, wrongRate)
+  }
+  // Utan momssats, eller med Stripe Tax påslaget samtidigt, går betalplanerna inte att teckna
+  delete process.env.STRIPE_TAX_RATE_SE
+  assert.equal(config.paidPlanAvailable('pro'), false)
+  process.env.STRIPE_TAX_RATE_SE = ENV.STRIPE_TAX_RATE_SE
+  process.env.STRIPE_AUTOMATIC_TAX = '1'
+  assert.equal(config.paidPlanAvailable('pro'), false, 'momsen får inte räknas två gånger')
+  assert.equal((await checkout(cookie, VALID_CHECKOUT)).status, 503)
+  delete process.env.STRIPE_AUTOMATIC_TAX
+  assert.equal(config.paidPlanAvailable('pro'), true)
+  assert.ok(!stripeRequests.some(r => r.url.endsWith('/v1/checkout/sessions')), 'ingen Checkout med fel pris eller moms')
 })
 
 test('Free till Pro och Free till Premium: rätt pris i Checkout, returadress på localhost', async () => {
@@ -474,7 +540,7 @@ test('avbruten betalning och utgången Checkout aktiverar inget abonnemang', asy
   const cookie = await createVerifiedUser(authRoute, 'stripe-avbruten@example.se')
   const uid = await userId('stripe-avbruten@example.se')
   assert.equal((await checkout(cookie, VALID_CHECKOUT)).status, 200)
-  await send(event('checkout.session.expired', { id: 'cs_exp', object: 'checkout.session', mode: 'subscription', customer: `cus_${uid.slice(0, 8)}`, client_reference_id: uid }))
+  await send(event('checkout.session.expired', { id: 'cs_exp', object: 'checkout.session', mode: 'subscription', customer_details: SWEDISH_BUYER, customer: `cus_${uid.slice(0, 8)}`, client_reference_id: uid }))
   // Betalningen misslyckades i Checkout: abonnemanget skapas som incomplete och upphör
   await send(event('customer.subscription.created', subscription({ id: 'sub_avb', customer: `cus_${uid.slice(0, 8)}`, userId: uid, status: 'incomplete' })))
   await send(event('customer.subscription.updated', subscription({ id: 'sub_avb', customer: `cus_${uid.slice(0, 8)}`, userId: uid, status: 'incomplete_expired' }), now + 1))
@@ -493,7 +559,7 @@ test('livehändelser avvisas utanför produktion', async () => {
 test('betald period utan igenkänt pris ger ingen betalplan; äldre pris-id känns igen efter prisbyte', async () => {
   await createVerifiedUser(authRoute, 'stripe-okantpris@example.se')
   const uid = await userId('stripe-okantpris@example.se')
-  await send(event('checkout.session.completed', { id: 'cs_okp', object: 'checkout.session', mode: 'subscription', customer: 'cus_okp', subscription: 'sub_okp', client_reference_id: uid }))
+  await send(event('checkout.session.completed', { id: 'cs_okp', object: 'checkout.session', mode: 'subscription', customer_details: SWEDISH_BUYER, customer: 'cus_okp', subscription: 'sub_okp', client_reference_id: uid }))
   await send(event('customer.subscription.created', subscription({ id: 'sub_okp', customer: 'cus_okp', userId: uid })))
   await send(event('invoice.paid', invoice('sub_okp', 'cus_okp', now + 29 * DAY, [line('price_okant', 89900, now + 29 * DAY)])))
   assert.equal((await plan('stripe-okantpris@example.se')).planId, 'free')
@@ -935,7 +1001,7 @@ const text = (html: string) => html.replace(/ /g, ' ')
 async function subscribeWithIntro(email: string, customer: string, subId: string, at = now) {
   const uid = await userId(email)
   const completed = event('checkout.session.completed', {
-    id: `cs_${subId}`, object: 'checkout.session', mode: 'subscription', customer, subscription: subId, client_reference_id: uid,
+    id: `cs_${subId}`, object: 'checkout.session', mode: 'subscription', customer_details: SWEDISH_BUYER, customer, subscription: subId, client_reference_id: uid,
     metadata: { userId: uid, planId: 'pro', customerType: 'foretag', introOffer: '1' },
   }, at)
   await send(completed)
@@ -975,18 +1041,19 @@ test('introduktionserbjudande avstängt utan kupong: inget introduktionspris vis
   const off = text(renderToStaticMarkup(Pricing({ available: { pro: true, pro_max: true }, onChoose: () => {} })))
   assert.ok(!off.includes('Nya kunder') && !off.includes('719,20 kr/mån de'))
   const on = text(renderToStaticMarkup(Pricing({ available: { pro: true, pro_max: true }, onChoose: () => {}, introOffer: true })))
-  assert.ok(on.includes('Introduktionspris för nya kunder') && on.includes('719,20 kr/mån inkl. moms</strong> de 2 första månaderna'))
-  assert.ok(on.includes('Därefter ordinarie pris, 899 kr/mån inkl. moms, automatiskt'))
-  assert.ok(on.includes('1 199,20 kr/mån inkl. moms</strong> de 2 första månaderna') && on.includes('Därefter ordinarie pris, 1 499 kr/mån inkl. moms, automatiskt'))
-  // Med introduktionspris visas inget exklusive-pris i prisrutorna (719,20 kr exkl. moms = introduktionspriset inkl. moms)
-  assert.ok(!on.includes('exkl. moms ·') && !on.includes('kr/mån exkl. moms'))
-  assert.ok(on.includes('Alla priser, även introduktionspriset, är inklusive 25 % moms'))
-  assert.ok(off.includes('719,20 kr/mån exkl. moms'), 'utan erbjudande visas exklusive-priset som tidigare')
+  // Priser exklusive moms: introduktionspriset är 20 % av 899 respektive 1 499 kr
+  assert.ok(on.includes('Introduktionspris för nya kunder') && on.includes('719,20 kr/mån exkl. moms</strong> de 2 första månaderna'))
+  assert.ok(on.includes('Därefter ordinarie pris, 899 kr/mån exkl. moms, automatiskt'))
+  assert.ok(on.includes('1 199,20 kr/mån exkl. moms</strong> de 2 första månaderna') && on.includes('Därefter ordinarie pris, 1 499 kr/mån exkl. moms, automatiskt'))
+  assert.ok(!on.includes('inkl. moms ·'), 'med erbjudandet visas inte priset inklusive moms i prisrutan')
+  assert.ok(on.includes('Alla priser, även introduktionspriset, är exklusive 25 % moms'))
+  assert.ok(off.includes('1 123,75 kr/mån inkl. moms'), 'utan erbjudande visas priset inklusive moms under')
   assert.ok(!on.includes('3 första'))
   assert.ok(on.includes('Därefter gäller ordinarie pris automatiskt'))
   const panel = text(renderToStaticMarkup(createElement(CheckoutPanel, { planId: 'pro', intro: true, onClose: () => {} })))
-  assert.ok(panel.includes('719,20 kr/mån') && panel.includes('Ordinarie pris därefter') && panel.includes('Därefter gäller ordinarie pris, 899 kr/mån, automatiskt'))
-  assert.ok(panel.includes('Priserna är inklusive 25 % moms') && !panel.includes('exkl. moms') && !panel.includes('Moms 25 %'))
+  assert.ok(panel.includes('719,20 kr/mån') && panel.includes('Ordinarie pris exkl. moms därefter'))
+  assert.ok(panel.includes('Du betalar 899 kr/mån inklusive moms de 2 första') && panel.includes('Därefter gäller ordinarie pris, 1 123,75 kr/mån inklusive moms, automatiskt'))
+  assert.ok(panel.includes('Priserna är exklusive 25 % moms'))
   assert.ok(panel.includes('de 2 första kalendermånaderna från abonnemangsstart') && !panel.includes('3 första'))
   assert.ok(text(renderToStaticMarkup(createElement(CheckoutPanel, { planId: 'pro', onClose: () => {} }))).includes('Att betala per månad'))
   assert.ok(!text(renderToStaticMarkup(createElement(Faq))).includes('introduktionspris'))
@@ -1059,7 +1126,7 @@ test('webhook: utnyttjad rabatt registreras en gång från köpets tidpunkt; dub
   await send(event('customer.subscription.created', subscription({ id: 'sub_iw', customer: `cus_${uid.slice(0, 8)}`, userId: uid }), boughtAt + 1))
   await send(event('invoice.paid', invoice('sub_iw', `cus_${uid.slice(0, 8)}`, now + 29 * DAY, [line(ENV.STRIPE_PRICE_PRO, 71920, now + 29 * DAY)]), boughtAt + 2))
   const completed = event('checkout.session.completed', {
-    id: 'cs_iw', object: 'checkout.session', mode: 'subscription', customer: `cus_${uid.slice(0, 8)}`, subscription: 'sub_iw', client_reference_id: uid,
+    id: 'cs_iw', object: 'checkout.session', mode: 'subscription', customer_details: SWEDISH_BUYER, customer: `cus_${uid.slice(0, 8)}`, subscription: 'sub_iw', client_reference_id: uid,
     metadata: { userId: uid, planId: 'pro', customerType: 'foretag', introOffer: '1' },
   }, boughtAt)
   assert.equal((await send(completed)).body.result, 'processed')
@@ -1156,7 +1223,7 @@ test('två konton med samma adress: reservationen spärrar det andra kontot; en 
   // Skulle det andra kontot ändå slutföra ett rabatterat köp (t.ex. en äldre session) registreras det för manuell åtgärd
   const secondUid = await userId('introdubbel@gmail.com')
   const conflict = event('checkout.session.completed', {
-    id: 'cs_idk', object: 'checkout.session', mode: 'subscription', customer: `cus_${secondUid.slice(0, 8)}`, subscription: 'sub_idk', client_reference_id: secondUid,
+    id: 'cs_idk', object: 'checkout.session', mode: 'subscription', customer_details: SWEDISH_BUYER, customer: `cus_${secondUid.slice(0, 8)}`, subscription: 'sub_idk', client_reference_id: secondUid,
     metadata: { userId: secondUid, planId: 'pro', customerType: 'foretag', introOffer: '1' },
   })
   assert.equal((await silenced(() => send(conflict))).body.result, 'processed')
@@ -1269,5 +1336,5 @@ test('texterna anger kampanjens sista dag', () => {
   assert.ok(terms.includes('senast den 28 februari 2027 (svensk tid)') && terms.includes('före den 1 mars 2027 kl. 00.00'))
   assert.ok(terms.includes('Under den sista halvtimmen före gränsen kan en ny betalning bara startas till ordinarie pris'))
   assert.ok(terms.includes('behåller det under sina 2 månader'))
-  assert.equal(LEGAL_VERSIONS.abonnemangsvillkor, '2026-11-12.2')
+  assert.equal(LEGAL_VERSIONS.abonnemangsvillkor, '2026-12-01')
 })

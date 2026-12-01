@@ -1,14 +1,15 @@
 import Stripe from 'stripe'
 import { PLANS, type PlanId } from '@/lib/plans'
-import { priceExclVat, INTRO_OFFER, introOfferOpen } from '@/lib/pricing'
+import { INTRO_OFFER, introOfferOpen } from '@/lib/pricing'
 import { nowMs } from '@/lib/clock'
 
 // Stripe-konfiguration (endast server). Nycklar läses från miljön och skickas aldrig till klienten.
 //   STRIPE_SECRET_KEY        sk_test_… (lokalt och i test: ENDAST testnycklar)
 //   STRIPE_WEBHOOK_SECRET    whsec_…
-//   STRIPE_PRICE_PRO         price_… för Pro (899 kr/mån inkl. moms, tax_behavior inclusive)
-//   STRIPE_PRICE_PREMIUM     price_… för Premium (1 499 kr/mån inkl. moms, tax_behavior inclusive)
-//   STRIPE_AUTOMATIC_TAX=1   Stripe Tax beräknar momsen (kräver momsregistrering i Stripe Tax)
+//   STRIPE_PRICE_PRO         price_… för Pro (899 kr/mån exkl. moms, tax_behavior exclusive); äldre pris-id efter komma
+//   STRIPE_PRICE_PREMIUM     price_… för Premium (1 499 kr/mån exkl. moms, tax_behavior exclusive)
+//   STRIPE_TAX_RATE_SE       txr_… fast svensk moms 25 % (exklusive, land SE) som läggs på abonnemanget
+//   STRIPE_AUTOMATIC_TAX     får INTE vara satt: momsen läggs bara på en gång, med den fasta momssatsen
 //   ZOLTRA_STRIPE_LIVE=1     krävs för att en live-nyckel ska användas, och bara i produktion
 //   STRIPE_INTRO_COUPON      valfri kupong för introduktionserbjudandet (se nedan)
 
@@ -48,31 +49,54 @@ export function planForPrice(priceId: string | null | undefined): PaidPlanId | n
   return (Object.keys(PRICE_ENV) as PaidPlanId[]).find(p => priceIdsFor(p).includes(priceId)) ?? null
 }
 
-/** Kan planen köpas nu? Kräver Stripe-nycklar, webhookhemlighet och ett pris för planen. */
-export function paidPlanAvailable(planId: PlanId): boolean {
-  return isPaidPlanId(planId) && stripeConfigured() && Boolean(priceIdFor(planId))
+/** Den fasta svenska momssatsen (Tax Rate) för abonnemangen, eller null */
+export function taxRateId(): string | null {
+  return process.env.STRIPE_TAX_RATE_SE?.trim() || null
 }
 
 /**
- * Kontrollerar att Stripe-priset motsvarar Zoltras prislista (plans.ts anger pris INKLUSIVE 25 % moms):
- * SEK, månadsvis, aktivt och antingen
- *   - inklusive moms med samma belopp (899 / 1 499 kr) – kunden betalar exakt det Zoltra visar, eller
- *   - exklusive moms (719,20 / 1 199,20 kr) – bara om Stripe Tax lägger på momsen (STRIPE_AUTOMATIC_TAX=1).
- * Så läggs momsen aldrig på två gånger.
- * Returnerar en beskrivning av avvikelsen, eller null om priset stämmer.
+ * Kan planen köpas nu? Kräver Stripe-nycklar, webhookhemlighet, ett pris för planen och den svenska momssatsen.
+ * Stripe Tax (STRIPE_AUTOMATIC_TAX) får inte vara aktiverat samtidigt – då skulle momsen kunna läggas på två gånger.
+ */
+export function paidPlanAvailable(planId: PlanId): boolean {
+  return isPaidPlanId(planId) && stripeConfigured() && Boolean(priceIdFor(planId)) && Boolean(taxRateId())
+    && process.env.STRIPE_AUTOMATIC_TAX !== '1'
+}
+
+/**
+ * Kontrollerar att Stripe-priset motsvarar Zoltras prislista (plans.ts anger pris EXKLUSIVE moms): SEK, månadsvis,
+ * aktivt, tax_behavior exclusive och samma belopp (899 / 1 499 kr). Momsen läggs på av den svenska momssatsen.
+ * Ett pris inklusive moms avvisas, så att momsen aldrig räknas två gånger. Beskrivning av avvikelsen, eller null.
  */
 export function priceMismatch(planId: PaidPlanId, price: Stripe.Price): string | null {
-  const inclOre = Math.round(PLANS[planId].price * 100)
-  const exclOre = Math.round(priceExclVat(PLANS[planId].price) * 100)
+  const exclOre = Math.round(PLANS[planId].price * 100)
   if (!price.active) return 'priset är inaktivt'
   if (price.currency !== 'sek') return 'valutan är inte SEK'
   if (price.type !== 'recurring' || price.recurring?.interval !== 'month' || price.recurring.interval_count !== 1) return 'priset är inte månadsvis'
-  const automaticTax = process.env.STRIPE_AUTOMATIC_TAX === '1'
-  if (price.tax_behavior === 'exclusive' && price.unit_amount === exclOre) {
-    return automaticTax ? null : 'priset är exklusive moms men Stripe Tax är inte aktiverat (STRIPE_AUTOMATIC_TAX=1), så ingen moms skulle läggas på'
-  }
-  if (price.tax_behavior === 'inclusive' && price.unit_amount === inclOre) return null
-  return `belopp eller moms stämmer inte (förväntat ${inclOre} öre inklusive moms, eller ${exclOre} öre exklusive moms med Stripe Tax)`
+  if (price.tax_behavior !== 'exclusive') return 'priset är inte exklusive moms (tax_behavior exclusive)'
+  if (price.unit_amount !== exclOre) return `beloppet stämmer inte (förväntat ${exclOre} öre exklusive moms)`
+  return null
+}
+
+/** Kontrollerar den svenska momssatsen: aktiv, 25 %, exklusive och land SE. Beskrivning av avvikelsen, eller null. */
+export function taxRateMismatch(rate: Stripe.TaxRate): string | null {
+  if (!rate.active) return 'momssatsen är inaktiv'
+  if (rate.percentage !== VAT_PERCENT) return `momssatsen är inte ${VAT_PERCENT} %`
+  if (rate.inclusive) return 'momssatsen är inklusive (ska vara exklusive)'
+  if (rate.country !== 'SE') return 'momssatsen gäller inte Sverige'
+  return null
+}
+
+const VAT_PERCENT = 25
+const verifiedTaxRates = new Map<string, number>()
+
+/** Hämtar och kontrollerar momssatsen i Stripe (cachas 10 minuter). Kastar PriceMismatchError vid avvikelse. */
+export async function assertTaxRate(stripe: Stripe, rateId: string): Promise<void> {
+  const cachedAt = verifiedTaxRates.get(rateId)
+  if (cachedAt && Date.now() - cachedAt < 10 * 60 * 1000) return
+  const problem = taxRateMismatch(await stripe.taxRates.retrieve(rateId))
+  if (problem) throw new PriceMismatchError(`Stripes momssats: ${problem}`)
+  verifiedTaxRates.set(rateId, Date.now())
 }
 
 const verifiedPrices = new Map<string, number>()

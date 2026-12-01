@@ -38,7 +38,7 @@ export default function BillingSection() {
       <p className="text-xs text-slate-600">Plan som gäller nu: <strong>{activeName}</strong></p>
       {sub.stripePlanId && PLANS[sub.stripePlanId as PlanId] && sub.status !== 'canceled' && (
         <p className="text-xs text-slate-600">
-          {PLANS[sub.stripePlanId as PlanId].name}: {formatSek(PLANS[sub.stripePlanId as PlanId].price)} kr/mån inkl. moms{sub.cancelAtPeriodEnd ? '' : ', förnyas månadsvis'}
+          {PLANS[sub.stripePlanId as PlanId].name}: {formatSek(PLANS[sub.stripePlanId as PlanId].price)} kr/mån exkl. moms{sub.cancelAtPeriodEnd ? '' : ', förnyas månadsvis'}
         </p>
       )}
       {sub.status && (
@@ -50,7 +50,7 @@ export default function BillingSection() {
       )}
       {sub.introEndsAt && PLANS[sub.stripePlanId as PlanId] && sub.status !== 'canceled' && (
         <p className="text-xs text-slate-600">
-          Introduktionspris {formatSek(introPrice(PLANS[sub.stripePlanId as PlanId].price))} kr/mån inkl. moms till {date(sub.introEndsAt)}, därefter ordinarie pris {formatSek(PLANS[sub.stripePlanId as PlanId].price)} kr/mån inkl. moms automatiskt.
+          Introduktionspris {formatSek(introPrice(PLANS[sub.stripePlanId as PlanId].price))} kr/mån exkl. moms till {date(sub.introEndsAt)}, därefter ordinarie pris {formatSek(PLANS[sub.stripePlanId as PlanId].price)} kr/mån exkl. moms automatiskt.
         </p>
       )}
       {sub.paymentFailed && <p className="text-xs text-red-600">Den senaste betalningen misslyckades.</p>}
