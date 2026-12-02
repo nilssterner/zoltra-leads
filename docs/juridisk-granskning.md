@@ -93,7 +93,7 @@
 
 - Ingen cache av sökresultat. Ingen lagringstid för sparade leads utöver kontots livslängd – [KRÄVER BESLUT].
 - Attribuering: leadkortet visar länken "Google Maps" men ingen logotyp eller text "Google" – kontrollera mot Googles attribueringskrav.
-- Invändning från kontaktperson: hanteras manuellt via kontakt@zoltra.se. Det finns ingen spärrlista som hindrar att en företagsadress visas igen – [KRÄVER BESLUT] om spärrlista ska byggas och hur (t.ex. hash av e-post eller place id).
+- Invändning från kontaktperson: hanteras manuellt via nils@zoltra.se. Det finns ingen spärrlista som hindrar att en företagsadress visas igen – [KRÄVER BESLUT] om spärrlista ska byggas och hur (t.ex. hash av e-post eller place id).
 - Juridisk kontroll: frågorna L, M och N i avsnitt 2 gäller fortfarande.
 - **Möjliga konflikter med Google Maps Platform-villkoren. Ingen av dem är kontrollerad mot aktuell lydelse; verifiera manuellt före riktiga sökningar:**
   1. Lagring: `place_id` får troligen sparas utan tidsgräns, men namn, adress, telefon och webbplats sparas i `lead_contacts` och i historiken. Det kan strida mot förbudet mot att cacha Places-innehåll.

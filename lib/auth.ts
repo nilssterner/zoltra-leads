@@ -16,7 +16,7 @@ export const MAX_SESSIONS_PER_USER = 2
 // Better Auth fångar fel från mejlutskicket och svarar ändå att mejlet skickats. Saknas mejltjänsten stoppas därför
 // anropen innan något skapas eller utlovas: inga konton, abonnemang eller villkorsrader, och inga falska besked.
 const REGISTRATION_UNAVAILABLE = 'Registreringen är tillfälligt stängd eftersom vi inte kan skicka bekräftelsemejl just nu. Försök igen senare.'
-const EMAIL_UNAVAILABLE = 'Vi kan inte skicka mejl just nu. Försök igen senare eller kontakta kontakt@zoltra.se.'
+const EMAIL_UNAVAILABLE = 'Vi kan inte skicka mejl just nu. Försök igen senare eller kontakta nils@zoltra.se.'
 const EMAIL_PATHS: Record<string, { code: string; message: string }> = {
   '/sign-up/email': { code: 'REGISTRATION_UNAVAILABLE', message: REGISTRATION_UNAVAILABLE },
   '/request-password-reset': { code: 'EMAIL_UNAVAILABLE', message: EMAIL_UNAVAILABLE },

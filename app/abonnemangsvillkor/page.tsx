@@ -98,7 +98,7 @@ export default function AbonnemangsvillkorPage() {
 
       <Section title="Fel i tjänsten">
         <p>
-          Om tjänsten inte fungerar som utlovat, kontakta oss på kontakt@zoltra.se. Ansvarsbegränsningar finns i{' '}
+          Om tjänsten inte fungerar som utlovat, kontakta oss på nils@zoltra.se. Ansvarsbegränsningar finns i{' '}
           <Link href="/villkor">användarvillkoren</Link>.
         </p>
       </Section>

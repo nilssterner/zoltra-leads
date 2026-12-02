@@ -85,7 +85,7 @@ async function createCheckout(
   } catch (err) {
     if (err instanceof PriceMismatchError) console.error('[zoltra] Stripe-priset stämmer inte med Zoltras prislista:', err.message)
     else logStripeError('Stripe-priset kunde inte hämtas', err)
-    return NextResponse.json({ error: 'Betalningen kan inte startas just nu eftersom priset inte kunde bekräftas. Försök igen senare eller kontakta kontakt@zoltra.se.' }, { status: 503 })
+    return NextResponse.json({ error: 'Betalningen kan inte startas just nu eftersom priset inte kunde bekräftas. Försök igen senare eller kontakta nils@zoltra.se.' }, { status: 503 })
   }
 
   try {
@@ -111,7 +111,7 @@ async function createCheckout(
       } catch (err) {
         if (err instanceof IntroCouponError) console.error('[zoltra] Introduktionskupongen stämmer inte med erbjudandet:', err.message)
         else logStripeError('Introduktionskupongen kunde inte hämtas', err)
-        return NextResponse.json({ error: 'Betalningen kan inte startas just nu eftersom introduktionspriset inte kunde bekräftas. Försök igen senare eller kontakta kontakt@zoltra.se.' }, { status: 503 })
+        return NextResponse.json({ error: 'Betalningen kan inte startas just nu eftersom introduktionspriset inte kunde bekräftas. Försök igen senare eller kontakta nils@zoltra.se.' }, { status: 503 })
       }
       intro = await reserveIntroOffer(userId, sub.email)
     }

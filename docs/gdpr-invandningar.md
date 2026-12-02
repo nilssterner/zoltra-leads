@@ -58,7 +58,7 @@ och därefter med `--execute`. Kontaktuppgifter visas igen automatiskt när anka
 
 ## Rutin för en invändning
 
-1. **Ta emot** begäran på kontakt@zoltra.se, gärna med ämnet "Personuppgifter".
+1. **Ta emot** begäran på nils@zoltra.se, gärna med ämnet "Personuppgifter".
    - Skapa en rad i ärenderegistret med en ärendereferens `INV-ÅÅÅÅ-NNN`, till exempel INV-2026-001.
    - Registrera mottagningsdatum, kanal och typ (invändning mot direktmarknadsföring enligt artikel 21.2).
 2. **Verifiera** att personen kontrollerar uppgiften. Spärra aldrig på obekräftad begäran: annars kan vem som helst dölja ett företags kontaktuppgifter.

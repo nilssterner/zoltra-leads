@@ -88,7 +88,7 @@ test('sidfot: kontaktuppgifter och juridiska länkar, inga motsägelser om betal
   const markup = html(Footer)
   const t = text(markup)
   assert.match(t, /Org\.nr 969804-6092/)
-  assert.match(t, /kontakt@zoltra\.se/)
+  assert.match(t, /nils@zoltra\.se/)
   for (const href of ['/integritet', '/villkor', '/abonnemangsvillkor', '/cookies', '/kontakt']) assert.ok(markup.includes(`href="${href}"`), href)
   assert.ok(!/lanseras snart|bindningstid|planeras/.test(t))
 })

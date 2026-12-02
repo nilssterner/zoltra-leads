@@ -10,7 +10,7 @@ export default function IntegritetPage() {
       <Section title="Vem är ansvarig?">
         <p>
           Zoltra Handelsbolag, organisationsnummer 969804-6092, är personuppgiftsansvarig för behandlingen av uppgifter
-          om dig som använder Zoltra. Du når oss på kontakt@zoltra.se. Fler uppgifter finns på <Link href="/kontakt">kontaktsidan</Link>.
+          om dig som använder Zoltra. Du når oss på nils@zoltra.se. Fler uppgifter finns på <Link href="/kontakt">kontaktsidan</Link>.
         </p>
         <p>
           Policyn beskriver också hur vi behandlar uppgifter om företag och kontaktpersoner som visas när du söker efter
@@ -114,7 +114,7 @@ export default function IntegritetPage() {
         <p>
           Kontoraderingen tar inte bort uppgifter hos Stripe. Om du har haft en betalplan finns uppgifter om dig som kund, dina
           betalningar och kvitton kvar hos Stripe, för vår bokföring och enligt Stripes egna lagringsregler. Kontakta
-          kontakt@zoltra.se om du vill att vi begär radering av uppgifter som inte längre behöver sparas.
+          nils@zoltra.se om du vill att vi begär radering av uppgifter som inte längre behöver sparas.
         </p>
       </Section>
 
@@ -131,7 +131,7 @@ export default function IntegritetPage() {
         <p>
           I Zoltra kan du själv ändra din företagsprofil, ta bort sparade leads, radera sökningar och rensa din historik. Under ditt konto kan du
           ladda ner en kopia av dina uppgifter i JSON-format och radera kontot. Båda kräver att du anger ditt lösenord.
-          Övriga begäranden skickar du till kontakt@zoltra.se.
+          Övriga begäranden skickar du till nils@zoltra.se.
         </p>
         <p>
           Om du är missnöjd med hur vi behandlar dina uppgifter kan du lämna klagomål till Integritetsskyddsmyndigheten (IMY),
@@ -148,7 +148,7 @@ export default function IntegritetPage() {
         </p>
         <p>
           Vi behandlar uppgifterna med stöd av berättigat intresse: att göra det möjligt för användare att hitta relevanta
-          företag att kontakta. Du har rätt att invända. Kontakta oss på kontakt@zoltra.se, så tar vi ställning till din
+          företag att kontakta. Du har rätt att invända. Kontakta oss på nils@zoltra.se, så tar vi ställning till din
           begäran. Om en användare kontaktar dig ansvarar användaren för den kontakten.
         </p>
       </Section>
@@ -156,7 +156,7 @@ export default function IntegritetPage() {
       <Section title="Frågor om personuppgifter">
         <p>
           Frågor om hur vi behandlar personuppgifter och begäranden enligt dataskyddsförordningen skickar du till
-          kontakt@zoltra.se. Skriv gärna "Personuppgifter" i ämnesraden.
+          nils@zoltra.se. Skriv gärna "Personuppgifter" i ämnesraden.
         </p>
       </Section>
 

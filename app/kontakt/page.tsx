@@ -10,13 +10,13 @@ export default function KontaktPage() {
         <ul className="!list-none !pl-0">
           <li>Zoltra Handelsbolag</li>
           <li>Organisationsnummer 969804-6092</li>
-          <li>Falköping</li>
+          <li>Falköping, Sverige</li>
         </ul>
       </Section>
       <Section title="E-post">
         <p>
           Frågor om tjänsten, dina personuppgifter eller villkoren skickar du till{' '}
-          <a href="mailto:kontakt@zoltra.se">kontakt@zoltra.se</a>.
+          <a href="mailto:nils@zoltra.se">nils@zoltra.se</a>.
         </p>
       </Section>
     </LegalLayout>

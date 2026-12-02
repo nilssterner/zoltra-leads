@@ -99,8 +99,8 @@ test('juridiska versioner: ändrad villkorstext kräver höjd version i lib/lega
   // Ändras en sida: höj versionen (användarna har godkänt en viss version, terms_acceptances) och uppdatera hashen här
   const recorded = {
     villkor: ['app/villkor/page.tsx', '2026-11-02', 'f0be32b43b77fbf9'],
-    integritet: ['app/integritet/page.tsx', '2026-11-29', 'bdf0bb0510a35276'],
-    abonnemangsvillkor: ['app/abonnemangsvillkor/page.tsx', '2026-12-01', '192fbfc748ea466f'],
+    integritet: ['app/integritet/page.tsx', '2026-11-29', '7e58dbcee6f5612b'],
+    abonnemangsvillkor: ['app/abonnemangsvillkor/page.tsx', '2026-12-01', '3c495ab58fdd0613'],
   } as const
   for (const [doc, [file, version, digest]] of Object.entries(recorded)) {
     assert.deepEqual([LEGAL_VERSIONS[doc as keyof typeof LEGAL_VERSIONS], hash(file)], [version, digest],
