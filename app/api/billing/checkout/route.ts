@@ -4,7 +4,7 @@ import { queryOne } from '@/lib/db'
 import { enforceRateLimit } from '@/lib/rateLimit'
 import { serviceUnavailable } from '@/lib/usage'
 import { LEGAL_VERSIONS } from '@/lib/legal'
-import { getStripe, isPaidPlanId, paidPlanAvailable, priceIdFor, taxRateId, appBaseUrl, assertPriceMatches, assertTaxRate, PriceMismatchError, logStripeError, introCouponId, introOfferConfigured, assertIntroCoupon, IntroCouponError } from '@/lib/billing/config'
+import { getStripe, isPaidPlanId, paidPlanAvailable, stripeUserAllowed, priceIdFor, taxRateId, appBaseUrl, assertPriceMatches, assertTaxRate, PriceMismatchError, logStripeError, introCouponId, introOfferConfigured, assertIntroCoupon, IntroCouponError } from '@/lib/billing/config'
 import { introOfferEligible, reserveIntroOffer } from '@/lib/billing/introOffer'
 import { acquireInflight, releaseInflight } from '@/lib/costCaps'
 import { PLANS } from '@/lib/plans'
@@ -30,6 +30,10 @@ export async function POST(req: NextRequest) {
   if (!paidPlanAvailable(planId) || !stripe || !priceId) {
     console.error('[zoltra] Checkout: Stripe är inte fullständigt konfigurerat (nyckel, webhookhemlighet eller pris saknas)')
     return NextResponse.json({ error: 'Betalplanerna går inte att teckna ännu.' }, { status: 503 })
+  }
+  // Pilotfas i liveläge: bara uttryckligen tillåtna användare
+  if (!stripeUserAllowed(userId)) {
+    return NextResponse.json({ error: 'Betalplanerna går inte att teckna ännu.' }, { status: 403 })
   }
   // Zoltra Leads säljs endast till företag. Befintliga abonnemang och samtycken påverkas inte.
   if (customerType !== 'foretag') {

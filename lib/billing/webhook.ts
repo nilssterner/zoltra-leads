@@ -1,7 +1,7 @@
 import type Stripe from 'stripe'
 import type { PoolClient } from 'pg'
 import { pool } from '@/lib/db'
-import { planForPrice } from '@/lib/billing/config'
+import { planForPrice, stripeUserAllowed } from '@/lib/billing/config'
 import { PLANS } from '@/lib/plans'
 import { redeemIntroOffer } from '@/lib/billing/introOffer'
 
@@ -126,7 +126,20 @@ async function subscriptionChanged(client: PoolClient, event: Stripe.Event, sub:
      WHERE user_id = $1`,
     [row.user_id, planId, status, subId, priceId, periodStart, periodEnd, cancelScheduled, event.created, cancelAt]
   )
+  // Pilotfas i Stripe Live: abonnemang för en användare utanför ZOLTRA_STRIPE_LIVE_ALLOWLIST registreras som vanligt
+  // (så att uppsägning och återbetalning hanteras korrekt) men ger inga betalda förmåner (lib/usage.ts) och sparas
+  // för manuell granskning, en gång per ohanterad avvikelse. Ingen automatisk återbetalning.
+  if (event.livemode && !ENDED.includes(status) && !stripeUserAllowed(row.user_id)) await recordPilotReview(client, event.id, row.user_id)
   return 'processed'
+}
+
+async function recordPilotReview(client: PoolClient, eventId: string, userId: string): Promise<void> {
+  const { rows } = await client.query(`SELECT 1 FROM billing_reviews WHERE user_id = $1 AND type = 'live_pilot_not_allowed' AND resolved_at IS NULL LIMIT 1`, [userId])
+  if (rows.length) return
+  console.error('[zoltra] Live-abonnemang för användare utanför pilotlistan – betalda förmåner ges inte', { event: eventId })
+  await client.query(
+    `INSERT INTO billing_reviews (stripe_event_id, type, user_id) VALUES ($1, 'live_pilot_not_allowed', $2) ON CONFLICT (stripe_event_id) DO NOTHING`,
+    [eventId, userId])
 }
 
 function invoiceSubscriptionId(invoice: Obj): string | null {

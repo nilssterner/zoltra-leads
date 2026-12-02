@@ -3,7 +3,7 @@ import type Stripe from 'stripe'
 import { getUserId } from '@/lib/db/session'
 import { queryOne } from '@/lib/db'
 import { enforceRateLimit } from '@/lib/rateLimit'
-import { getStripe, appBaseUrl, logStripeError, priceIdFor, planForPrice, assertPriceMatches, PriceMismatchError } from '@/lib/billing/config'
+import { getStripe, stripeUserAllowed, appBaseUrl, logStripeError, priceIdFor, planForPrice, assertPriceMatches, PriceMismatchError } from '@/lib/billing/config'
 
 // Stripe Customer Portal för användarens egen kund. action:
 //   'change'  – direkt till Stripes bekräftelse av byte mellan Pro och Premium (uppgradering/nedgradering)
@@ -25,6 +25,10 @@ export async function POST(req: NextRequest) {
 
   const body = await req.json().catch(() => ({})) as { action?: unknown }
   const action = body.action === 'change' || body.action === 'cancel' ? body.action : 'manage'
+  // Pilotfas i liveläge: planbyte och portalen i övrigt bara för tillåtna användare. Uppsägning går alltid.
+  if (action !== 'cancel' && !stripeUserAllowed(userId)) {
+    return NextResponse.json({ error: 'Abonnemanget kan inte hanteras här just nu.' }, { status: 403 })
+  }
   const returnUrl = `${appBaseUrl()}/abonnemang?uppdaterad=1`
 
   try {

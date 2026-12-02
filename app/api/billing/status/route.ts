@@ -2,16 +2,18 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getUserId } from '@/lib/db/session'
 import { queryOne } from '@/lib/db'
 import { getUserPlan } from '@/lib/usage'
-import { paidPlanAvailable, introOfferConfigured } from '@/lib/billing/config'
+import { paidPlanAvailable, introOfferConfigured, stripeUserAllowed } from '@/lib/billing/config'
 import { introOfferEligible, introOfferEndForUser } from '@/lib/billing/introOffer'
 
 // Köpbara planer och användarens abonnemangsstatus – alltid från databasen (verifierade webhooks).
 export const dynamic = 'force-dynamic'
 
 export async function GET(req: NextRequest) {
-  const available = { pro: paidPlanAvailable('pro'), pro_max: paidPlanAvailable('pro_max') }
-  const introActive = introOfferConfigured()
   const userId = await getUserId(req)
+  // Pilotfas i liveläge: planerna visas som köpbara bara för tillåtna användare
+  const allowed = stripeUserAllowed(userId)
+  const available = { pro: allowed && paidPlanAvailable('pro'), pro_max: allowed && paidPlanAvailable('pro_max') }
+  const introActive = allowed && introOfferConfigured()
   if (!userId) return NextResponse.json({ available, introOffer: { active: introActive, eligible: introActive }, subscription: null })
 
   try {

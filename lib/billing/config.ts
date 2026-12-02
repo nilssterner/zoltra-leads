@@ -10,7 +10,8 @@ import { nowMs } from '@/lib/clock'
 //   STRIPE_PRICE_PREMIUM     price_… för Premium (1 499 kr/mån exkl. moms, tax_behavior exclusive)
 //   STRIPE_TAX_RATE_SE       txr_… fast svensk moms 25 % (exklusive, land SE) som läggs på abonnemanget
 //   STRIPE_AUTOMATIC_TAX     får INTE vara satt: momsen läggs bara på en gång, med den fasta momssatsen
-//   ZOLTRA_STRIPE_LIVE=1     krävs för att en live-nyckel ska användas, och bara i produktion
+//   ZOLTRA_STRIPE_LIVE=1     krävs för att en live-nyckel ska användas, och bara i Vercel Production (VERCEL_ENV)
+//   ZOLTRA_STRIPE_LIVE_ALLOWLIST  pilotfas i liveläge: kommaseparerade användar-id som får köpa och få betalplan
 //   STRIPE_INTRO_COUPON      valfri kupong för introduktionserbjudandet (se nedan)
 
 export type PaidPlanId = Extract<PlanId, 'pro' | 'pro_max'>
@@ -21,11 +22,11 @@ export function isPaidPlanId(value: unknown): value is PaidPlanId {
   return value === 'pro' || value === 'pro_max'
 }
 
-/** Hemlig nyckel om den får användas: testnycklar alltid, live-nycklar bara i produktion med ZOLTRA_STRIPE_LIVE=1. */
+/** Hemlig nyckel om den får användas: testnycklar alltid, live-nycklar bara när liveModeAllowed() (Vercel Production). */
 function secretKey(): string | null {
   const key = process.env.STRIPE_SECRET_KEY ?? ''
   if (key.startsWith('sk_test_')) return key
-  if (key.startsWith('sk_live_') && process.env.NODE_ENV === 'production' && process.env.ZOLTRA_STRIPE_LIVE === '1') return key
+  if (key.startsWith('sk_live_') && liveModeAllowed()) return key
   return null
 }
 
@@ -159,9 +160,22 @@ export function logStripeError(context: string, err: unknown): void {
   console.error(`[zoltra] ${context}:`, { type: e?.type, code: e?.code, status: e?.statusCode, requestId: e?.requestId, message: e?.message })
 }
 
-/** Får en Stripe-händelse i liveläge tillämpas? Bara i produktion med ZOLTRA_STRIPE_LIVE=1. */
+/**
+ * Är liveläge tillåtet (live-nyckel och livehändelser)? Bara i Vercel Production med ZOLTRA_STRIPE_LIVE=1.
+ * NODE_ENV är 'production' även i Vercel Preview, därför krävs VERCEL_ENV=production: Preview avvisar alltid liveläge.
+ */
 export function liveModeAllowed(): boolean {
-  return process.env.NODE_ENV === 'production' && process.env.ZOLTRA_STRIPE_LIVE === '1'
+  return process.env.NODE_ENV === 'production' && process.env.VERCEL_ENV === 'production' && process.env.ZOLTRA_STRIPE_LIVE === '1'
+}
+
+/**
+ * Pilotfasen för Stripe Live: i liveläge får bara användare i ZOLTRA_STRIPE_LIVE_ALLOWLIST starta Checkout, byta plan
+ * och få betalplanens förmåner. Saknas listan får ingen. Utanför liveläge (lokalt, test, Preview) påverkas inget.
+ */
+export function stripeUserAllowed(userId: string | null | undefined): boolean {
+  if (!liveModeAllowed()) return true
+  const ids = (process.env.ZOLTRA_STRIPE_LIVE_ALLOWLIST ?? '').split(',').map(s => s.trim()).filter(Boolean)
+  return Boolean(userId) && ids.includes(userId!)
 }
 
 let client: Stripe | null = null

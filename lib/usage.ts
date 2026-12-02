@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server'
 import { queryOne } from '@/lib/db'
 import { PLANS, Plan, PlanId, DEFAULT_PLAN_ID, CREDIT_COSTS } from '@/lib/plans'
 import { UserQuota } from '@/lib/quota'
-import { paidPlanAvailable } from '@/lib/billing/config'
+import { paidPlanAvailable, stripeUserAllowed } from '@/lib/billing/config'
 
 // Krediter och gränser per användarkonto (tabellerna subscriptions, usage_counters, free_credit_claims).
 // Krediterna reserveras atomärt INNAN ett kostsamt anrop görs och återförs vid tekniska fel.
@@ -134,7 +134,8 @@ export async function getUserPlan(userId: string): Promise<UserPlan> {
     : subscribed && paidPlan && paidPlan.limits.credits < subscribed.limits.credits ? paidPlan : subscribed
   const paidAndActive = candidate
     && candidate.id !== DEFAULT_PLAN_ID
-    && (candidate.enabled || paidPlanAvailable(candidate.id))
+    // Pilotfas i liveläge: betalplanen gäller bara tillåtna användare (stripeUserAllowed)
+    && (candidate.enabled || (paidPlanAvailable(candidate.id) && stripeUserAllowed(userId)))
     && ACTIVE_STATUSES.includes(row.status ?? '')
     // Stripe-abonnemang: perioden måste vara betald (invoice.paid), inte bara påbörjad
     && (!row.stripe_subscription_id || (row.paid_through != null && (

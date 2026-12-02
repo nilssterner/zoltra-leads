@@ -977,6 +977,11 @@ test('synkronisering i liveläge: livehändelser tillämpas bara i produktion me
     assert.equal((await plan('stripe-livesync@example.se')).planId, 'pro')
     // Produktion i liveläge: synkroniseringen och den dagliga avstämningen tillämpar livehändelser
     env.ZOLTRA_STRIPE_LIVE = '1'
+    // Vercel Preview (NODE_ENV är production även där): liveläge avvisas alltid
+    env.VERCEL_ENV = 'preview'
+    assert.equal((await syncStripeEvents(fakeStripe(upgrade()), now)).processed, 0, 'Preview med ZOLTRA_STRIPE_LIVE=1')
+    env.VERCEL_ENV = 'production'
+    env.ZOLTRA_STRIPE_LIVE_ALLOWLIST = await userId('stripe-livesync@example.se')
     const events = upgrade()
     assert.deepEqual(await syncStripeEvents(fakeStripe(events), now), { processed: 2, duplicate: 0, ignored: 0, retry_later: 0 })
     assert.equal((await plan('stripe-livesync@example.se')).planId, 'pro_max')
@@ -984,6 +989,8 @@ test('synkronisering i liveläge: livehändelser tillämpas bara i produktion me
   } finally {
     env.NODE_ENV = originalNodeEnv
     delete env.ZOLTRA_STRIPE_LIVE
+    delete env.VERCEL_ENV
+    delete env.ZOLTRA_STRIPE_LIVE_ALLOWLIST
   }
 })
 
@@ -1337,4 +1344,104 @@ test('texterna anger kampanjens sista dag', () => {
   assert.ok(terms.includes('Under den sista halvtimmen före gränsen kan en ny betalning bara startas till ordinarie pris'))
   assert.ok(terms.includes('behåller det under sina 2 månader'))
   assert.equal(LEGAL_VERSIONS.abonnemangsvillkor, '2026-12-01')
+})
+
+// ─── Pilotfas i Stripe Live ────────────────────────────────────────────────
+
+test('pilotfas i liveläge: bara tillåtna användare kan köpa, byta plan och få betalplan; Preview påverkas inte', async () => {
+  const okCookie = await createVerifiedUser(authRoute, 'stripe-pilot-ok@example.se')
+  const noCookie = await createVerifiedUser(authRoute, 'stripe-pilot-nej@example.se')
+  const okId = await subscribe('stripe-pilot-ok@example.se', 'cus_pilot_ok', 'sub_pilot_ok')
+  const noId = await subscribe('stripe-pilot-nej@example.se', 'cus_pilot_nej', 'sub_pilot_nej')
+  for (const k of ['ok', 'nej']) {
+    STRIPE_SUBSCRIPTIONS[`sub_pilot_${k}`] = { id: `sub_pilot_${k}`, object: 'subscription', customer: `cus_pilot_${k}`, items: { data: [{ id: `si_pilot_${k}`, price: { id: ENV.STRIPE_PRICE_PRO } }] } }
+  }
+  const portal = (cookie: string, action: string) => load<typeof PortalRoute>('@/app/api/billing/portal/route')
+    .POST(request('/api/billing/portal', { method: 'POST', cookie, body: { action } }))
+  const env = process.env as Record<string, string | undefined>
+  const originalNodeEnv = env.NODE_ENV
+  const originalKey = env.STRIPE_SECRET_KEY
+
+  // Utanför liveläge (test, lokalt): allowlisten påverkar inget
+  env.ZOLTRA_STRIPE_LIVE_ALLOWLIST = okId
+  assert.equal(config.stripeUserAllowed(noId), true)
+  assert.equal((await plan('stripe-pilot-nej@example.se')).planId, 'pro')
+  try {
+    env.NODE_ENV = 'production'
+    env.ZOLTRA_STRIPE_LIVE = '1'
+    // Fel Vercel-miljö: Preview avvisar live-nyckel och liveläge, och allowlisten gäller inte (testköp fungerar)
+    for (const vercelEnv of ['preview', 'development', undefined]) {
+      env.VERCEL_ENV = vercelEnv
+      env.STRIPE_SECRET_KEY = 'sk_live_riktig'
+      assert.equal(config.liveModeAllowed(), false, String(vercelEnv))
+      assert.equal(config.getStripe(), null, `live-nyckel nekas i ${vercelEnv}`)
+      env.STRIPE_SECRET_KEY = originalKey
+      assert.equal(config.stripeUserAllowed(noId), true)
+      assert.equal((await plan('stripe-pilot-nej@example.se')).planId, 'pro')
+    }
+
+    // Vercel Production i liveläge
+    env.VERCEL_ENV = 'production'
+    assert.equal(config.liveModeAllowed(), true)
+    // Nekad användare: ingen Checkout, ingen betalplan (inte heller via webhook-registrerat abonnemang), inget planbyte
+    assert.equal((await checkout(noCookie, VALID_CHECKOUT)).status, 403)
+    assert.equal((await plan('stripe-pilot-nej@example.se')).planId, 'free')
+    assert.deepEqual((await billingStatus(noCookie)).available, { pro: false, pro_max: false })
+    assert.equal((await billingStatus()).available.pro, false, 'utloggad')
+    assert.equal((await portal(noCookie, 'change')).status, 403)
+    assert.equal((await portal(noCookie, 'manage')).status, 403)
+    assert.equal((await portal(noCookie, 'cancel')).status, 200, 'uppsägning går alltid')
+    // Tillåten användare
+    assert.equal((await plan('stripe-pilot-ok@example.se')).planId, 'pro')
+    assert.deepEqual((await billingStatus(okCookie)).available, { pro: true, pro_max: true })
+    assert.equal((await portal(okCookie, 'change')).status, 200)
+    // Tom allowlist: ingen får
+    env.ZOLTRA_STRIPE_LIVE_ALLOWLIST = ''
+    assert.equal(config.stripeUserAllowed(okId), false)
+    assert.equal((await plan('stripe-pilot-ok@example.se')).planId, 'free')
+  } finally {
+    env.NODE_ENV = originalNodeEnv
+    env.STRIPE_SECRET_KEY = originalKey
+    delete env.ZOLTRA_STRIPE_LIVE
+    delete env.VERCEL_ENV
+    delete env.ZOLTRA_STRIPE_LIVE_ALLOWLIST
+  }
+})
+
+test('pilotfas: live-abonnemang för användare utanför listan granskas en gång, ger inga förmåner och kan sägas upp', async () => {
+  await createVerifiedUser(authRoute, 'stripe-pilot-webhook@example.se')
+  const uid = await userId('stripe-pilot-webhook@example.se')
+  const live = (e: ReturnType<typeof event>) => send({ ...e, livemode: true } as ReturnType<typeof event>)
+  const reviews = async () => (await db.query<{ type: string }>(`SELECT type FROM billing_reviews WHERE user_id = $1 AND type = 'live_pilot_not_allowed'`, [uid])).rows.length
+  const env = process.env as Record<string, string | undefined>
+  const originalNodeEnv = env.NODE_ENV
+  try {
+    Object.assign(env, { NODE_ENV: 'production', VERCEL_ENV: 'production', ZOLTRA_STRIPE_LIVE: '1', ZOLTRA_STRIPE_LIVE_ALLOWLIST: 'annan-anvandare' })
+    await live(event('checkout.session.completed', { id: 'cs_pw', object: 'checkout.session', mode: 'subscription', customer_details: SWEDISH_BUYER, customer: 'cus_pw', subscription: 'sub_pw', client_reference_id: uid }))
+    await live(event('customer.subscription.created', subscription({ id: 'sub_pw', customer: 'cus_pw', userId: uid })))
+    await live(event('invoice.paid', invoice('sub_pw', 'cus_pw', now + 29 * DAY)))
+    assert.equal(await reviews(), 1)
+    assert.equal((await plan('stripe-pilot-webhook@example.se')).planId, 'free', 'inga betalda förmåner')
+    // Idempotent: samma händelse igen och fler uppdateringar ger ingen ny granskning
+    const updated = event('customer.subscription.updated', subscription({ id: 'sub_pw', customer: 'cus_pw', userId: uid }), now + 10)
+    await live(updated)
+    await live(updated)
+    assert.equal(await reviews(), 1)
+    // Uppsägning och återbetalning hanteras som vanligt, utan automatisk återbetalning
+    await live(event('customer.subscription.deleted', subscription({ id: 'sub_pw', customer: 'cus_pw', userId: uid, status: 'canceled' }), now + 20))
+    const row = await db.query<{ status: string }>('SELECT status FROM subscriptions WHERE user_id = $1', [uid])
+    assert.equal(row.rows[0].status, 'canceled')
+    await live(event('charge.refunded', { id: 'ch_pw', object: 'charge', customer: 'cus_pw', amount_refunded: 89900, currency: 'sek' }, now + 30))
+    const types = await db.query<{ type: string }>('SELECT type FROM billing_reviews WHERE user_id = $1 ORDER BY id', [uid])
+    assert.deepEqual(types.rows.map(r => r.type), ['live_pilot_not_allowed', 'charge.refunded'])
+    assert.equal(await reviews(), 1)
+    assert.ok(!stripeRequests.some(r => r.url.includes('/v1/refunds')))
+    // Tillåten användare: ingen granskning
+    env.ZOLTRA_STRIPE_LIVE_ALLOWLIST = uid
+    await live(event('customer.subscription.updated', subscription({ id: 'sub_pw', customer: 'cus_pw', userId: uid }), now + 40))
+    assert.equal(await reviews(), 1)
+  } finally {
+    env.NODE_ENV = originalNodeEnv
+    for (const k of ['VERCEL_ENV', 'ZOLTRA_STRIPE_LIVE', 'ZOLTRA_STRIPE_LIVE_ALLOWLIST']) delete env[k]
+  }
 })
