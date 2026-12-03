@@ -14,6 +14,8 @@ export interface BillingStatus {
     /** När ett uppsagt abonnemang upphör */
     cancelAt?: string | null
     paymentFailed: boolean
+    /** Granskning av köpet: betalplanen gäller inte medan det granskas eller om det avvisats */
+    review?: 'pending' | 'rejected' | null
     canManage: boolean
     /** När introduktionspriset upphör (kontot har utnyttjat erbjudandet), annars null */
     introEndsAt?: string | null

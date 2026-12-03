@@ -1,4 +1,4 @@
-import { fetchCalls, mockFetch, resetFetchCalls } from './setup'
+import { fetchCalls, mockFetch, resetFetchCalls, sentEmails, emailControl } from './setup'
 import { test, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createElement } from 'react'
@@ -41,6 +41,8 @@ const stripeRequests: { url: string; body: string }[] = []
 let eventCounter = 0
 // Objekt som Stripe-API:t returnerar i testerna (abonnemang att hämta, händelser att synkronisera)
 const STRIPE_SUBSCRIPTIONS: Record<string, unknown> = {}
+/** Övriga GET-svar från Stripe, nyckel = del av adressen (t.ex. '/v1/charges?customer=cus_x') */
+const STRIPE_GET: Record<string, unknown> = {}
 const STRIPE_EVENTS: unknown[] = []
 // Checkout-sessioner i den mockade Stripe-kontot (skapade, listade och avslutade)
 type MockSession = { id: string; status: string; customer: string | null; metadata: Record<string, string | null>; url: string; failExpire?: boolean; coupon?: string | null }
@@ -105,6 +107,8 @@ beforeEach(() => {
     const body = String(init?.body ?? '')
     stripeRequests.push({ url, body })
     const json = (o: unknown) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json', 'request-id': 'req_test' } })
+    const getKey = Object.keys(STRIPE_GET).find(k => url.includes(k))
+    if (getKey && (init?.method ?? 'GET') === 'GET') return json(STRIPE_GET[getKey])
     if (url.endsWith('/v1/customers')) return json({ id: `cus_${new URLSearchParams(body).get('metadata[userId]')?.slice(0, 8)}`, object: 'customer' })
     if (url.endsWith('/v1/checkout/sessions')) {
       const p = new URLSearchParams(body)
@@ -409,11 +413,20 @@ test('endast svenska företag: faktureringsland utanför SE eller saknat ger ing
   assert.equal((await plan('stripe-land-no@example.se')).planId, 'free')
   await send(event('invoice.paid', { ...invoice('sub_no', 'cus_no', now + 29 * DAY), customer_address: null }, at))
   assert.equal((await plan('stripe-land-no@example.se')).planId, 'free', 'saknat land ger inga förmåner')
-  assert.equal((await reviews(no)).length, 2)
-  // Efter manuell kontroll (resolved_at): nästa svenska faktura ger förmånerna, ingen automatisk återbetalning
+  assert.equal((await reviews(no)).length, 1, 'ett ärende per konto, även vid flera fakturor')
+  // resolved_at ensamt släpper inte spärren, inte heller en ny svensk faktura (framtida period)
   await db.query(`UPDATE billing_reviews SET resolved_at = now() WHERE user_id = $1`, [no])
   await send(event('invoice.paid', invoice('sub_no', 'cus_no', now + 29 * DAY), at))
+  assert.equal((await plan('stripe-land-no@example.se')).planId, 'free', 'resolved_at släpper inte spärren')
+  // Uttryckligt godkännande: den redan betalda perioden gäller direkt, utan ny betalning
+  await db.query(`UPDATE billing_reviews SET decision = 'approved', decided_at = now(), decided_by = 'admin', decision_audit_id = gen_random_uuid() WHERE user_id = $1`, [no])
   assert.equal((await plan('stripe-land-no@example.se')).planId, 'pro')
+  // Avvisat: aldrig förmåner, inte heller efter Stripe-verifiering
+  await db.query(`UPDATE billing_reviews SET decision = 'rejected', decided_at = now(), decided_by = 'admin', decision_audit_id = gen_random_uuid() WHERE user_id = $1`, [de])
+  await send(event('invoice.paid', invoice('sub_de', 'cus_de', now + 59 * DAY), at))
+  assert.equal((await plan('stripe-land-de@example.se')).planId, 'free', 'avvisat köp ger aldrig förmåner')
+  await db.query(`UPDATE billing_reviews SET stripe_verified_at = now(), stripe_verified_by = 'admin', stripe_verified_audit_id = gen_random_uuid() WHERE user_id = $1`, [de])
+  assert.equal((await plan('stripe-land-de@example.se')).planId, 'free')
   assert.ok(!stripeRequests.some(r => r.url.includes('/v1/refunds')), 'ingen automatisk återbetalning')
 })
 
@@ -1443,5 +1456,302 @@ test('pilotfas: live-abonnemang för användare utanför listan granskas en gån
   } finally {
     env.NODE_ENV = originalNodeEnv
     for (const k of ['VERCEL_ENV', 'ZOLTRA_STRIPE_LIVE', 'ZOLTRA_STRIPE_LIVE_ALLOWLIST']) delete env[k]
+  }
+})
+
+// ─── Granskningsärenden: spärr, okopplade händelser, aviseringar och administration ───────────────────────
+
+test('arbetsdagar: helger och svenska helgdagar räknas inte', () => {
+  const { businessDaysElapsed, isSwedishBusinessDay } = load<typeof import('@/lib/billing/businessDays')>('@/lib/billing/businessDays')
+  const at = (s: string) => Date.parse(s)
+  assert.equal(businessDaysElapsed(at('2026-12-04T10:00:00+01:00'), at('2026-12-09T10:00:00+01:00')), true, 'fre → ons: mån och tis')
+  assert.equal(businessDaysElapsed(at('2026-12-07T10:00:00+01:00'), at('2026-12-09T10:00:00+01:00')), false, 'mån → ons: bara tis')
+  assert.equal(businessDaysElapsed(at('2026-12-23T10:00:00+01:00'), at('2026-12-29T10:00:00+01:00')), false, 'jul: bara 28 dec')
+  for (const d of ['2027-03-26', '2027-03-29', '2027-05-06', '2027-06-25', '2027-01-06']) assert.equal(isSwedishBusinessDay(d), false, d)
+  assert.equal(isSwedishBusinessDay('2027-03-30'), true)
+})
+
+test('okopplade händelser registreras en gång; dubbel leverans ger ingen ny rad', async () => {
+  await createVerifiedUser(authRoute, 'stripe-okopplad@example.se')
+  await subscribe('stripe-okopplad@example.se', 'cus_okopplad', 'sub_okopplad')
+  const unlinked = async (id: string) => (await db.query(`SELECT 1 FROM billing_reviews WHERE stripe_event_id = $1 AND type = 'unlinked' AND user_id IS NULL`, [id])).rows.length
+  // Checkout för en kund som tillhör ett annat konto
+  const cs = event('checkout.session.completed', { id: 'cs_okopplad', object: 'checkout.session', mode: 'subscription', customer_details: SWEDISH_BUYER, customer: 'cus_okopplad', subscription: 'sub_x', client_reference_id: 'annat-konto' })
+  await send(cs)
+  await send(cs)
+  assert.equal(await unlinked(cs.id), 1)
+  // Faktura som inte kan kopplas: Stripe försöker igen; efter en timme registreras den (en gång)
+  const fresh = event('invoice.paid', invoice('sub_okand', 'cus_okand', now + 29 * DAY))
+  assert.equal((await send(fresh)).status, 500)
+  assert.equal(await unlinked(fresh.id), 0, 'ny händelse: bara nytt försök')
+  const old = event('invoice.paid', invoice('sub_okand', 'cus_okand', now + 29 * DAY), Math.floor(Date.now() / 1000) - 2 * 60 * 60)
+  assert.equal((await send(old)).status, 500, 'fortfarande nytt försök från Stripe')
+  assert.equal((await send(old)).status, 500)
+  assert.equal(await unlinked(old.id), 1)
+})
+
+test('aviseringar: administratör och kund en gång, idempotensnyckel, nytt försök efter fel och lease, påminnelse efter 2 arbetsdagar', async () => {
+  const { processReviewNotifications } = load<typeof import('@/lib/billing/reviewNotify')>('@/lib/billing/reviewNotify')
+  const RESEND_CALLS = sentEmails
+  const drain = async (nowMs?: number) => { for (let i = 0; i < 10; i++) { const r = await processReviewNotifications(nowMs); if (!r.admin && !r.customer && !r.escalation) break } }
+  try {
+    await drain()
+    RESEND_CALLS.length = 0
+    await createVerifiedUser(authRoute, 'stripe-avisering@example.se')
+    const uid = await userId('stripe-avisering@example.se')
+    await send(event('checkout.session.completed', { id: 'cs_av', object: 'checkout.session', mode: 'subscription',
+      customer_details: { address: { country: 'DE' } }, customer: 'cus_av', subscription: 'sub_av', client_reference_id: uid }))
+    const row = async () => (await db.query<{ id: string; admin_sent_at: Date | null; customer_sent_at: Date | null; escalation_sent_at: Date | null; admin_attempts: number | null }>(
+      `SELECT id, admin_sent_at, customer_sent_at, escalation_sent_at, admin_attempts FROM billing_reviews WHERE user_id = $1`, [uid])).rows[0]
+    await drain()
+    const r = await row()
+    // Webhooken startar aviseringen efter svaret (waitUntil); en körning till skickar inget nytt
+    assert.ok(r.admin_sent_at && r.customer_sent_at)
+    const mine = RESEND_CALLS.filter(c => c.key?.startsWith(`zoltra-billing-review-${r.id}-`))
+    assert.deepEqual(mine.map(c => [c.to, c.key]).sort(), [
+      ['nils@zoltra.se', `zoltra-billing-review-${r.id}-admin`], ['stripe-avisering@example.se', `zoltra-billing-review-${r.id}-customer`]])
+    assert.ok(!mine.some(c => /DE|land|Tyskland/.test(c.subject)), 'ingen orsak i ämnesraden')
+    await drain()
+    assert.equal(RESEND_CALLS.filter(c => c.key?.startsWith(`zoltra-billing-review-${r.id}-`)).length, 2, 'inga dubbletter')
+
+    // Fel hos Resend: reservationen släpps och nästa körning skickar
+    await db.query(`UPDATE billing_reviews SET notify = true, admin_sent_at = NULL, admin_claimed_at = NULL WHERE id = $1`, [r.id])
+    await drain()
+    RESEND_CALLS.length = 0
+    await db.query(`UPDATE billing_reviews SET admin_sent_at = NULL, admin_claimed_at = NULL WHERE id = $1`, [r.id])
+    emailControl.failNext = true
+    await processReviewNotifications()
+    let after = await row()
+    assert.equal(after.admin_sent_at, null, 'misslyckat utskick markeras aldrig som skickat')
+    await processReviewNotifications()
+    assert.ok((await row()).admin_sent_at)
+    // Serveravbrott: reserverad men aldrig skickad – hoppas över under lease-tiden, skickas därefter
+    await db.query(`UPDATE billing_reviews SET admin_sent_at = NULL, admin_claimed_at = now() WHERE id = $1`, [r.id])
+    RESEND_CALLS.length = 0
+    await processReviewNotifications()
+    assert.equal(RESEND_CALLS.length, 0)
+    await db.query(`UPDATE billing_reviews SET admin_claimed_at = now() - interval '11 minutes' WHERE id = $1`, [r.id])
+    await processReviewNotifications()
+    after = await row()
+    assert.ok(after.admin_sent_at)
+    assert.deepEqual(RESEND_CALLS.map(c => c.key), [`zoltra-billing-review-${r.id}-admin`])
+
+    // Påminnelse efter 2 svenska arbetsdagar, en gång; inte för beslutade ärenden
+    await db.query(`UPDATE billing_reviews SET created_at = '2026-12-07T10:00:00+01:00' WHERE id = $1`, [r.id])
+    RESEND_CALLS.length = 0
+    await drain(Date.parse('2026-12-09T10:00:00+01:00'))
+    assert.equal(RESEND_CALLS.filter(c => c.key === `zoltra-billing-review-${r.id}-escalation`).length, 0, 'bara en arbetsdag')
+    await drain(Date.parse('2026-12-10T10:00:00+01:00'))
+    await drain(Date.parse('2026-12-11T10:00:00+01:00'))
+    assert.equal(RESEND_CALLS.filter(c => c.key === `zoltra-billing-review-${r.id}-escalation`).length, 1)
+    assert.ok(RESEND_CALLS.every(c => c.to === 'nils@zoltra.se' || !c.key?.endsWith('-escalation')))
+    // Historiska rader (notify NULL) aviseras aldrig
+    await db.query(`INSERT INTO billing_reviews (stripe_event_id, type, user_id, notify) VALUES ('evt_historisk', 'billing_country', $1, NULL)`, [uid])
+    RESEND_CALLS.length = 0
+    await drain()
+    assert.equal(RESEND_CALLS.length, 0)
+  } finally {
+    emailControl.failNext = false
+  }
+})
+
+/** Stripe-svar för verify_stripe: en betald faktura för sub_<k> med en debitering, återbetald, i tvist eller krediterad utanför Stripe */
+function stripeRefundMocks(k: string, o: { refunded: number; dispute?: string; outOfBand?: number; paymentIntent?: boolean }) {
+  const list = (data: unknown[]) => ({ object: 'list', data, has_more: false, url: '/v1/list' })
+  STRIPE_GET[`/v1/invoices?subscription=sub_${k}`] = list([{ id: `in_${k}`, object: 'invoice', amount_paid: 112375 }])
+  STRIPE_GET[`/v1/credit_notes?invoice=in_${k}`] = list(o.outOfBand ? [{ id: `cn_${k}`, object: 'credit_note', status: 'issued', out_of_band_amount: o.outOfBand }] : [])
+  STRIPE_GET[`/v1/invoice_payments?invoice=in_${k}`] = list([{ id: `inpay_${k}`, object: 'invoice_payment', status: 'paid', amount_paid: 112375,
+    payment: o.paymentIntent ? { type: 'payment_intent', payment_intent: `pi_${k}` } : { type: 'charge', charge: `ch_${k}` } }])
+  STRIPE_GET[`/v1/payment_intents/pi_${k}`] = { id: `pi_${k}`, object: 'payment_intent', latest_charge: `ch_${k}` }
+  STRIPE_GET[`/v1/charges/ch_${k}`] = { id: `ch_${k}`, object: 'charge', amount: 112375, amount_refunded: o.refunded, disputed: Boolean(o.dispute) }
+  STRIPE_GET[`/v1/disputes?charge=ch_${k}`] = list(o.dispute ? [{ id: `dp_${k}`, object: 'dispute', status: o.dispute }] : [])
+}
+
+test('administration: behörighet, lösenord, beslut, Stripe-verifiering och auditlogg; avvisat köp ger aldrig förmåner', async () => {
+  const route = load<typeof import('@/app/api/admin/billing-reviews/route')>('@/app/api/admin/billing-reviews/route')
+  const PATH = '/api/admin/billing-reviews'
+  const adminCookie = await createVerifiedUser(authRoute, 'stripe-granskare@example.se')
+  const adminId = await userId('stripe-granskare@example.se')
+  const userCookie = await createVerifiedUser(authRoute, 'stripe-granskad@example.se')
+  const uid = await subscribe('stripe-granskad@example.se', 'cus_gr', 'sub_gr')
+  const okCookie = await createVerifiedUser(authRoute, 'stripe-godkand@example.se')
+  const okId = await subscribe('stripe-godkand@example.se', 'cus_ok', 'sub_ok')
+  await db.query(`INSERT INTO billing_reviews (stripe_event_id, type, user_id, notify) VALUES ('evt_gr', 'billing_country', $1, NULL), ('evt_ok', 'billing_country', $2, NULL)`, [uid, okId])
+  const id = async (evt: string) => (await db.query<{ id: string }>('SELECT id FROM billing_reviews WHERE stripe_event_id = $1', [evt])).rows[0].id
+  const post = (cookie: string, body: Record<string, unknown>) => route.POST(request(PATH, { body: { password: 'säkert-lösenord-123', ...body }, cookie }))
+  const audit = async (reviewId: string) => (await db.query<{ action: string; result: string; admin_user_id: string }>(
+    'SELECT action, result, admin_user_id FROM billing_review_audit WHERE review_id = $1 ORDER BY id', [reviewId])).rows
+  const statusOf = async (cookie: string) => ((await (await load<typeof import('@/app/api/billing/status/route')>('@/app/api/billing/status/route')
+    .GET(request('/api/billing/status', { cookie }))).json()) as { subscription: { review: string | null } }).subscription.review
+
+  assert.equal((await plan('stripe-granskad@example.se')).planId, 'free', 'olöst ärende spärrar betald period')
+  assert.equal(await statusOf(userCookie), 'pending')
+  process.env.ZOLTRA_ADMIN_USER_IDS = adminId
+  try {
+    // Behörighet och lösenord
+    assert.equal((await post(userCookie, { action: 'approve', reviewId: await id('evt_ok') })).status, 403)
+    assert.equal((await route.GET(request(PATH, { cookie: userCookie }))).status, 403)
+    assert.equal((await post(adminCookie, { action: 'approve', reviewId: await id('evt_ok'), password: 'fel-lösenord' })).status, 403)
+    assert.equal((await post(adminCookie, { action: 'radera', reviewId: await id('evt_ok') })).status, 400)
+    const list = await (await route.GET(request(PATH, { cookie: adminCookie }))).json() as { reviews: { stripe_event_id: string }[] }
+    assert.ok(list.reviews.some(r => r.stripe_event_id === 'evt_gr'))
+
+    // Godkännande: redan betald period gäller direkt
+    assert.equal((await post(adminCookie, { action: 'approve', reviewId: await id('evt_ok') })).status, 200)
+    assert.equal((await plan('stripe-godkand@example.se')).planId, 'pro')
+    assert.equal(await statusOf(okCookie), null)
+    assert.equal((await post(adminCookie, { action: 'reject', reviewId: await id('evt_ok') })).status, 409, 'beslut kan inte ändras')
+    assert.deepEqual((await audit(await id('evt_ok'))).map(a => [a.action, a.result, a.admin_user_id]), [['approve', 'ok', adminId], ['reject', 'denied', adminId]])
+
+    // Avvisande: spärren gäller, även för framtida betalda perioder
+    const gr = await id('evt_gr')
+    assert.equal((await post(adminCookie, { action: 'verify_stripe', reviewId: gr })).status, 409, 'bara avvisade ärenden verifieras')
+    assert.equal((await post(adminCookie, { action: 'reject', reviewId: gr })).status, 200)
+    await send(event('invoice.paid', invoice('sub_gr', 'cus_gr', now + 59 * DAY)))
+    assert.equal((await plan('stripe-granskad@example.se')).planId, 'free')
+    assert.equal(await statusOf(userCookie), 'rejected')
+    // Stripe-verifiering (abonnemanget ur händelsen för en rad utan abonnemangs-id): aktivt abonnemang eller ej
+    // återbetald betalning nekas
+    STRIPE_GET['/v1/events/evt_gr'] = { id: 'evt_gr', object: 'event', data: { object: { object: 'invoice', customer: 'cus_gr', parent: { subscription_details: { subscription: 'sub_gr' } } } } }
+    STRIPE_SUBSCRIPTIONS.sub_gr = { id: 'sub_gr', object: 'subscription', customer: 'cus_gr', status: 'active' }
+    stripeRefundMocks('gr', { refunded: 0 })
+    let res = await post(adminCookie, { action: 'verify_stripe', reviewId: gr })
+    assert.equal(res.status, 409)
+    assert.match((await res.json() as { error: string }).error, /inte uppsagt/)
+    STRIPE_SUBSCRIPTIONS.sub_gr = { id: 'sub_gr', object: 'subscription', customer: 'cus_gr', status: 'canceled' }
+    res = await post(adminCookie, { action: 'verify_stripe', reviewId: gr })
+    assert.match((await res.json() as { error: string }).error, /inte helt återbetalda/)
+    stripeRefundMocks('gr', { refunded: 112375 })
+    assert.equal((await post(adminCookie, { action: 'verify_stripe', reviewId: gr })).status, 200)
+    const closed = (await db.query<{ resolved_at: Date | null; decision: string }>('SELECT resolved_at, decision FROM billing_reviews WHERE id = $1', [gr])).rows[0]
+    assert.ok(closed.resolved_at && closed.decision === 'rejected')
+    assert.equal((await plan('stripe-granskad@example.se')).planId, 'free', 'avvisat köp ger aldrig förmåner, även efter avslut')
+    assert.deepEqual((await audit(gr)).map(a => [a.action, a.result]),
+      [['verify_stripe', 'denied'], ['reject', 'ok'], ['verify_stripe', 'denied'], ['verify_stripe', 'denied'], ['verify_stripe', 'ok']])
+    assert.ok(!stripeRequests.some(r => /\/v1\/refunds|\/v1\/subscriptions\/sub_gr$/.test(r.url) && r.body), 'ingen automatisk återbetalning eller uppsägning')
+  } finally {
+    delete process.env.ZOLTRA_ADMIN_USER_IDS
+    for (const k of Object.keys(STRIPE_GET)) delete STRIPE_GET[k]
+  }
+})
+
+test('abonnemangsbyte: betald period och plan från ett avslutat abonnemang följer aldrig med; legitim betald period bevaras', async () => {
+  await createVerifiedUser(authRoute, 'stripe-byte@example.se')
+  const uid = await subscribe('stripe-byte@example.se', 'cus_byte', 'sub_byte1')
+  assert.equal((await plan('stripe-byte@example.se')).planId, 'pro', 'betald period gäller')
+  // Gamla abonnemanget avslutas direkt (t.ex. återbetalt) – ett nytt köp ger inga förmåner förrän det är betalt
+  await send(event('customer.subscription.deleted', subscription({ id: 'sub_byte1', customer: 'cus_byte', userId: uid, status: 'canceled' }), now + 10))
+  await send(event('checkout.session.completed', { id: 'cs_byte2', object: 'checkout.session', mode: 'subscription', customer_details: SWEDISH_BUYER, customer: 'cus_byte', subscription: 'sub_byte2', client_reference_id: uid }, now + 20))
+  await send(event('customer.subscription.created', subscription({ id: 'sub_byte2', customer: 'cus_byte', userId: uid }), now + 20))
+  const row = (await db.query<{ paid_through: Date | null; paid_plan_id: string | null }>('SELECT paid_through, paid_plan_id FROM subscriptions WHERE user_id = $1', [uid])).rows[0]
+  assert.deepEqual(row, { paid_through: null, paid_plan_id: null }, 'nollställt vid byte')
+  assert.equal((await plan('stripe-byte@example.se')).planId, 'free', 'ingen respit från det gamla abonnemanget')
+  await send(event('invoice.paid', invoice('sub_byte2', 'cus_byte', now + 30 * DAY), now + 21))
+  assert.equal((await plan('stripe-byte@example.se')).planId, 'pro')
+  // Sen händelse för det gamla abonnemanget påverkar inte det nya
+  await send(event('invoice.paid', invoice('sub_byte1', 'cus_byte', now + 90 * DAY), now + 22))
+  assert.equal(new Date((await db.query<{ p: Date }>('SELECT paid_through AS p FROM subscriptions WHERE user_id = $1', [uid])).rows[0].p).getTime(), (now + 30 * DAY) * 1000)
+})
+
+test('granskning per abonnemang: avvisat och verifierat gammalt köp spärrar inte ett nytt korrekt köp; godkännande gäller bara sitt abonnemang', async () => {
+  const buy = async (email: string, uid: string, k: string, country: string, at: number) => {
+    await send(event('checkout.session.completed', { id: `cs_${k}`, object: 'checkout.session', mode: 'subscription', customer_details: { address: { country } }, customer: `cus_${email.slice(0, 8)}`, subscription: `sub_${k}`, client_reference_id: uid }, at))
+    await send(event('customer.subscription.created', subscription({ id: `sub_${k}`, customer: `cus_${email.slice(0, 8)}`, userId: uid }), at))
+    await send(event('invoice.paid', { ...invoice(`sub_${k}`, `cus_${email.slice(0, 8)}`, now + 30 * DAY), customer_address: { country } }, at + 1))
+  }
+  const end = async (email: string, uid: string, k: string, at: number) =>
+    send(event('customer.subscription.deleted', subscription({ id: `sub_${k}`, customer: `cus_${email.slice(0, 8)}`, userId: uid, status: 'canceled' }), at))
+  const decide = (sub: string, decision: string, verified = false) => db.query(
+    `UPDATE billing_reviews SET decision = $2, decided_at = now(), decided_by = 'admin', decision_audit_id = gen_random_uuid()
+       ${verified ? ", stripe_verified_at = now(), stripe_verified_by = 'admin', stripe_verified_audit_id = gen_random_uuid()" : ''}
+     WHERE stripe_subscription_id = $1`, [sub, decision])
+  const subOf = async (uid: string) => (await db.query<{ s: string | null }>(`SELECT stripe_subscription_id AS s FROM billing_reviews WHERE user_id = $1 AND type = 'billing_country' ORDER BY id`, [uid])).rows.map(r => r.s)
+
+  // Avvisat och verifierat gammalt abonnemang: nytt svenskt köp ger Pro
+  await createVerifiedUser(authRoute, 'stripe-avv-ok@example.se')
+  const a = await userId('stripe-avv-ok@example.se')
+  await buy('stripe-avv-ok@example.se', a, 'avv1', 'DE', now)
+  assert.deepEqual(await subOf(a), ['sub_avv1'], 'ärendet knyts till abonnemanget')
+  assert.equal((await plan('stripe-avv-ok@example.se')).planId, 'free')
+  await decide('sub_avv1', 'rejected', true)
+  await end('stripe-avv-ok@example.se', a, 'avv1', now + 10)
+  await buy('stripe-avv-ok@example.se', a, 'avv2', 'SE', now + 20)
+  assert.equal((await plan('stripe-avv-ok@example.se')).planId, 'pro')
+
+  // Avvisat men inte verifierat: nytt köp spärras fortfarande
+  await createVerifiedUser(authRoute, 'stripe-avv-nej@example.se')
+  const b = await userId('stripe-avv-nej@example.se')
+  await buy('stripe-avv-nej@example.se', b, 'avn1', 'DE', now)
+  await decide('sub_avn1', 'rejected')
+  await end('stripe-avv-nej@example.se', b, 'avn1', now + 10)
+  await buy('stripe-avv-nej@example.se', b, 'avn2', 'SE', now + 20)
+  assert.equal((await plan('stripe-avv-nej@example.se')).planId, 'free')
+
+  // Godkännande gäller bara sitt abonnemang: nytt köp med avvikande land får ett eget ärende och spärras
+  await createVerifiedUser(authRoute, 'stripe-godk-sub@example.se')
+  const c = await userId('stripe-godk-sub@example.se')
+  await buy('stripe-godk-sub@example.se', c, 'gs1', 'NO', now)
+  await decide('sub_gs1', 'approved')
+  assert.equal((await plan('stripe-godk-sub@example.se')).planId, 'pro')
+  await end('stripe-godk-sub@example.se', c, 'gs1', now + 10)
+  await buy('stripe-godk-sub@example.se', c, 'gs2', 'NO', now + 20)
+  assert.deepEqual(await subOf(c), ['sub_gs1', 'sub_gs2'])
+  assert.equal((await plan('stripe-godk-sub@example.se')).planId, 'free')
+
+  // Äldre rad utan abonnemangs-id: avvisad och verifierad spärrar fortfarande hela kontot (restriktivt)
+  await createVerifiedUser(authRoute, 'stripe-legacy@example.se')
+  const d = await subscribe('stripe-legacy@example.se', 'cus_legacy', 'sub_legacy')
+  await db.query(`INSERT INTO billing_reviews (stripe_event_id, type, user_id, notify, decision, decided_at, decided_by, decision_audit_id, stripe_verified_at, stripe_verified_by, stripe_verified_audit_id)
+    VALUES ('evt_legacy', 'billing_country', $1, NULL, 'rejected', now(), 'admin', gen_random_uuid(), now(), 'admin', gen_random_uuid())`, [d])
+  assert.equal((await plan('stripe-legacy@example.se')).planId, 'free')
+})
+
+test('verify_stripe: tvister, krediteringar utanför Stripe och betalning via PaymentIntent kontrolleras individuellt', async () => {
+  const { stripeRefundProblem } = load<typeof import('@/lib/billing/reviews')>('@/lib/billing/reviews')
+  const stripe = config.getStripe()!
+  const review = { id: '1', type: 'billing_country', user_id: null, stripe_event_id: 'evt_vs', stripe_subscription_id: 'sub_vs', decision: 'rejected', stripe_verified_at: null }
+  STRIPE_SUBSCRIPTIONS.sub_vs = { id: 'sub_vs', object: 'subscription', customer: 'cus_vs', status: 'canceled' }
+  try {
+    stripeRefundMocks('vs', { refunded: 0, dispute: 'needs_response' })
+    assert.match(String(await stripeRefundProblem(stripe, db as never, review)), /tvist är inte avgjord/)
+    stripeRefundMocks('vs', { refunded: 0, dispute: 'won' })
+    assert.match(String(await stripeRefundProblem(stripe, db as never, review)), /inte helt återbetalda/, 'vunnen tvist: pengarna har inte gått tillbaka')
+    stripeRefundMocks('vs', { refunded: 0, dispute: 'lost' })
+    assert.equal(await stripeRefundProblem(stripe, db as never, review), null, 'förlorad tvist: pengarna har gått tillbaka')
+    stripeRefundMocks('vs', { refunded: 112375, outOfBand: 112375 })
+    assert.match(String(await stripeRefundProblem(stripe, db as never, review)), /utanför Stripe/)
+    stripeRefundMocks('vs', { refunded: 50000, paymentIntent: true })
+    assert.match(String(await stripeRefundProblem(stripe, db as never, review)), /inte helt återbetalda/, 'delvis återbetald')
+    stripeRefundMocks('vs', { refunded: 112375, paymentIntent: true })
+    assert.equal(await stripeRefundProblem(stripe, db as never, review), null)
+    assert.match(String(await stripeRefundProblem(stripe, db as never, { ...review, stripe_subscription_id: null, stripe_event_id: 'evt_saknas' })), /kunde inte fastställas/)
+    assert.ok(!stripeRequests.some(r => r.body && /\/v1\/(refunds|subscriptions|credit_notes)/.test(r.url)), 'bara läsning i Stripe')
+  } finally {
+    for (const k of Object.keys(STRIPE_GET)) delete STRIPE_GET[k]
+  }
+})
+
+test('misslyckade mejl syns i administrationen och kan skickas igen med retry_notify (auditlogg)', async () => {
+  const route = load<typeof import('@/app/api/admin/billing-reviews/route')>('@/app/api/admin/billing-reviews/route')
+  const { processReviewNotifications } = load<typeof import('@/lib/billing/reviewNotify')>('@/lib/billing/reviewNotify')
+  const adminCookie = await createVerifiedUser(authRoute, 'stripe-retry-admin@example.se')
+  const adminId = await userId('stripe-retry-admin@example.se')
+  await db.query(`INSERT INTO billing_reviews (stripe_event_id, type, user_id, admin_attempts) VALUES ('evt_retry', 'unlinked', NULL, 8)`)
+  const id = (await db.query<{ id: string }>(`SELECT id FROM billing_reviews WHERE stripe_event_id = 'evt_retry'`)).rows[0].id
+  await processReviewNotifications()
+  assert.equal((await db.query(`SELECT 1 FROM billing_reviews WHERE id = $1 AND admin_sent_at IS NULL`, [id])).rows.length, 1, 'ger upp efter maximalt antal försök')
+  process.env.ZOLTRA_ADMIN_USER_IDS = adminId
+  try {
+    const list = await (await route.GET(request('/api/admin/billing-reviews', { cookie: adminCookie }))).json() as { reviews: { id: string; failed_notifications: string[] }[] }
+    assert.deepEqual(list.reviews.find(r => String(r.id) === String(id))?.failed_notifications, ['admin'])
+    const res = await route.POST(request('/api/admin/billing-reviews', { body: { action: 'retry_notify', reviewId: id, password: 'säkert-lösenord-123' }, cookie: adminCookie }))
+    assert.equal(res.status, 200)
+    await processReviewNotifications()
+    assert.equal((await db.query(`SELECT 1 FROM billing_reviews WHERE id = $1 AND admin_sent_at IS NOT NULL`, [id])).rows.length, 1)
+    assert.equal((await route.POST(request('/api/admin/billing-reviews', { body: { action: 'retry_notify', reviewId: id, password: 'säkert-lösenord-123' }, cookie: adminCookie }))).status, 409, 'inget att försöka igen')
+    const audit = (await db.query<{ action: string; result: string }>('SELECT action, result FROM billing_review_audit WHERE review_id = $1 ORDER BY id', [id])).rows
+    assert.deepEqual(audit.map(a => [a.action, a.result]), [['retry_notify', 'ok'], ['retry_notify', 'denied']])
+  } finally {
+    delete process.env.ZOLTRA_ADMIN_USER_IDS
   }
 })

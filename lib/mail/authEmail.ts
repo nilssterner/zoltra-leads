@@ -26,7 +26,8 @@ export function authEmailAvailable(): boolean {
   return process.env.NODE_ENV !== 'production' || Boolean(process.env.RESEND_API_KEY && process.env.AUTH_EMAIL_FROM)
 }
 
-export async function sendAuthEmail({ to, subject, text }: AuthEmail): Promise<void> {
+/** idempotencyKey: Resend skickar inte samma mejl två gånger inom 24 timmar vid ett nytt försök med samma nyckel */
+export async function sendAuthEmail({ to, subject, text }: AuthEmail, idempotencyKey?: string): Promise<void> {
   const apiKey = process.env.RESEND_API_KEY
   const from = process.env.AUTH_EMAIL_FROM
 
@@ -45,7 +46,7 @@ export async function sendAuthEmail({ to, subject, text }: AuthEmail): Promise<v
 
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
-    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}) },
     body: JSON.stringify({ from, to, subject, text }),
   })
   if (!res.ok) throw new Error(`E-postutskick misslyckades: ${res.status}`)

@@ -54,6 +54,12 @@ export default function BillingSection() {
         </p>
       )}
       {sub.paymentFailed && <p className="text-xs text-red-600">Den senaste betalningen misslyckades.</p>}
+      {sub.review === 'pending' && (
+        <p className="text-xs text-amber-700">Ditt köp granskas. Under granskningen gäller Free. Du får besked inom två arbetsdagar.</p>
+      )}
+      {sub.review === 'rejected' && (
+        <p className="text-xs text-red-600">Köpet kunde inte godkännas. Betalplanen aktiveras inte. Vi återbetalar och säger upp abonnemanget – kontakta nils@zoltra.se vid frågor.</p>
+      )}
       {sub.canManage && (
         <a href="/abonnemang" className="block w-full text-center py-2.5 rounded-xl border border-slate-200 text-slate-700 font-semibold text-sm hover:bg-slate-50 transition-colors">
           Hantera abonnemang

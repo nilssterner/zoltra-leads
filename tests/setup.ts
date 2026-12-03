@@ -32,12 +32,15 @@ let fetchHandler: FetchHandler | null = null
 export function mockFetch(handler: FetchHandler | null) { fetchHandler = handler }
 
 export const fetchCalls: string[] = []
-export const sentEmails: { to: string; subject: string; text: string }[] = []
+export const sentEmails: { to: string; subject: string; text: string; key?: string | null }[] = []
+/** failNext: nästa mejl till Resend misslyckas (status 500) */
+export const emailControl = { failNext: false }
 export function resetFetchCalls() { fetchCalls.length = 0 }
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = input instanceof Request ? input.url : String(input)
   if (url === 'https://api.resend.com/emails') {
-    sentEmails.push(JSON.parse(String(init?.body)))
+    if (emailControl.failNext) { emailControl.failNext = false; return new Response('{}', { status: 500 }) }
+    sentEmails.push({ ...JSON.parse(String(init?.body)), key: new Headers(init?.headers).get('idempotency-key') })
     return new Response(JSON.stringify({ id: 'stub' }), { status: 200 })
   }
   fetchCalls.push(url)

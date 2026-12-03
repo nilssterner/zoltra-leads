@@ -4,6 +4,7 @@ import { queryOne } from '@/lib/db'
 import { PLANS, Plan, PlanId, DEFAULT_PLAN_ID, CREDIT_COSTS } from '@/lib/plans'
 import { UserQuota } from '@/lib/quota'
 import { paidPlanAvailable, stripeUserAllowed } from '@/lib/billing/config'
+import { reviewHoldSql } from '@/lib/billing/reviews'
 
 // Krediter och gränser per användarkonto (tabellerna subscriptions, usage_counters, free_credit_claims).
 // Krediterna reserveras atomärt INNAN ett kostsamt anrop görs och återförs vid tekniska fel.
@@ -117,9 +118,10 @@ export async function getUserPlan(userId: string): Promise<UserPlan> {
   const row = await queryOne<{
     email: string; plan_id: string | null; status: string | null
     current_period_start: Date | null; current_period_end: Date | null
-    stripe_subscription_id: string | null; paid_through: Date | null; paid_plan_id: string | null
+    stripe_subscription_id: string | null; paid_through: Date | null; paid_plan_id: string | null; review_hold: boolean
   }>(
-    `SELECT u.email, s.plan_id, s.status, s.current_period_start, s.current_period_end, s.stripe_subscription_id, s.paid_through, s.paid_plan_id
+    `SELECT u.email, s.plan_id, s.status, s.current_period_start, s.current_period_end, s.stripe_subscription_id, s.paid_through, s.paid_plan_id,
+       ${reviewHoldSql('u.id', 's.stripe_subscription_id')} AS review_hold
      FROM users u LEFT JOIN subscriptions s ON s.user_id = u.id
      WHERE u.id = $1`,
     [userId]
@@ -136,6 +138,9 @@ export async function getUserPlan(userId: string): Promise<UserPlan> {
     && candidate.id !== DEFAULT_PLAN_ID
     // Pilotfas i liveläge: betalplanen gäller bara tillåtna användare (stripeUserAllowed)
     && (candidate.enabled || (paidPlanAvailable(candidate.id) && stripeUserAllowed(userId)))
+    // Granskning: ett spärrande ärende som inte uttryckligen godkänts (även avvisat) ger inga betalda förmåner,
+    // oavsett betald period – även för framtida perioder
+    && !(row.stripe_subscription_id && row.review_hold)
     && ACTIVE_STATUSES.includes(row.status ?? '')
     // Stripe-abonnemang: perioden måste vara betald (invoice.paid), inte bara påbörjad
     && (!row.stripe_subscription_id || (row.paid_through != null && (

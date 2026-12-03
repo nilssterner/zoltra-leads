@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { waitUntil } from '@vercel/functions'
 import { getStripe, liveModeAllowed } from '@/lib/billing/config'
 import { processStripeEvent, RetryLaterError } from '@/lib/billing/webhook'
+import { processReviewNotifications } from '@/lib/billing/reviewNotify'
 
 // Stripe-webhook. Endast signaturverifierade händelser tillämpas (STRIPE_WEBHOOK_SECRET).
 export const dynamic = 'force-dynamic'
@@ -29,6 +31,9 @@ export async function POST(req: NextRequest) {
 
   try {
     const result = await processStripeEvent(event)
+    // Aviseringar för nya granskningsärenden efter COMMIT och efter svaret till Stripe (waitUntil). Fel här påverkar
+    // inte händelsen; reservation och återförsök gör att nästa webhook eller den dagliga körningen tar igen.
+    waitUntil(processReviewNotifications().then(() => undefined, err => console.error('[zoltra] Aviseringar för granskningsärenden misslyckades', (err as Error)?.constructor?.name)))
     return NextResponse.json({ received: true, result })
   } catch (err) {
     // 500 gör att Stripe skickar händelsen igen senare

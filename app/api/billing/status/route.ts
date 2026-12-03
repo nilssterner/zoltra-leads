@@ -4,6 +4,7 @@ import { queryOne } from '@/lib/db'
 import { getUserPlan } from '@/lib/usage'
 import { paidPlanAvailable, introOfferConfigured, stripeUserAllowed } from '@/lib/billing/config'
 import { introOfferEligible, introOfferEndForUser } from '@/lib/billing/introOffer'
+import { customerReviewStatus } from '@/lib/billing/reviews'
 
 // Köpbara planer och användarens abonnemangsstatus – alltid från databasen (verifierade webhooks).
 export const dynamic = 'force-dynamic'
@@ -17,7 +18,7 @@ export async function GET(req: NextRequest) {
   if (!userId) return NextResponse.json({ available, introOffer: { active: introActive, eligible: introActive }, subscription: null })
 
   try {
-    const [{ plan }, row, introEndsAt] = await Promise.all([
+    const [{ plan }, row, introEndsAt, review] = await Promise.all([
       getUserPlan(userId),
       queryOne<{ plan_id: string; status: string; current_period_end: Date | null; cancel_at_period_end: boolean; cancel_at: Date | null; last_payment_failed_at: Date | null; stripe_customer_id: string | null; email: string }>(
         `SELECT s.plan_id, s.status, s.current_period_end, s.cancel_at_period_end, s.cancel_at, s.last_payment_failed_at, s.stripe_customer_id, u.email
@@ -25,6 +26,7 @@ export async function GET(req: NextRequest) {
         [userId]
       ),
       introOfferEndForUser(userId),
+      customerReviewStatus(userId),
     ])
     const eligible = introActive && row != null && await introOfferEligible(userId, row.email)
     return NextResponse.json({
@@ -39,6 +41,8 @@ export async function GET(req: NextRequest) {
         // Datum då ett uppsagt abonnemang upphör (cancel_at, annars periodens slut)
         cancelAt: row?.cancel_at_period_end ? (row.cancel_at ?? row.current_period_end) : null,
         paymentFailed: Boolean(row?.last_payment_failed_at),
+        // Granskning av köpet: 'pending' (granskas) eller 'rejected' (avvisat); betalplanen gäller inte under tiden
+        review,
         canManage: Boolean(row?.stripe_customer_id) && Boolean(available.pro || available.pro_max),
         // Visas bara medan rabatten pågår
         introEndsAt: introEndsAt && introEndsAt.getTime() > Date.now() ? introEndsAt.toISOString() : null,

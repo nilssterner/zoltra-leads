@@ -2,6 +2,7 @@ import type Stripe from 'stripe'
 import type { PoolClient } from 'pg'
 import { pool } from '@/lib/db'
 import { planForPrice, stripeUserAllowed } from '@/lib/billing/config'
+import { recordReview, recordUnlinked } from '@/lib/billing/reviews'
 import { PLANS } from '@/lib/plans'
 import { redeemIntroOffer } from '@/lib/billing/introOffer'
 
@@ -60,18 +61,21 @@ async function checkoutCompleted(client: PoolClient, event: Stripe.Event, sessio
   if (!row || row.user_id !== session.client_reference_id) {
     // Kunden tillhör ett annat konto: koppla aldrig om (ingen delning av abonnemang)
     console.error('[zoltra] Checkout kunde inte kopplas till kontot', { session: session.id })
+    await recordReview(client, event.id, 'unlinked', null, idOf(session.subscription))
     return 'ignored'
   }
   // Status och period sätts av abonnemangs- och fakturahändelserna
+  // Nytt abonnemang efter ett som har upphört: den betalda perioden och planen från det gamla följer aldrig med
   await client.query(
-    `UPDATE subscriptions SET stripe_subscription_id = COALESCE($2, stripe_subscription_id), updated_at = NOW()
+    `UPDATE subscriptions SET stripe_subscription_id = COALESCE($2, stripe_subscription_id),
+       ${RESET_PAID_ON_SWITCH('$2')}, updated_at = NOW()
      WHERE user_id = $1 AND (stripe_subscription_id IS NULL OR status = ANY($3))`,
     [row.user_id, idOf(session.subscription), ENDED]
   )
   // Endast svenska företag: avvikande eller saknat faktureringsland registreras för manuell kontroll. Förmånerna
   // hålls inne av fakturahändelserna (invoicePaid) tills avvikelsen är hanterad. Ingen automatisk återbetalning.
   const country = obj(obj(session.customer_details).address).country
-  if (country !== 'SE') await recordCountryReview(client, event.id, row.user_id)
+  if (country !== 'SE') await recordCountryReview(client, event.id, row.user_id, idOf(session.subscription))
   // Rabatterad Checkout (Zoltras egen metadata): erbjudandet är utnyttjat från händelsens tidpunkt
   if (obj(session.metadata).introOffer === '1') await redeemIntroOffer(client, row.user_id, event.created, event.id)
   return 'processed'
@@ -89,11 +93,7 @@ async function subscriptionChanged(client: PoolClient, event: Stripe.Event, sub:
     // manuell uppsägning och återbetalning i Stripe
     if (event.type === 'customer.subscription.created' && !ENDED.includes(String(sub.status))) {
       console.error('[zoltra] Dubbelt abonnemang för samma konto – kräver manuell åtgärd i Stripe', { subscription: subId })
-      await client.query(
-        `INSERT INTO billing_reviews (stripe_event_id, type, user_id) VALUES ($1, 'duplicate_subscription', $2)
-         ON CONFLICT (stripe_event_id) DO NOTHING`,
-        [event.id, row.user_id]
-      )
+      await recordReview(client, event.id, 'duplicate_subscription', row.user_id, subId)
     }
     return 'ignored'
   }
@@ -118,7 +118,7 @@ async function subscriptionChanged(client: PoolClient, event: Stripe.Event, sub:
 
   await client.query(
     `UPDATE subscriptions SET
-       plan_id = $2, status = $3, stripe_subscription_id = $4, stripe_price_id = $5,
+       plan_id = $2, status = $3, stripe_subscription_id = $4, stripe_price_id = $5, ${RESET_PAID_ON_SWITCH('$4')},
        current_period_start = to_timestamp($6), current_period_end = to_timestamp($7),
        cancel_at_period_end = $8, cancel_at = to_timestamp($10),
        canceled_at = CASE WHEN $3 = 'canceled' THEN NOW() ELSE canceled_at END,
@@ -129,17 +129,18 @@ async function subscriptionChanged(client: PoolClient, event: Stripe.Event, sub:
   // Pilotfas i Stripe Live: abonnemang för en användare utanför ZOLTRA_STRIPE_LIVE_ALLOWLIST registreras som vanligt
   // (så att uppsägning och återbetalning hanteras korrekt) men ger inga betalda förmåner (lib/usage.ts) och sparas
   // för manuell granskning, en gång per ohanterad avvikelse. Ingen automatisk återbetalning.
-  if (event.livemode && !ENDED.includes(status) && !stripeUserAllowed(row.user_id)) await recordPilotReview(client, event.id, row.user_id)
+  if (event.livemode && !ENDED.includes(status) && !stripeUserAllowed(row.user_id)) await recordPilotReview(client, event.id, row.user_id, subId)
   return 'processed'
 }
 
-async function recordPilotReview(client: PoolClient, eventId: string, userId: string): Promise<void> {
-  const { rows } = await client.query(`SELECT 1 FROM billing_reviews WHERE user_id = $1 AND type = 'live_pilot_not_allowed' AND resolved_at IS NULL LIMIT 1`, [userId])
+async function recordPilotReview(client: PoolClient, eventId: string, userId: string, subId: string | null): Promise<void> {
+  // Ett ärende per abonnemang
+  const { rows } = await client.query(`SELECT 1 FROM billing_reviews WHERE user_id = $1 AND type = 'live_pilot_not_allowed' AND stripe_subscription_id IS NOT DISTINCT FROM $2 LIMIT 1`, [userId, subId])
   if (rows.length) return
   console.error('[zoltra] Live-abonnemang för användare utanför pilotlistan – betalda förmåner ges inte', { event: eventId })
   await client.query(
-    `INSERT INTO billing_reviews (stripe_event_id, type, user_id) VALUES ($1, 'live_pilot_not_allowed', $2) ON CONFLICT (stripe_event_id) DO NOTHING`,
-    [eventId, userId])
+    `INSERT INTO billing_reviews (stripe_event_id, type, user_id, stripe_subscription_id) VALUES ($1, 'live_pilot_not_allowed', $2, $3) ON CONFLICT (stripe_event_id) DO NOTHING`,
+    [eventId, userId, subId])
 }
 
 function invoiceSubscriptionId(invoice: Obj): string | null {
@@ -167,13 +168,9 @@ async function invoicePaid(client: PoolClient, invoice: Obj, eventId: string): P
   const row = rows[0]
   if (!row) throw new RetryLaterError('Fakturan kan inte kopplas till ett abonnemang ännu')
 
-  // Endast svenska företag: fakturans faktureringsland måste vara SE och ingen landsavvikelse får vara ohanterad.
-  // Annars ger fakturan inga betalda förmåner (paid_through ändras inte) och registreras för manuell kontroll.
-  if (obj(invoice.customer_address).country !== 'SE') {
-    await recordCountryReview(client, eventId, row.user_id)
-    return 'processed'
-  }
-  if (await countryReviewOpen(client, row.user_id)) return 'processed'
+  // Endast svenska företag: saknat eller annat faktureringsland än SE registreras för manuell granskning. Perioden
+  // registreras ändå som betald, men förmånerna spärras centralt (lib/usage.ts) tills ärendet uttryckligen godkänts.
+  if (obj(invoice.customer_address).country !== 'SE') await recordCountryReview(client, eventId, row.user_id, subId)
 
   // Ny period: den betalda planen gäller. Samma period (t.ex. proraterad uppgradering): den högre behålls.
   const invoicePlan = paidPlans[0] ?? null
@@ -194,17 +191,13 @@ async function invoicePaid(client: PoolClient, invoice: Obj, eventId: string): P
 }
 
 /** Avvikande faktureringsland (endast svenska företag säljs till): registreras en gång per händelse för manuell kontroll */
-async function recordCountryReview(client: PoolClient, eventId: string, userId: string): Promise<void> {
-  console.error('[zoltra] Köp med faktureringsland utanför Sverige eller utan land – betalda förmåner hålls inne', { event: eventId })
-  await client.query(
-    `INSERT INTO billing_reviews (stripe_event_id, type, user_id) VALUES ($1, 'billing_country', $2) ON CONFLICT (stripe_event_id) DO NOTHING`,
-    [eventId, userId])
-}
-
-/** Finns en ohanterad landsavvikelse för kontot? Då ges inga betalda förmåner förrän den är hanterad (resolved_at). */
-async function countryReviewOpen(client: PoolClient, userId: string): Promise<boolean> {
-  const { rows } = await client.query(`SELECT 1 FROM billing_reviews WHERE user_id = $1 AND type = 'billing_country' AND resolved_at IS NULL LIMIT 1`, [userId])
-  return rows.length > 0
+async function recordCountryReview(client: PoolClient, eventId: string, userId: string, subId: string | null): Promise<void> {
+  // Ett ärende per abonnemang: ett godkännande gäller bara det abonnemanget, ett nytt köp får ett eget ärende
+  const { rows } = await client.query(
+    `SELECT 1 FROM billing_reviews WHERE user_id = $1 AND type = 'billing_country' AND stripe_subscription_id IS NOT DISTINCT FROM $2 LIMIT 1`, [userId, subId])
+  if (rows.length) return
+  console.error('[zoltra] Köp med faktureringsland utanför Sverige eller utan land – betalda förmåner spärras', { event: eventId })
+  await recordReview(client, eventId, 'billing_country', userId, subId)
 }
 
 async function invoiceFailed(client: PoolClient, invoice: Obj): Promise<EventResult> {
@@ -255,6 +248,27 @@ async function apply(client: PoolClient, event: Stripe.Event): Promise<EventResu
   }
 }
 
+const UNLINKED_AFTER_S = 60 * 60
+
+/** Abonnemanget som en händelse gäller, om det framgår */
+function eventSubscriptionId(event: Stripe.Event): string | null {
+  const o = obj(event.data.object)
+  if (o.object === 'subscription') return idOf(o)
+  if (o.object === 'invoice') return invoiceSubscriptionId(o)
+  return idOf(o.subscription)
+}
+
+/**
+ * SQL för UPDATE subscriptions: byts abonnemanget mot ett annat (det gamla har upphört) nollställs betald period och
+ * betald plan, så att ett avslutat eller återbetalt abonnemang aldrig ger förmåner till det nya. Första kopplingen
+ * (stripe_subscription_id NULL) nollställer inte – en faktura kan ha kommit före kopplingen.
+ */
+function RESET_PAID_ON_SWITCH(newSub: string): string {
+  const switched = `stripe_subscription_id IS NOT NULL AND ${newSub}::text IS NOT NULL AND stripe_subscription_id <> ${newSub}::text`
+  return `paid_through = CASE WHEN ${switched} THEN NULL ELSE paid_through END,
+       paid_plan_id = CASE WHEN ${switched} THEN NULL ELSE paid_plan_id END`
+}
+
 export async function processStripeEvent(event: Stripe.Event): Promise<EventResult> {
   if (!pool) throw new Error('Databas ej konfigurerad')
   const client = await pool.connect()
@@ -271,6 +285,9 @@ export async function processStripeEvent(event: Stripe.Event): Promise<EventResu
   } catch (err) {
     // Händelsen registreras inte – Stripe skickar den igen
     await client.query('ROLLBACK').catch(() => null)
+    // Händelse som fortfarande inte kan kopplas efter en timme: registreras för granskning (idempotent), men
+    // tillämpas fortfarande om den kan kopplas vid ett senare försök
+    if (err instanceof RetryLaterError && Date.now() / 1000 - event.created > UNLINKED_AFTER_S) await recordUnlinked(event.id, eventSubscriptionId(event)).catch(() => null)
     throw err
   } finally {
     client.release()
