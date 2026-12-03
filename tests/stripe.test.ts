@@ -1755,3 +1755,63 @@ test('misslyckade mejl syns i administrationen och kan skickas igen med retry_no
     delete process.env.ZOLTRA_ADMIN_USER_IDS
   }
 })
+
+test('återbetalningar och avslutade tvister är historik utan aviseringar; ny tvist aviseras och kan kvitteras men inte avvisas', async () => {
+  const route = load<typeof import('@/app/api/admin/billing-reviews/route')>('@/app/api/admin/billing-reviews/route')
+  const { processReviewNotifications } = load<typeof import('@/lib/billing/reviewNotify')>('@/lib/billing/reviewNotify')
+  const drain = async (nowMs?: number) => { for (let i = 0; i < 10; i++) { const r = await processReviewNotifications(nowMs); if (!r.admin && !r.customer && !r.escalation) break } }
+  const adminCookie = await createVerifiedUser(authRoute, 'stripe-info-admin@example.se')
+  const adminId = await userId('stripe-info-admin@example.se')
+  await createVerifiedUser(authRoute, 'stripe-info@example.se')
+  const uid = await subscribe('stripe-info@example.se', 'cus_info', 'sub_info')
+  await drain()
+  sentEmails.length = 0
+  const refund = event('charge.refunded', { id: 'ch_info', object: 'charge', customer: 'cus_info', amount_refunded: 112375, currency: 'sek' })
+  const opened = event('charge.dispute.created', { id: 'dp_info', object: 'dispute', customer: 'cus_info', amount: 112375, currency: 'sek' })
+  const closed = event('charge.dispute.closed', { id: 'dp_info', object: 'dispute', customer: 'cus_info', amount: 112375, currency: 'sek' })
+  for (const e of [refund, opened, closed]) await send(e)
+  // Äldre rad som ärende 2: återbetalning registrerad före korrigeringen (notify = true), redan gammal
+  await db.query(`INSERT INTO billing_reviews (stripe_event_id, type, user_id, amount, currency, created_at) VALUES ('evt_gammal_aterbetalning', 'charge.refunded', $1, 112375, 'sek', '2026-11-02')`, [uid])
+  const rows = (await db.query<{ stripe_event_id: string; type: string; notify: boolean | null }>(
+    `SELECT stripe_event_id, type, notify FROM billing_reviews WHERE user_id = $1 ORDER BY id`, [uid])).rows
+  assert.deepEqual(rows.map(r => [r.type, r.notify]), [['charge.refunded', false], ['charge.dispute.created', true], ['charge.dispute.closed', false], ['charge.refunded', true]],
+    'historiken sparas, befintlig rad oförändrad')
+  await drain()
+  await drain(Date.parse('2026-12-20T10:00:00+01:00'))
+  const keysFor = async (evt: string) => {
+    const id = (await db.query<{ id: string }>('SELECT id FROM billing_reviews WHERE stripe_event_id = $1', [evt])).rows[0].id
+    return sentEmails.filter(m => m.key?.startsWith(`zoltra-billing-review-${id}-`)).map(m => m.key!.split('-').at(-1))
+  }
+  assert.deepEqual(await keysFor(refund.id), [], 'återbetalning: ingen avisering')
+  assert.deepEqual(await keysFor(closed.id), [], 'avslutad tvist: ingen avisering')
+  assert.deepEqual(await keysFor('evt_gammal_aterbetalning'), [], 'äldre återbetalning: inga falska påminnelser')
+  assert.deepEqual((await keysFor(opened.id)).sort(), ['admin', 'escalation'], 'ny tvist: avisering och påminnelse, inget kundmejl')
+  assert.ok(sentEmails.every(m => m.to === 'nils@zoltra.se' || !m.key?.includes('-escalation')))
+  assert.equal((await plan('stripe-info@example.se')).planId, 'pro', 'inga förmåner påverkas')
+
+  process.env.ZOLTRA_ADMIN_USER_IDS = adminId
+  try {
+    const body = await (await route.GET(request('/api/admin/billing-reviews', { cookie: adminCookie }))).json() as {
+      reviews: { stripe_event_id: string; category: string }[]; history: { stripe_event_id: string }[] }
+    const listed = body.reviews.map(r => r.stripe_event_id)
+    assert.ok(listed.includes(opened.id) && body.reviews.find(r => r.stripe_event_id === opened.id)?.category === 'dispute')
+    for (const e of [refund.id, closed.id, 'evt_gammal_aterbetalning']) {
+      assert.ok(!listed.includes(e), `${e} är inte ett olöst ärende`)
+      assert.ok(body.history.some(h => h.stripe_event_id === e), `${e} finns i historiken`)
+    }
+    const idOf = async (evt: string) => (await db.query<{ id: string }>('SELECT id FROM billing_reviews WHERE stripe_event_id = $1', [evt])).rows[0].id
+    const post = async (action: string, evt: string) => route.POST(request('/api/admin/billing-reviews', { body: { action, reviewId: await idOf(evt), password: 'säkert-lösenord-123' }, cookie: adminCookie }))
+    for (const action of ['approve', 'reject', 'retry_notify']) {
+      const res = await post(action, 'evt_gammal_aterbetalning')
+      assert.equal(res.status, 409, action)
+      assert.match((await res.json() as { error: string }).error, /informationshändelser kräver inget beslut/)
+    }
+    assert.equal((await post('reject', opened.id)).status, 409, 'tvist kan inte avvisas')
+    assert.equal((await post('approve', opened.id)).status, 200, 'tvist kan kvitteras')
+    const audit = (await db.query<{ action: string; result: string }>('SELECT action, result FROM billing_review_audit WHERE review_id = $1 ORDER BY id', [await idOf(opened.id)])).rows
+    assert.deepEqual(audit.map(a => [a.action, a.result]), [['reject', 'denied'], ['approve', 'ok']])
+    assert.equal((await db.query(`SELECT 1 FROM billing_reviews WHERE stripe_event_id = 'evt_gammal_aterbetalning' AND decision IS NULL`)).rows.length, 1, 'befintlig rad ändras inte')
+  } finally {
+    delete process.env.ZOLTRA_ADMIN_USER_IDS
+  }
+})

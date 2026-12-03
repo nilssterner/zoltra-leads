@@ -6,20 +6,25 @@ interface Review {
   id: string; type: string; user_id: string | null; stripe_event_id: string; stripe_subscription_id: string | null
   created_at: string; decision: string | null; stripe_verified_at: string | null; failed_notifications: string[]
   admin_sent_at: string | null; customer_sent_at: string | null; escalation_sent_at: string | null
+  category: 'purchase' | 'dispute'
 }
 
+interface HistoryRow { id: string; type: string; stripe_event_id: string; amount: number | null; currency: string | null; created_at: string }
+
 const ACTIONS: { action: string; label: string; show: (r: Review) => boolean; confirm: string }[] = [
-  { action: 'approve', label: 'Godkänn', show: r => !r.decision, confirm: 'Godkänn köpet? Betalplanen aktiveras för den betalda perioden.' },
-  { action: 'reject', label: 'Avvisa', show: r => !r.decision, confirm: 'Avvisa köpet? Förmånerna förblir spärrade. Återbetala och säg upp manuellt i Stripe.' },
+  { action: 'approve', label: 'Godkänn', show: r => !r.decision && r.category === 'purchase', confirm: 'Godkänn köpet? Betalplanen aktiveras för den betalda perioden.' },
+  { action: 'approve', label: 'Kvittera', show: r => !r.decision && r.category === 'dispute', confirm: 'Kvittera tvisten? Hantera den i Stripe. Inga förmåner ändras.' },
+  { action: 'reject', label: 'Avvisa', show: r => !r.decision && r.category === 'purchase', confirm: 'Avvisa köpet? Förmånerna förblir spärrade. Återbetala och säg upp manuellt i Stripe.' },
   { action: 'verify_stripe', label: 'Verifiera i Stripe', show: r => r.decision === 'rejected' && !r.stripe_verified_at, confirm: 'Kontrollera i Stripe att abonnemanget är uppsagt och allt återbetalt?' },
   { action: 'retry_notify', label: 'Skicka mejl igen', show: r => r.failed_notifications.length > 0, confirm: 'Försöka skicka de misslyckade mejlen igen?' },
 ]
 
 const date = (s: string | null) => s ? new Date(s).toLocaleString('sv-SE') : '–'
-const status = (r: Review) => !r.decision ? 'Olöst' : r.decision === 'approved' ? 'Godkänt' : r.stripe_verified_at ? 'Avvisat, verifierat' : 'Avvisat – återbetala och säg upp i Stripe'
+const status = (r: Review) => !r.decision ? 'Olöst' : r.decision === 'approved' ? (r.category === 'dispute' ? 'Kvitterad' : 'Godkänt') : r.stripe_verified_at ? 'Avvisat, verifierat' : 'Avvisat – återbetala och säg upp i Stripe'
 
 export default function ReviewAdmin() {
   const [reviews, setReviews] = useState<Review[] | null>(null)
+  const [history, setHistory] = useState<HistoryRow[]>([])
   const [password, setPassword] = useState('')
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
@@ -27,7 +32,9 @@ export default function ReviewAdmin() {
   const load = useCallback(async () => {
     const res = await fetch('/api/admin/billing-reviews', { cache: 'no-store' })
     if (!res.ok) { setMessage('Ärendena kunde inte hämtas.'); return }
-    setReviews((await res.json() as { reviews: Review[] }).reviews)
+    const body = await res.json() as { reviews: Review[]; history: HistoryRow[] }
+    setReviews(body.reviews)
+    setHistory(body.history ?? [])
   }, [])
   useEffect(() => { void load() }, [load])
 
@@ -75,7 +82,7 @@ export default function ReviewAdmin() {
                   </td>
                   <td className="space-x-2 whitespace-nowrap">
                     {ACTIONS.filter(a => a.show(r)).map(a => (
-                      <button key={a.action} disabled={busy} onClick={() => act(r, a.action, a.confirm)}
+                      <button key={a.label} disabled={busy} onClick={() => act(r, a.action, a.confirm)}
                         className="rounded-lg border border-slate-300 px-2 py-1 hover:bg-slate-50 disabled:opacity-50">{a.label}</button>
                     ))}
                   </td>
@@ -84,6 +91,15 @@ export default function ReviewAdmin() {
             </tbody>
           </table>
         </div>
+      )}
+      <h2 className="pt-4 text-lg font-semibold text-slate-900">Historik: återbetalningar och avslutade tvister</h2>
+      <p className="text-sm text-slate-600">Endast information (senaste 90 dagarna). Kräver inget beslut och aviseras inte.</p>
+      {history.length === 0 ? <p className="text-sm text-slate-500">Ingen historik.</p> : (
+        <ul className="text-sm text-slate-700 space-y-1">
+          {history.map(h => (
+            <li key={h.id}>{h.id} · {h.type} · {h.amount != null ? `${(h.amount / 100).toLocaleString('sv-SE')} ${h.currency?.toUpperCase() ?? ''}` : '–'} · {date(h.created_at)}</li>
+          ))}
+        </ul>
       )}
     </main>
   )

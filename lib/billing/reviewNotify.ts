@@ -1,13 +1,14 @@
 import { pool } from '@/lib/db'
 import { sendAuthEmail } from '@/lib/mail/authEmail'
 import { businessDaysElapsed } from '@/lib/billing/businessDays'
-import { HOLD_TYPES } from '@/lib/billing/reviews'
+import { HOLD_TYPES, notifiableSql } from '@/lib/billing/reviews'
 
 // Aviseringar för billing_reviews (migrering 26): administratören vid varje nytt ärende, kunden vid spärrande ärenden
 // och en påminnelse till administratören när ett ärende är olöst efter 2 svenska arbetsdagar.
 // Säker leverans: raden reserveras atomiskt (claimed_at, lease 10 min) och markeras som skickad (sent_at) först när
 // Resend har bekräftat. Misslyckas utskicket släpps reservationen; ett serveravbrott släpper den efter lease-tiden.
 // Resends Idempotency-Key gör att ett nytt försök efter ett avbrott inte ger två mejl (inom 24 timmar).
+// Informationshändelser (återbetalning, avslutad tvist) aviseras aldrig, inte heller äldre rader med notify = true.
 // Mejlen innehåller inga personuppgifter utöver mottagarens egen adress, och aldrig orsak eller betalningsdetaljer.
 
 export const ADMIN_EMAIL = 'nils@zoltra.se'
@@ -47,7 +48,7 @@ function message(channel: Channel, r: Claimed): { to: string; subject: string; t
 async function claim(channel: Channel, id: string, now: Date): Promise<Claimed | null> {
   const { rows } = await pool!.query<Claimed>(
     `UPDATE billing_reviews b SET ${channel}_claimed_at = $2, ${channel}_attempts = COALESCE(${channel}_attempts, 0) + 1
-     WHERE b.id = $1 AND b.notify IS TRUE AND b.${channel}_sent_at IS NULL AND COALESCE(b.${channel}_attempts, 0) < ${MAX_ATTEMPTS}
+     WHERE b.id = $1 AND ${notifiableSql('b.')} AND b.${channel}_sent_at IS NULL AND COALESCE(b.${channel}_attempts, 0) < ${MAX_ATTEMPTS}
        AND (b.${channel}_claimed_at IS NULL OR b.${channel}_claimed_at < $2::timestamptz - ${LEASE})
      RETURNING b.id, b.type, b.stripe_event_id, b.created_at, b.${channel}_claimed_at AS claimed_at,
        (SELECT email FROM users u WHERE u.id = b.user_id) AS email`,
@@ -64,7 +65,7 @@ export async function processReviewNotifications(nowMs = Date.now()): Promise<Re
     const params: unknown[] = [now]
     if (channel === 'customer') params.push(HOLD_TYPES)
     const { rows } = await pool.query<{ id: string; created_at: Date }>(
-      `SELECT id, created_at FROM billing_reviews WHERE notify IS TRUE AND ${channel}_sent_at IS NULL
+      `SELECT id, created_at FROM billing_reviews WHERE ${notifiableSql()} AND ${channel}_sent_at IS NULL
          AND COALESCE(${channel}_attempts, 0) < ${MAX_ATTEMPTS} AND (${channel}_claimed_at IS NULL OR ${channel}_claimed_at < $1::timestamptz - ${LEASE})
          AND ${CANDIDATES[channel]} ORDER BY id LIMIT ${BATCH}`, params)
     for (const candidate of rows) {

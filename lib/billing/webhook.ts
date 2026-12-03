@@ -2,7 +2,7 @@ import type Stripe from 'stripe'
 import type { PoolClient } from 'pg'
 import { pool } from '@/lib/db'
 import { planForPrice, stripeUserAllowed } from '@/lib/billing/config'
-import { recordReview, recordUnlinked } from '@/lib/billing/reviews'
+import { recordReview, recordUnlinked, reviewCategory } from '@/lib/billing/reviews'
 import { PLANS } from '@/lib/plans'
 import { redeemIntroOffer } from '@/lib/billing/introOffer'
 
@@ -212,10 +212,12 @@ async function invoiceFailed(client: PoolClient, invoice: Obj): Promise<EventRes
 async function recordForReview(client: PoolClient, event: Stripe.Event, o: Obj): Promise<EventResult> {
   const customerId = idOf(o.customer)
   const { rows } = await client.query<{ user_id: string }>('SELECT user_id FROM subscriptions WHERE stripe_customer_id = $1', [customerId])
+  // Återbetalning och avslutad tvist: historik utan avisering. Ny tvist: aviseras och kräver uppmärksamhet.
   await client.query(
-    `INSERT INTO billing_reviews (stripe_event_id, type, user_id, amount, currency) VALUES ($1, $2, $3, $4, $5)
+    `INSERT INTO billing_reviews (stripe_event_id, type, user_id, amount, currency, notify) VALUES ($1, $2, $3, $4, $5, $6)
      ON CONFLICT (stripe_event_id) DO NOTHING`,
-    [event.id, event.type, rows[0]?.user_id ?? null, num(o.amount_refunded) ?? num(o.amount), typeof o.currency === 'string' ? o.currency : null]
+    [event.id, event.type, rows[0]?.user_id ?? null, num(o.amount_refunded) ?? num(o.amount), typeof o.currency === 'string' ? o.currency : null,
+      reviewCategory(event.type) !== 'info']
   )
   return 'processed'
 }

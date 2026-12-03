@@ -11,6 +11,22 @@ import { pool } from '@/lib/db'
 export const HOLD_TYPES = ['billing_country', 'live_pilot_not_allowed'] as const
 /** Ärendetyper som gäller ett köp och kan avvisas */
 export const PURCHASE_TYPES = [...HOLD_TYPES, 'duplicate_subscription', 'unlinked'] as const
+/** Tvister som kräver uppmärksamhet (aviseras, kan kvitteras men inte avvisas) */
+export const DISPUTE_TYPES = ['charge.dispute.created'] as const
+/** Informationshändelser: sparas som historik (belopp), aldrig aviserade, påminda eller beslutade */
+export const INFO_TYPES = ['charge.refunded', 'charge.dispute.closed'] as const
+
+const list = (types: readonly string[]) => types.map(t => `'${t}'`).join(', ')
+/** SQL: raden ska aviseras (inte historiska rader eller informationshändelser, även äldre rader med notify = true) */
+export const notifiableSql = (alias = '') => `${alias}notify IS TRUE AND ${alias}type NOT IN (${list(INFO_TYPES)})`
+/** SQL: raden kräver ett beslut eller en kvittering (köpärenden och tvister) */
+export const actionableSql = (alias = '') => `${alias}type NOT IN (${list(INFO_TYPES)})`
+
+export function reviewCategory(type: string): 'purchase' | 'dispute' | 'info' {
+  if ((INFO_TYPES as readonly string[]).includes(type)) return 'info'
+  if ((DISPUTE_TYPES as readonly string[]).includes(type)) return 'dispute'
+  return 'purchase'
+}
 
 const ENDED = ['canceled', 'incomplete_expired']
 

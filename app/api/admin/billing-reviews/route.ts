@@ -5,7 +5,7 @@ import { pool } from '@/lib/db'
 import { verifyCurrentPassword } from '@/lib/account'
 import { clientIp, enforceRateLimit } from '@/lib/rateLimit'
 import { getStripe, logStripeError } from '@/lib/billing/config'
-import { PURCHASE_TYPES, stripeRefundProblem, type ReviewRow } from '@/lib/billing/reviews'
+import { PURCHASE_TYPES, actionableSql, notifiableSql, reviewCategory, stripeRefundProblem, type ReviewRow } from '@/lib/billing/reviews'
 import { isBillingAdmin } from '@/lib/billing/admin'
 import { CHANNELS, MAX_ATTEMPTS, processReviewNotifications } from '@/lib/billing/reviewNotify'
 import { waitUntil } from '@vercel/functions'
@@ -50,19 +50,25 @@ async function admin(req: NextRequest): Promise<string | NextResponse> {
 export async function GET(req: NextRequest) {
   const who = await admin(req)
   if (typeof who !== 'string') return who
-  const failed = CHANNELS.map(c => `(notify IS TRUE AND ${c}_sent_at IS NULL AND COALESCE(${c}_attempts, 0) >= ${MAX_ATTEMPTS})`).join(' OR ')
+  const failed = CHANNELS.map(c => `(${notifiableSql()} AND ${c}_sent_at IS NULL AND COALESCE(${c}_attempts, 0) >= ${MAX_ATTEMPTS})`).join(' OR ')
   const { rows } = await pool!.query(
     `SELECT id, type, user_id, stripe_event_id, stripe_subscription_id, created_at, decision, decided_at, stripe_verified_at, resolved_at,
        ${CHANNELS.map(c => `${c}_sent_at, ${c}_attempts`).join(', ')},
-       ARRAY_REMOVE(ARRAY[${CHANNELS.map(c => `CASE WHEN notify IS TRUE AND ${c}_sent_at IS NULL AND COALESCE(${c}_attempts, 0) >= ${MAX_ATTEMPTS} THEN '${c}' END`).join(', ')}], NULL) AS failed_notifications
+       ARRAY_REMOVE(ARRAY[${CHANNELS.map(c => `CASE WHEN ${notifiableSql()} AND ${c}_sent_at IS NULL AND COALESCE(${c}_attempts, 0) >= ${MAX_ATTEMPTS} THEN '${c}' END`).join(', ')}], NULL) AS failed_notifications
      FROM billing_reviews
-     WHERE decision IS NULL OR (decision = 'rejected' AND stripe_verified_at IS NULL) OR decided_at > now() - interval '30 days' OR ${failed}
+     WHERE ${actionableSql()} AND (decision IS NULL OR (decision = 'rejected' AND stripe_verified_at IS NULL)
+       OR decided_at > now() - interval '30 days' OR ${failed})
      ORDER BY id DESC LIMIT 200`)
-  return json({ reviews: rows, maxAttempts: MAX_ATTEMPTS })
+  // Informationshändelser (återbetalningar, avslutade tvister): bara historik, inga åtgärder
+  const { rows: history } = await pool!.query(
+    `SELECT id, type, user_id, stripe_event_id, stripe_subscription_id, amount, currency, created_at
+     FROM billing_reviews WHERE NOT (${actionableSql()}) AND created_at > now() - interval '90 days' ORDER BY id DESC LIMIT 200`)
+  return json({ reviews: rows.map(r => ({ ...r, category: reviewCategory(r.type) })), history, maxAttempts: MAX_ATTEMPTS })
 }
 
 /** Problem med åtgärden för ärendets nuvarande läge, eller null */
 function stateProblem(action: Action, r: ReviewRow & { failed: boolean }): string | null {
+  if (reviewCategory(r.type) === 'info') return 'informationshändelser kräver inget beslut'
   if (action === 'retry_notify') return r.failed ? null : 'inga aviseringar har gett upp'
   if (action === 'approve') return r.decision ? 'ärendet är redan beslutat' : null
   if (action === 'reject') {
@@ -99,7 +105,7 @@ export async function POST(req: NextRequest) {
       [auditId, reviewId, who, action, environment()])
     const { rows } = await client.query<ReviewRow & { failed: boolean }>(
       `SELECT id, type, user_id, stripe_event_id, stripe_subscription_id, decision, stripe_verified_at,
-         ${CHANNELS.map(c => `(notify IS TRUE AND ${c}_sent_at IS NULL AND COALESCE(${c}_attempts, 0) >= ${MAX_ATTEMPTS})`).join(' OR ')} AS failed
+         ${CHANNELS.map(c => `(${notifiableSql()} AND ${c}_sent_at IS NULL AND COALESCE(${c}_attempts, 0) >= ${MAX_ATTEMPTS})`).join(' OR ')} AS failed
        FROM billing_reviews WHERE id = $1 FOR UPDATE`, [reviewId])
     const review = rows[0]
     const problem = !review ? 'ärendet finns inte'
@@ -114,7 +120,7 @@ export async function POST(req: NextRequest) {
       for (const c of CHANNELS) {
         await client.query(
           `UPDATE billing_reviews SET ${c}_attempts = 0, ${c}_claimed_at = NULL
-           WHERE id = $1 AND notify IS TRUE AND ${c}_sent_at IS NULL AND COALESCE(${c}_attempts, 0) >= ${MAX_ATTEMPTS}`, [reviewId])
+           WHERE id = $1 AND ${notifiableSql()} AND ${c}_sent_at IS NULL AND COALESCE(${c}_attempts, 0) >= ${MAX_ATTEMPTS}`, [reviewId])
       }
     } else if (action === 'verify_stripe') {
       await client.query(
