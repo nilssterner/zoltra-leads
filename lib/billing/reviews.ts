@@ -7,24 +7,26 @@ import { pool } from '@/lib/db'
 //   (decision = 'approved'). Ett avvisat ärende spärrar alltid. resolved_at påverkar inte spärren.
 // - Ingen automatisk återbetalning eller uppsägning: avvisade köp hanteras manuellt i Stripe och verifieras här.
 
-/** Ärendetyper som spärrar kontots betalda förmåner */
-export const HOLD_TYPES = ['billing_country', 'live_pilot_not_allowed'] as const
+/** Ärendetyper som spärrar kontots betalda förmåner (payment_reversed: full återbetalning eller tvist på aktuellt abonnemang) */
+export const HOLD_TYPES = ['billing_country', 'live_pilot_not_allowed', 'payment_reversed'] as const
+/** Spärrande ärenden där kunden får mejlet om att köpet granskas */
+export const CUSTOMER_NOTIFY_TYPES = ['billing_country', 'live_pilot_not_allowed'] as const
 /** Ärendetyper som gäller ett köp och kan avvisas */
 export const PURCHASE_TYPES = [...HOLD_TYPES, 'duplicate_subscription', 'unlinked'] as const
-/** Tvister som kräver uppmärksamhet (aviseras, kan kvitteras men inte avvisas) */
-export const DISPUTE_TYPES = ['charge.dispute.created'] as const
+/** Kräver uppmärksamhet (aviseras, kan kvitteras men inte avvisas): återbetalning/tvist som inte kunde kopplas */
+export const ATTENTION_TYPES = ['payment_reversal_unknown'] as const
 /** Informationshändelser: sparas som historik (belopp), aldrig aviserade, påminda eller beslutade */
-export const INFO_TYPES = ['charge.refunded', 'charge.dispute.closed'] as const
+export const INFO_TYPES = ['charge.refunded', 'charge.dispute.created', 'charge.dispute.closed'] as const
 
 const list = (types: readonly string[]) => types.map(t => `'${t}'`).join(', ')
 /** SQL: raden ska aviseras (inte historiska rader eller informationshändelser, även äldre rader med notify = true) */
 export const notifiableSql = (alias = '') => `${alias}notify IS TRUE AND ${alias}type NOT IN (${list(INFO_TYPES)})`
-/** SQL: raden kräver ett beslut eller en kvittering (köpärenden och tvister) */
+/** SQL: raden kräver ett beslut eller en kvittering (köpärenden och ärenden som kräver uppmärksamhet) */
 export const actionableSql = (alias = '') => `${alias}type NOT IN (${list(INFO_TYPES)})`
 
-export function reviewCategory(type: string): 'purchase' | 'dispute' | 'info' {
+export function reviewCategory(type: string): 'purchase' | 'attention' | 'info' {
   if ((INFO_TYPES as readonly string[]).includes(type)) return 'info'
-  if ((DISPUTE_TYPES as readonly string[]).includes(type)) return 'dispute'
+  if ((ATTENTION_TYPES as readonly string[]).includes(type)) return 'attention'
   return 'purchase'
 }
 
@@ -57,15 +59,21 @@ export async function recordUnlinked(eventId: string, subscriptionId: string | n
   await recordReview(pool, eventId, 'unlinked', null, subscriptionId)
 }
 
-/** Kundens granskningsstatus för gränssnittet: pending, rejected eller null (samma regel som spärren) */
-export async function customerReviewStatus(userId: string): Promise<'pending' | 'rejected' | null> {
+/**
+ * Kundens granskningsstatus för gränssnittet (samma regel som spärren): 'rejected' (avvisat köp), 'pending' (köpet
+ * granskas), 'paused' (betalplanen pausad efter återbetalning eller tvist) eller null.
+ */
+export async function customerReviewStatus(userId: string): Promise<'pending' | 'rejected' | 'paused' | null> {
   if (!pool) return null
-  const { rows } = await pool.query<{ pending: boolean; rejected: boolean }>(
-    `SELECT ${reviewHoldSql('u.id', 's.stripe_subscription_id')} AS pending,
-       ${reviewHoldSql('u.id', 's.stripe_subscription_id', true)} AS rejected
-     FROM users u LEFT JOIN subscriptions s ON s.user_id = u.id WHERE u.id = $1`, [userId])
-  if (!rows[0]?.pending) return null
-  return rows[0].rejected ? 'rejected' : 'pending'
+  const { rows } = await pool.query<{ type: string; decision: string | null }>(
+    `SELECT r.type, r.decision FROM billing_reviews r JOIN users u ON u.id = r.user_id LEFT JOIN subscriptions s ON s.user_id = u.id
+     WHERE u.id = $1 AND r.type = ANY($2) AND (r.decision IS NULL OR (r.decision = 'rejected' AND (r.stripe_verified_at IS NULL
+       OR r.stripe_subscription_id IS NULL OR r.stripe_subscription_id IS NOT DISTINCT FROM s.stripe_subscription_id)))`,
+    [userId, HOLD_TYPES])
+  if (!rows.length) return null
+  if (rows.some(r => r.type !== 'payment_reversed' && r.decision === 'rejected')) return 'rejected'
+  if (rows.some(r => r.type !== 'payment_reversed')) return 'pending'
+  return 'paused'
 }
 
 export interface ReviewRow { id: string; type: string; user_id: string | null; stripe_event_id: string; stripe_subscription_id: string | null; decision: string | null; stripe_verified_at: Date | null }
@@ -124,18 +132,73 @@ export async function stripeRefundProblem(stripe: Stripe, client: Pick<PoolClien
   if (!subId) return 'abonnemanget kunde inte fastställas – kontrollera manuellt'
   const sub = await stripe.subscriptions.retrieve(subId)
   if (!ENDED.includes(sub.status)) return 'abonnemanget är inte uppsagt'
-  if (review.user_id) {
-    const { rows } = await client.query<{ stripe_customer_id: string | null }>('SELECT stripe_customer_id FROM subscriptions WHERE user_id = $1', [review.user_id])
-    if (rows[0]?.stripe_customer_id && rows[0].stripe_customer_id !== idOf(sub.customer)) return 'abonnemanget tillhör en annan Stripe-kund'
+  const owner = await customerProblem(client, review, sub)
+  if (owner) return owner
+  const walked = await subscriptionCharges(stripe, subId)
+  if (typeof walked === 'string') return walked
+  for (const { charges } of walked) {
+    for (const c of charges) {
+      if (c.returned === null) return 'en tvist är inte avgjord'
+      if (c.returned < c.amount) return 'alla betalningar är inte helt återbetalda'
+    }
   }
+  return null
+}
+
+/**
+ * Får ett payment_reversed-ärende godkännas (förmånerna återaktiveras)? Bara med verifierad grund i Stripe för hela
+ * abonnemanget, inte bara den senaste fakturan:
+ * - ingen debitering på abonnemangets betalda fakturor är helt återbetald eller förlorad i tvist, och ingen tvist är
+ *   öppen (en senare betald faktura kan alltså aldrig väga upp en äldre återbetalning eller tvist);
+ * - debiteringen i ärendets egen händelse (när Stripe fortfarande har den) finns bland abonnemangets debiteringar.
+ * En full återbetalning kan därmed aldrig godkännas. Null om godkännandet är grundat, annars en orsak.
+ */
+export async function reversalApprovalProblem(stripe: Stripe, client: Pick<PoolClient, 'query'>, review: ReviewRow): Promise<string | null> {
+  if (!review.stripe_subscription_id) return 'abonnemanget saknas – kan inte godkännas'
+  const sub = await stripe.subscriptions.retrieve(review.stripe_subscription_id)
+  const owner = await customerProblem(client, review, sub)
+  if (owner) return owner
+  const walked = await subscriptionCharges(stripe, review.stripe_subscription_id)
+  if (typeof walked === 'string') return walked
+  const charges = walked.flatMap(w => w.charges)
+  if (!charges.length) return 'ingen betald faktura hittades'
+  if (charges.some(c => c.returned === null)) return 'en tvist är inte avgjord'
+  if (charges.some(c => (c.returned ?? 0) >= c.amount)) return 'en betalning på abonnemanget är helt återbetald eller förlorad i tvist'
+  const own = await reviewChargeId(stripe, review)
+  if (own && !charges.some(c => c.id === own)) return 'betalningen i ärendet finns inte bland abonnemangets betalningar'
+  return null
+}
+
+/** Debiteringen som ärendets händelse gäller (charge.refunded eller charge.dispute.*), om Stripe fortfarande har händelsen */
+async function reviewChargeId(stripe: Stripe, review: ReviewRow): Promise<string | null> {
+  const event = await stripe.events.retrieve(review.stripe_event_id).catch(() => null)
+  const o = (event?.data.object ?? {}) as Record<string, unknown>
+  if (o.object === 'charge') return idOf(o)
+  if (o.object === 'dispute') return idOf(o.charge)
+  return null
+}
+
+async function customerProblem(client: Pick<PoolClient, 'query'>, review: ReviewRow, sub: Stripe.Subscription): Promise<string | null> {
+  if (!review.user_id) return null
+  const { rows } = await client.query<{ stripe_customer_id: string | null }>('SELECT stripe_customer_id FROM subscriptions WHERE user_id = $1', [review.user_id])
+  return rows[0]?.stripe_customer_id && rows[0].stripe_customer_id !== idOf(sub.customer) ? 'abonnemanget tillhör en annan Stripe-kund' : null
+}
+
+/**
+ * Alla betalda fakturor för abonnemanget med varje debitering och hur mycket som gått tillbaka till kunden (null vid
+ * öppen tvist). Paginerat med tak; osäkert eller ofullständigt underlag ger en orsak (sträng) i stället.
+ */
+async function subscriptionCharges(stripe: Stripe, subId: string): Promise<{ created: number; charges: { id: string; amount: number; returned: number | null }[] }[] | string> {
   const invoices = await collect(stripe.invoices.list({ subscription: subId, limit: 100 }))
   if (!invoices) return 'för många fakturor – kontrollera manuellt'
+  const result: { created: number; charges: { id: string; amount: number; returned: number | null }[] }[] = []
   for (const invoice of invoices.filter(i => (i.amount_paid ?? 0) > 0)) {
     const credits = await collect(stripe.creditNotes.list({ invoice: invoice.id!, limit: 100 }))
     if (!credits) return 'för många kreditnotor – kontrollera manuellt'
     if (credits.some(c => c.status !== 'void' && (c.out_of_band_amount ?? 0) > 0)) return 'kreditering utanför Stripe kan inte verifieras'
     const payments = await collect(stripe.invoicePayments.list({ invoice: invoice.id!, limit: 100 }))
     if (!payments) return 'för många betalningar – kontrollera manuellt'
+    const charges: { id: string; amount: number; returned: number | null }[] = []
     let covered = 0
     for (const payment of payments.filter(p => p.status === 'paid')) {
       let chargeId: string | null = null
@@ -146,12 +209,11 @@ export async function stripeRefundProblem(stripe: Stripe, client: Pick<PoolClien
       }
       if (!chargeId) return 'en betalning kunde inte kopplas till en debitering'
       const charge = await stripe.charges.retrieve(chargeId)
-      const returned = await returnedAmount(stripe, charge)
-      if (returned === null) return 'en tvist är inte avgjord'
-      if (returned < charge.amount) return 'alla betalningar är inte helt återbetalda'
+      charges.push({ id: charge.id, amount: charge.amount, returned: await returnedAmount(stripe, charge) })
       covered += payment.amount_paid ?? charge.amount
     }
     if (covered < (invoice.amount_paid ?? 0)) return 'betalningarna för en faktura kunde inte kontrolleras fullt ut'
+    result.push({ created: invoice.created ?? 0, charges })
   }
-  return null
+  return result
 }

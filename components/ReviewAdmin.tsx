@@ -6,21 +6,22 @@ interface Review {
   id: string; type: string; user_id: string | null; stripe_event_id: string; stripe_subscription_id: string | null
   created_at: string; decision: string | null; stripe_verified_at: string | null; failed_notifications: string[]
   admin_sent_at: string | null; customer_sent_at: string | null; escalation_sent_at: string | null
-  category: 'purchase' | 'dispute'
+  category: 'purchase' | 'attention'
 }
 
 interface HistoryRow { id: string; type: string; stripe_event_id: string; amount: number | null; currency: string | null; created_at: string }
 
 const ACTIONS: { action: string; label: string; show: (r: Review) => boolean; confirm: string }[] = [
-  { action: 'approve', label: 'Godkänn', show: r => !r.decision && r.category === 'purchase', confirm: 'Godkänn köpet? Betalplanen aktiveras för den betalda perioden.' },
-  { action: 'approve', label: 'Kvittera', show: r => !r.decision && r.category === 'dispute', confirm: 'Kvittera tvisten? Hantera den i Stripe. Inga förmåner ändras.' },
+  { action: 'approve', label: 'Godkänn', show: r => !r.decision && r.category === 'purchase' && r.type !== 'payment_reversed', confirm: 'Godkänn köpet? Betalplanen aktiveras för den betalda perioden.' },
+  { action: 'approve', label: 'Återaktivera', show: r => !r.decision && r.type === 'payment_reversed', confirm: 'Återaktivera betalplanen? Stripe kontrolleras: den senaste betalningen får inte vara återbetald eller i tvist.' },
+  { action: 'approve', label: 'Kvittera', show: r => !r.decision && r.category === 'attention', confirm: 'Kvittera ärendet efter utredning i Stripe? Inga förmåner ändras.' },
   { action: 'reject', label: 'Avvisa', show: r => !r.decision && r.category === 'purchase', confirm: 'Avvisa köpet? Förmånerna förblir spärrade. Återbetala och säg upp manuellt i Stripe.' },
   { action: 'verify_stripe', label: 'Verifiera i Stripe', show: r => r.decision === 'rejected' && !r.stripe_verified_at, confirm: 'Kontrollera i Stripe att abonnemanget är uppsagt och allt återbetalt?' },
   { action: 'retry_notify', label: 'Skicka mejl igen', show: r => r.failed_notifications.length > 0, confirm: 'Försöka skicka de misslyckade mejlen igen?' },
 ]
 
 const date = (s: string | null) => s ? new Date(s).toLocaleString('sv-SE') : '–'
-const status = (r: Review) => !r.decision ? 'Olöst' : r.decision === 'approved' ? (r.category === 'dispute' ? 'Kvitterad' : 'Godkänt') : r.stripe_verified_at ? 'Avvisat, verifierat' : 'Avvisat – återbetala och säg upp i Stripe'
+const status = (r: Review) => !r.decision ? 'Olöst' : r.decision === 'approved' ? (r.category === 'attention' ? 'Kvitterad' : 'Godkänt') : r.stripe_verified_at ? 'Avvisat, verifierat' : 'Avvisat – återbetala och säg upp i Stripe'
 
 export default function ReviewAdmin() {
   const [reviews, setReviews] = useState<Review[] | null>(null)

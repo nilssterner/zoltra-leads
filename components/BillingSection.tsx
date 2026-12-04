@@ -57,6 +57,9 @@ export default function BillingSection() {
       {sub.review === 'pending' && (
         <p className="text-xs text-amber-700">Ditt köp granskas. Under granskningen gäller Free. Du får besked inom två arbetsdagar.</p>
       )}
+      {sub.review === 'paused' && (
+        <p className="text-xs text-amber-700">Betalplanen är pausad efter en återbetalning eller betalningstvist. Kontakta nils@zoltra.se.</p>
+      )}
       {sub.review === 'rejected' && (
         <p className="text-xs text-red-600">Köpet kunde inte godkännas. Betalplanen aktiveras inte. Vi återbetalar och säger upp abonnemanget – kontakta nils@zoltra.se vid frågor.</p>
       )}

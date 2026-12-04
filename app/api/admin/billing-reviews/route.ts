@@ -5,7 +5,7 @@ import { pool } from '@/lib/db'
 import { verifyCurrentPassword } from '@/lib/account'
 import { clientIp, enforceRateLimit } from '@/lib/rateLimit'
 import { getStripe, logStripeError } from '@/lib/billing/config'
-import { PURCHASE_TYPES, actionableSql, notifiableSql, reviewCategory, stripeRefundProblem, type ReviewRow } from '@/lib/billing/reviews'
+import { PURCHASE_TYPES, actionableSql, notifiableSql, reviewCategory, reversalApprovalProblem, stripeRefundProblem, type ReviewRow } from '@/lib/billing/reviews'
 import { isBillingAdmin } from '@/lib/billing/admin'
 import { CHANNELS, MAX_ATTEMPTS, processReviewNotifications } from '@/lib/billing/reviewNotify'
 import { waitUntil } from '@vercel/functions'
@@ -92,8 +92,24 @@ export async function POST(req: NextRequest) {
   if (!ACTIONS.includes(action)) return json({ error: `Ange action: ${ACTIONS.join(', ')}.` }, 400)
   const reviewId = typeof body.reviewId === 'number' || typeof body.reviewId === 'string' ? String(body.reviewId) : ''
   if (!/^[1-9][0-9]{0,17}$/.test(reviewId)) return json({ error: 'Ange reviewId.' }, 400)
-  const stripe = action === 'verify_stripe' ? getStripe() : null
-  if (action === 'verify_stripe' && !stripe) return json({ error: 'Stripe är inte konfigurerat.' }, 503)
+  // Stripe-kontroller görs före transaktionen (inga Stripe-anrop medan ärendet är låst). Läget kontrolleras igen
+  // under låset; har ärendet ändrats under tiden utförs inget.
+  const select = `SELECT id, type, user_id, stripe_event_id, stripe_subscription_id, decision, stripe_verified_at,
+       ${CHANNELS.map(c => `(${notifiableSql()} AND ${c}_sent_at IS NULL AND COALESCE(${c}_attempts, 0) >= ${MAX_ATTEMPTS})`).join(' OR ')} AS failed
+     FROM billing_reviews WHERE id = $1`
+  const before = (await pool!.query<ReviewRow & { failed: boolean }>(select, [reviewId])).rows[0]
+  const needsStripe = action === 'verify_stripe' || (action === 'approve' && before?.type === 'payment_reversed')
+  const stripe = needsStripe ? getStripe() : null
+  if (needsStripe && !stripe) return json({ error: 'Stripe är inte konfigurerat.' }, 503)
+  let stripeProblem: string | null = null
+  if (stripe && before && !stateProblem(action, before)) {
+    try {
+      stripeProblem = action === 'verify_stripe' ? await stripeRefundProblem(stripe, pool!, before) : await reversalApprovalProblem(stripe, pool!, before)
+    } catch (err) {
+      logStripeError('Stripe-kontroll av granskningsärende misslyckades', err)
+      stripeProblem = 'Stripe kunde inte kontrolleras – försök igen'
+    }
+  }
 
   const auditId = randomUUID()
   const client = await pool!.connect()
@@ -103,13 +119,13 @@ export async function POST(req: NextRequest) {
     await client.query(
       'INSERT INTO billing_review_audit (audit_id, review_id, admin_user_id, action, environment) VALUES ($1, $2, $3, $4, $5)',
       [auditId, reviewId, who, action, environment()])
-    const { rows } = await client.query<ReviewRow & { failed: boolean }>(
-      `SELECT id, type, user_id, stripe_event_id, stripe_subscription_id, decision, stripe_verified_at,
-         ${CHANNELS.map(c => `(${notifiableSql()} AND ${c}_sent_at IS NULL AND COALESCE(${c}_attempts, 0) >= ${MAX_ATTEMPTS})`).join(' OR ')} AS failed
-       FROM billing_reviews WHERE id = $1 FOR UPDATE`, [reviewId])
+    const { rows } = await client.query<ReviewRow & { failed: boolean }>(`${select} FOR UPDATE`, [reviewId])
     const review = rows[0]
-    const problem = !review ? 'ärendet finns inte'
-      : stateProblem(action, review) ?? (stripe ? await stripeRefundProblem(stripe, client, review) : null)
+    const changed = review && before && (review.decision !== before.decision
+      || String(review.stripe_verified_at) !== String(before.stripe_verified_at) || review.failed !== before.failed)
+    const problem = !review || !before ? 'ärendet finns inte'
+      : changed ? 'ärendet ändrades under kontrollen – försök igen'
+      : stateProblem(action, review) ?? stripeProblem
     if (problem) {
       await client.query(`UPDATE billing_review_audit SET result = 'denied', finished_at = now() WHERE audit_id = $1`, [auditId])
       await client.query('COMMIT')
@@ -140,8 +156,7 @@ export async function POST(req: NextRequest) {
     return json({ ok: true, auditId })
   } catch (err) {
     await client.query('ROLLBACK').catch(() => null)
-    if (action === 'verify_stripe') logStripeError('Stripe-verifiering av granskningsärende misslyckades', err)
-    else console.error('[zoltra] Granskningsärende kunde inte hanteras', { review: reviewId, action, error: (err as Error)?.constructor?.name })
+    console.error('[zoltra] Granskningsärende kunde inte hanteras', { review: reviewId, action, error: (err as Error)?.constructor?.name })
     await pool!.query(
       `INSERT INTO billing_review_audit (audit_id, review_id, admin_user_id, action, environment, result, finished_at) VALUES ($1, $2, $3, $4, $5, 'failed', now())`,
       [auditId, reviewId, who, action, environment()]).catch(() => null)

@@ -1,7 +1,7 @@
 import { pool } from '@/lib/db'
 import { sendAuthEmail } from '@/lib/mail/authEmail'
 import { businessDaysElapsed } from '@/lib/billing/businessDays'
-import { HOLD_TYPES, notifiableSql } from '@/lib/billing/reviews'
+import { CUSTOMER_NOTIFY_TYPES, notifiableSql } from '@/lib/billing/reviews'
 
 // Aviseringar för billing_reviews (migrering 26): administratören vid varje nytt ärende, kunden vid spärrande ärenden
 // och en påminnelse till administratören när ett ärende är olöst efter 2 svenska arbetsdagar.
@@ -63,7 +63,7 @@ export async function processReviewNotifications(nowMs = Date.now()): Promise<Re
   const now = new Date(nowMs)
   for (const channel of ['admin', 'customer', 'escalation'] as Channel[]) {
     const params: unknown[] = [now]
-    if (channel === 'customer') params.push(HOLD_TYPES)
+    if (channel === 'customer') params.push(CUSTOMER_NOTIFY_TYPES)
     const { rows } = await pool.query<{ id: string; created_at: Date }>(
       `SELECT id, created_at FROM billing_reviews WHERE ${notifiableSql()} AND ${channel}_sent_at IS NULL
          AND COALESCE(${channel}_attempts, 0) < ${MAX_ATTEMPTS} AND (${channel}_claimed_at IS NULL OR ${channel}_claimed_at < $1::timestamptz - ${LEASE})

@@ -2,7 +2,9 @@ import type Stripe from 'stripe'
 import type { PoolClient } from 'pg'
 import { pool } from '@/lib/db'
 import { planForPrice, stripeUserAllowed } from '@/lib/billing/config'
-import { recordReview, recordUnlinked, reviewCategory } from '@/lib/billing/reviews'
+import { HOLD_TYPES, recordReview, recordUnlinked } from '@/lib/billing/reviews'
+import { ChargeLookupError, REVERSAL_EVENTS, resolveChargeContext, type ChargeContext } from '@/lib/billing/reversals'
+import { getStripe } from '@/lib/billing/config'
 import { PLANS } from '@/lib/plans'
 import { redeemIntroOffer } from '@/lib/billing/introOffer'
 
@@ -209,16 +211,33 @@ async function invoiceFailed(client: PoolClient, invoice: Obj): Promise<EventRes
 }
 
 /** Återbetalningar och tvister: sparas för manuell granskning. Krediter och plan ändras inte automatiskt. */
-async function recordForReview(client: PoolClient, event: Stripe.Event, o: Obj): Promise<EventResult> {
-  const customerId = idOf(o.customer)
-  const { rows } = await client.query<{ user_id: string }>('SELECT user_id FROM subscriptions WHERE stripe_customer_id = $1', [customerId])
-  // Återbetalning och avslutad tvist: historik utan avisering. Ny tvist: aviseras och kräver uppmärksamhet.
-  await client.query(
-    `INSERT INTO billing_reviews (stripe_event_id, type, user_id, amount, currency, notify) VALUES ($1, $2, $3, $4, $5, $6)
-     ON CONFLICT (stripe_event_id) DO NOTHING`,
-    [event.id, event.type, rows[0]?.user_id ?? null, num(o.amount_refunded) ?? num(o.amount), typeof o.currency === 'string' ? o.currency : null,
-      reviewCategory(event.type) !== 'info']
-  )
+/**
+ * Återbetalning eller tvist (kopplingen hämtad före transaktionen, se lib/billing/reversals.ts):
+ * - Partiell återbetalning, vunnen tvist eller tidigare abonnemang: historik (händelsetypen, ingen avisering).
+ * - Full återbetalning, öppen eller förlorad tvist på kontots AKTUELLA abonnemang: payment_reversed, som spärrar
+ *   betalda förmåner (lib/usage.ts) tills ärendet beslutats. Finns redan en spärr för abonnemanget (olöst eller
+ *   avvisat ärende) blir händelsen historik – inga dubbla eller motstridiga ärenden för samma betalning.
+ * - Kopplingen kunde inte fastställas: payment_reversal_unknown (aviseras, manuell utredning), ingen spärr.
+ */
+async function recordChargeEvent(client: PoolClient, event: Stripe.Event, ctx: ChargeContext): Promise<EventResult> {
+  const row = ctx.customerId ? await lockByCustomer(client, ctx.customerId) : null
+  const insert = (type: string, userId: string | null, subId: string | null, notify: boolean) => client.query(
+    `INSERT INTO billing_reviews (stripe_event_id, type, user_id, stripe_subscription_id, amount, currency, notify)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (stripe_event_id) DO NOTHING`,
+    [event.id, type, userId, subId, ctx.amount, ctx.currency, notify])
+  if (!ctx.reversed) { await insert(event.type, row?.user_id ?? null, ctx.subscriptionId, false); return 'processed' }
+  if (!ctx.resolved || !row) {
+    console.error('[zoltra] Återbetalning eller tvist kunde inte kopplas till ett abonnemang – manuell utredning', { event: event.id })
+    await insert('payment_reversal_unknown', row?.user_id ?? null, null, true)
+    return 'processed'
+  }
+  if (row.stripe_subscription_id !== ctx.subscriptionId) { await insert(event.type, row.user_id, ctx.subscriptionId, false); return 'processed' }
+  const { rows: held } = await client.query(
+    `SELECT 1 FROM billing_reviews WHERE user_id = $1 AND stripe_subscription_id = $2 AND type = ANY($3)
+       AND (decision IS NULL OR decision = 'rejected') LIMIT 1`, [row.user_id, ctx.subscriptionId, HOLD_TYPES])
+  if (held.length) { await insert(event.type, row.user_id, ctx.subscriptionId, false); return 'processed' }
+  console.error('[zoltra] Full återbetalning eller tvist på aktuellt abonnemang – betalda förmåner spärras', { event: event.id })
+  await insert('payment_reversed', row.user_id, ctx.subscriptionId, true)
   return 'processed'
 }
 
@@ -231,7 +250,7 @@ export const HANDLED_EVENT_TYPES = [
   'charge.refunded', 'charge.dispute.created', 'charge.dispute.closed',
 ] as const
 
-async function apply(client: PoolClient, event: Stripe.Event): Promise<EventResult> {
+async function apply(client: PoolClient, event: Stripe.Event, chargeContext: ChargeContext | null): Promise<EventResult> {
   const o = obj(event.data.object)
   switch (event.type) {
     case 'checkout.session.completed': return checkoutCompleted(client, event, o)
@@ -245,7 +264,7 @@ async function apply(client: PoolClient, event: Stripe.Event): Promise<EventResu
     case 'invoice.payment_failed': return invoiceFailed(client, o)
     case 'charge.refunded':
     case 'charge.dispute.created':
-    case 'charge.dispute.closed': return recordForReview(client, event, o)
+    case 'charge.dispute.closed': return recordChargeEvent(client, event, chargeContext!)
     default: return 'ignored'
   }
 }
@@ -273,6 +292,18 @@ function RESET_PAID_ON_SWITCH(newSub: string): string {
 
 export async function processStripeEvent(event: Stripe.Event): Promise<EventResult> {
   if (!pool) throw new Error('Databas ej konfigurerad')
+  // Återbetalning/tvist: kopplingen hämtas från Stripe före transaktionen. Svarar Stripe inte görs ett nytt försök;
+  // efter en timme registreras händelsen i stället för manuell utredning (ingen spärr).
+  let chargeContext: ChargeContext | null = null
+  if (REVERSAL_EVENTS.includes(event.type)) {
+    try {
+      chargeContext = await resolveChargeContext(getStripe(), event)
+    } catch (err) {
+      if (!(err instanceof ChargeLookupError)) throw err
+      if (Date.now() / 1000 - event.created <= UNLINKED_AFTER_S) throw new RetryLaterError('Stripe svarade inte vid koppling av återbetalning/tvist')
+      chargeContext = { reversed: true, resolved: false, customerId: null, subscriptionId: null, amount: null, currency: null }
+    }
+  }
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
@@ -281,7 +312,7 @@ export async function processStripeEvent(event: Stripe.Event): Promise<EventResu
       await client.query('ROLLBACK')
       return 'duplicate'
     }
-    const result = await apply(client, event)
+    const result = await apply(client, event, chargeContext)
     await client.query('COMMIT')
     return result
   } catch (err) {
@@ -289,7 +320,7 @@ export async function processStripeEvent(event: Stripe.Event): Promise<EventResu
     await client.query('ROLLBACK').catch(() => null)
     // Händelse som fortfarande inte kan kopplas efter en timme: registreras för granskning (idempotent), men
     // tillämpas fortfarande om den kan kopplas vid ett senare försök
-    if (err instanceof RetryLaterError && Date.now() / 1000 - event.created > UNLINKED_AFTER_S) await recordUnlinked(event.id, eventSubscriptionId(event)).catch(() => null)
+    if (err instanceof RetryLaterError && !REVERSAL_EVENTS.includes(event.type) && Date.now() / 1000 - event.created > UNLINKED_AFTER_S) await recordUnlinked(event.id, eventSubscriptionId(event)).catch(() => null)
     throw err
   } finally {
     client.release()
