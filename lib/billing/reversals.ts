@@ -15,6 +15,8 @@ export interface ChargeContext {
   resolved: boolean
   customerId: string | null
   subscriptionId: string | null
+  /** Abonnemangets läge i Stripe: true = avslutat, false = levande (aktivt, obetalt m.m.), null = okänt */
+  subscriptionEnded: boolean | null
   amount: number | null
   currency: string | null
 }
@@ -38,7 +40,7 @@ export async function resolveChargeContext(stripe: Stripe | null, event: Stripe.
   const o = event.data.object as unknown as Record<string, unknown>
   const isCharge = event.type === 'charge.refunded'
   const base: ChargeContext = {
-    reversed: isReversed(event, o), resolved: false, customerId: isCharge ? idOf(o.customer) : null, subscriptionId: null,
+    reversed: isReversed(event, o), resolved: false, customerId: isCharge ? idOf(o.customer) : null, subscriptionId: null, subscriptionEnded: null,
     amount: isCharge ? num(o.amount_refunded) ?? num(o.amount) : num(o.amount), currency: typeof o.currency === 'string' ? o.currency : null,
   }
   if (!base.reversed || !stripe) return base
@@ -55,7 +57,11 @@ export async function resolveChargeContext(stripe: Stripe | null, event: Stripe.
     const details = (invoice.parent as { subscription_details?: { subscription?: unknown } } | null)?.subscription_details
     const subscriptionId = idOf(details?.subscription) ?? idOf((invoice as unknown as { subscription?: unknown }).subscription)
     const resolved = Boolean(subscriptionId) && idOf(invoice.customer) === customerId
-    return { ...base, customerId, subscriptionId: resolved ? subscriptionId : null, resolved }
+    if (!resolved) return { ...base, customerId }
+    // Abonnemangets läge avgör om det är ett nytt köp (levande) eller ett tidigare (avslutat). Okänt läge: null.
+    const sub = await stripe.subscriptions.retrieve(subscriptionId!).catch(() => null)
+    const subscriptionEnded = sub && idOf(sub.customer) === customerId ? ['canceled', 'incomplete_expired'].includes(sub.status) : null
+    return { ...base, customerId, subscriptionId, subscriptionEnded, resolved }
   } catch (err) {
     throw new ChargeLookupError((err as Error)?.constructor?.name ?? 'Error')
   }

@@ -1896,3 +1896,106 @@ test('payment_reversed: en äldre helt återbetald faktura kan inte godkännas f
     for (const k of Object.keys(STRIPE_GET)) delete STRIPE_GET[k]
   }
 })
+
+test('tidiga tvister: före checkout.session.completed, fel ordning, upprepad leverans och tidsgräns utan förlust', async () => {
+  const list = (data: unknown[]) => ({ object: 'list', data, has_more: false, url: '/v1/list' })
+  /** Debitering ch_<k> (PaymentIntent pi_<k>) betalade fakturan in_<k> på abonnemanget <sub> för kunden <customer> */
+  const mapCharge = (k: string, customer: string, sub: string) => {
+    STRIPE_GET[`/v1/charges/ch_${k}`] = { id: `ch_${k}`, object: 'charge', amount: 112375, amount_refunded: 0, currency: 'sek', customer, payment_intent: `pi_${k}` }
+    STRIPE_GET[`=pi_${k}&`] = list([{ id: `inpay_${k}`, object: 'invoice_payment', invoice: `in_${k}`, status: 'paid' }])
+    STRIPE_GET[`/v1/invoices/in_${k}`] = { id: `in_${k}`, object: 'invoice', customer, parent: { subscription_details: { subscription: sub } } }
+  }
+  const dispute = (k: string, at = now) => event('charge.dispute.created', { id: `dp_${k}`, object: 'dispute', charge: `ch_${k}`, amount: 112375, currency: 'sek', status: 'needs_response' }, at)
+  const reviews = async (uid: string) => (await db.query<{ type: string; stripe_subscription_id: string | null; stripe_event_id: string }>(
+    'SELECT type, stripe_subscription_id, stripe_event_id FROM billing_reviews WHERE user_id = $1 ORDER BY id', [uid])).rows
+  try {
+    // 1. Tvisten kommer före checkout.session.completed: spärr direkt (kunden verifierad i Stripe, inget tidigare abonnemang)
+    const cookie = await createVerifiedUser(authRoute, 'stripe-tidig@example.se')
+    const uid = await userId('stripe-tidig@example.se')
+    assert.equal((await checkout(cookie, VALID_CHECKOUT)).status, 200)
+    const customer = (await db.query<{ c: string }>('SELECT stripe_customer_id AS c FROM subscriptions WHERE user_id = $1', [uid])).rows[0].c
+    mapCharge('ea1', customer, 'sub_ea1')
+    const early = dispute('ea1')
+    assert.equal((await send(early)).status, 200)
+    assert.deepEqual((await reviews(uid)).map(r => [r.type, r.stripe_subscription_id]), [['payment_reversed', 'sub_ea1']])
+    // Därefter kopplas och betalas abonnemanget – i fel ordning och med upprepningar – utan att spärren släpper
+    await send(event('invoice.paid', invoice('sub_ea1', customer, now + 30 * DAY), now + 1))
+    await send(event('customer.subscription.created', subscription({ id: 'sub_ea1', customer, userId: uid }), now + 2))
+    const completed = event('checkout.session.completed', { id: 'cs_ea1', object: 'checkout.session', mode: 'subscription', customer_details: SWEDISH_BUYER, customer, subscription: 'sub_ea1', client_reference_id: uid }, now + 3)
+    await send(completed)
+    await send(completed)
+    assert.equal((await send(early)).status, 200, 'upprepad leverans är idempotent')
+    assert.equal((await reviews(uid)).length, 1)
+    assert.equal((await plan('stripe-tidig@example.se')).planId, 'free', 'tidig tvist spärrar förmånerna')
+
+    // 2. Nytt köp efter ett avslutat abonnemang: tvisten kommer innan det nya abonnemanget kopplats – nytt försök
+    await createVerifiedUser(authRoute, 'stripe-omkop@example.se')
+    const re = await subscribe('stripe-omkop@example.se', 'cus_rp', 'sub_rp1')
+    await send(event('customer.subscription.deleted', subscription({ id: 'sub_rp1', customer: 'cus_rp', userId: re, status: 'canceled' }), now + 10))
+    mapCharge('rp2', 'cus_rp', 'sub_rp2')
+    const pending = dispute('rp2', now + 20)
+    assert.equal((await send(pending)).status, 500, 'okänt om aktuellt eller tidigare: Stripe försöker igen')
+    assert.equal((await send(pending)).status, 500)
+    assert.deepEqual(await reviews(re), [], 'ingen historik och ingen spärr av fel abonnemang')
+    await send(event('checkout.session.completed', { id: 'cs_rp2', object: 'checkout.session', mode: 'subscription', customer_details: SWEDISH_BUYER, customer: 'cus_rp', subscription: 'sub_rp2', client_reference_id: re }, now + 21))
+    await send(event('customer.subscription.created', subscription({ id: 'sub_rp2', customer: 'cus_rp', userId: re }), now + 21))
+    await send(event('invoice.paid', invoice('sub_rp2', 'cus_rp', now + 30 * DAY), now + 22))
+    assert.equal((await send(pending)).status, 200, 'tillämpas när kopplingen finns')
+    assert.equal((await send(pending)).status, 200)
+    assert.deepEqual((await reviews(re)).map(r => [r.type, r.stripe_subscription_id]), [['payment_reversed', 'sub_rp2']])
+    assert.equal((await plan('stripe-omkop@example.se')).planId, 'free')
+
+    // 3. Efter tidsgränsen: synligt och aviserat ärende, men händelsen tillämpas ändå fullt ut när kopplingen finns
+    await createVerifiedUser(authRoute, 'stripe-sen@example.se')
+    const late = await subscribe('stripe-sen@example.se', 'cus_tm', 'sub_tm1')
+    await send(event('customer.subscription.deleted', subscription({ id: 'sub_tm1', customer: 'cus_tm', userId: late, status: 'canceled' }), now + 10))
+    mapCharge('tm3', 'cus_tm', 'sub_tm3')
+    const old = dispute('tm3', Math.floor(Date.now() / 1000) - 2 * 60 * 60)
+    assert.equal((await send(old)).status, 500)
+    assert.equal((await send(old)).status, 500)
+    assert.deepEqual((await reviews(late)).map(r => [r.type, r.stripe_event_id, r.stripe_subscription_id]), [['payment_reversal_unknown', `${old.id}:pending`, null]],
+      'ett synligt ärende, inget spärrat abonnemang')
+    assert.equal((await db.query<{ notify: boolean }>('SELECT notify FROM billing_reviews WHERE stripe_event_id = $1', [`${old.id}:pending`])).rows[0].notify, true)
+    await send(event('checkout.session.completed', { id: 'cs_tm3', object: 'checkout.session', mode: 'subscription', customer_details: SWEDISH_BUYER, customer: 'cus_tm', subscription: 'sub_tm3', client_reference_id: late }, now + 21))
+    await send(event('customer.subscription.created', subscription({ id: 'sub_tm3', customer: 'cus_tm', userId: late }), now + 21))
+    assert.equal((await send(old)).status, 200)
+    assert.deepEqual((await reviews(late)).map(r => r.type), ['payment_reversal_unknown', 'payment_reversed'])
+    assert.equal((await plan('stripe-sen@example.se')).planId, 'free')
+    // Andra kunders abonnemang påverkas aldrig
+    // 4. Nytt köp efter avslutat abonnemang, levande i Stripe: spärr direkt – invoice.paid före kopplingen och före
+    //    ett omförsök ger inget fönster med förmåner
+    await createVerifiedUser(authRoute, 'stripe-levande@example.se')
+    const live = await subscribe('stripe-levande@example.se', 'cus_lv', 'sub_lv1')
+    await send(event('customer.subscription.deleted', subscription({ id: 'sub_lv1', customer: 'cus_lv', userId: live, status: 'canceled' }), now + 10))
+    mapCharge('lv2', 'cus_lv', 'sub_lv2')
+    STRIPE_SUBSCRIPTIONS.sub_lv2 = { id: 'sub_lv2', object: 'subscription', customer: 'cus_lv', status: 'active' }
+    const liveDispute = dispute('lv2', now + 20)
+    assert.equal((await send(liveDispute)).status, 200, 'inget omförsök behövs')
+    assert.deepEqual((await reviews(live)).map(r => [r.type, r.stripe_subscription_id]), [['payment_reversed', 'sub_lv2']])
+    await send(event('invoice.paid', invoice('sub_lv2', 'cus_lv', now + 30 * DAY), now + 21))
+    assert.equal((await plan('stripe-levande@example.se')).planId, 'free', 'invoice.paid före kopplingen ger inga förmåner')
+    await send(event('checkout.session.completed', { id: 'cs_lv2', object: 'checkout.session', mode: 'subscription', customer_details: SWEDISH_BUYER, customer: 'cus_lv', subscription: 'sub_lv2', client_reference_id: live }, now + 22))
+    await send(event('customer.subscription.created', subscription({ id: 'sub_lv2', customer: 'cus_lv', userId: live }), now + 22))
+    await send(event('invoice.paid', invoice('sub_lv2', 'cus_lv', now + 30 * DAY), now + 23))
+    assert.equal((await plan('stripe-levande@example.se')).planId, 'free', 'invoice.paid efter kopplingen ger inga förmåner')
+    assert.equal((await send(liveDispute)).status, 200)
+    await send(event('charge.dispute.created', { id: 'dp_lv2', object: 'dispute', charge: 'ch_lv2', amount: 112375, currency: 'sek' }, now + 24))
+    assert.equal((await reviews(live)).filter(r => r.type === 'payment_reversed').length, 1, 'idempotent, ingen dubbel spärr')
+
+    // 5. Tidigare abonnemang som är avslutat i Stripe (konto utan aktivt abonnemang): bara historik, ingen permanent spärr
+    await createVerifiedUser(authRoute, 'stripe-gammalt@example.se')
+    const oldUser = await subscribe('stripe-gammalt@example.se', 'cus_od', 'sub_od1')
+    await send(event('customer.subscription.deleted', subscription({ id: 'sub_od1', customer: 'cus_od', userId: oldUser, status: 'canceled' }), now + 10))
+    await send(event('checkout.session.completed', { id: 'cs_od2', object: 'checkout.session', mode: 'subscription', customer_details: SWEDISH_BUYER, customer: 'cus_od', subscription: 'sub_od2', client_reference_id: oldUser }, now + 20))
+    await send(event('customer.subscription.deleted', subscription({ id: 'sub_od2', customer: 'cus_od', userId: oldUser, status: 'canceled' }), now + 30))
+    mapCharge('od1', 'cus_od', 'sub_od1')
+    STRIPE_SUBSCRIPTIONS.sub_od1 = { id: 'sub_od1', object: 'subscription', customer: 'cus_od', status: 'canceled' }
+    assert.equal((await send(dispute('od1', now + 40))).status, 200)
+    assert.deepEqual((await reviews(oldUser)).map(r => [r.type, r.stripe_subscription_id]), [['charge.dispute.created', 'sub_od1']])
+
+    assert.equal((await reviews(re)).length, 1, 'ingen ny spärr för en annan kund')
+    assert.equal((await reviews(uid)).length, 1)
+  } finally {
+    for (const k of Object.keys(STRIPE_GET)) delete STRIPE_GET[k]
+  }
+})

@@ -19,6 +19,10 @@ import { redeemIntroOffer } from '@/lib/billing/introOffer'
 export type EventResult = 'processed' | 'duplicate' | 'ignored'
 
 export class RetryLaterError extends Error {}
+/** Återbetalning/tvist för ett abonnemang som ännu inte kan avgöras som aktuellt eller tidigare (nytt köp ej kopplat) */
+class PendingLinkError extends RetryLaterError {
+  constructor(readonly userId: string) { super('Abonnemanget är inte kopplat till kontot ännu') }
+}
 
 type Obj = Record<string, unknown>
 const obj = (v: unknown): Obj => (v && typeof v === 'object' ? v as Obj : {})
@@ -231,7 +235,19 @@ async function recordChargeEvent(client: PoolClient, event: Stripe.Event, ctx: C
     await insert('payment_reversal_unknown', row?.user_id ?? null, null, true)
     return 'processed'
   }
-  if (row.stripe_subscription_id !== ctx.subscriptionId) { await insert(event.type, row.user_id, ctx.subscriptionId, false); return 'processed' }
+  // Tidig händelse (Stripe garanterar ingen ordning): kontot har ännu inget kopplat abonnemang. Kopplingen är verifierad
+  // i Stripe (samma kund på debitering och faktura) och det finns inget tidigare abonnemang – spärra direkt.
+  if (row.stripe_subscription_id !== null && row.stripe_subscription_id !== ctx.subscriptionId) {
+    // Ett avslutat abonnemang i databasen: händelsen kan gälla ett nytt köp som inte kopplats ännu. Stripes läge för
+    // händelsens abonnemang (samma, verifierade kund) avgör: levande = det nya köpet, spärras nedan direkt (inget
+    // fönster med förmåner när invoice.paid kommer före kopplingen); avslutat = tidigare abonnemang, bara historik;
+    // okänt = försök igen. Aktivt abonnemang i databasen: händelsen gäller ett tidigare abonnemang – bara historik.
+    if (!ENDED.includes(row.status) || ctx.subscriptionEnded === true) {
+      await insert(event.type, row.user_id, ctx.subscriptionId, false)
+      return 'processed'
+    }
+    if (ctx.subscriptionEnded === null) throw new PendingLinkError(row.user_id)
+  }
   const { rows: held } = await client.query(
     `SELECT 1 FROM billing_reviews WHERE user_id = $1 AND stripe_subscription_id = $2 AND type = ANY($3)
        AND (decision IS NULL OR decision = 'rejected') LIMIT 1`, [row.user_id, ctx.subscriptionId, HOLD_TYPES])
@@ -301,7 +317,7 @@ export async function processStripeEvent(event: Stripe.Event): Promise<EventResu
     } catch (err) {
       if (!(err instanceof ChargeLookupError)) throw err
       if (Date.now() / 1000 - event.created <= UNLINKED_AFTER_S) throw new RetryLaterError('Stripe svarade inte vid koppling av återbetalning/tvist')
-      chargeContext = { reversed: true, resolved: false, customerId: null, subscriptionId: null, amount: null, currency: null }
+      chargeContext = { reversed: true, resolved: false, customerId: null, subscriptionId: null, subscriptionEnded: null, amount: null, currency: null }
     }
   }
   const client = await pool.connect()
@@ -320,7 +336,11 @@ export async function processStripeEvent(event: Stripe.Event): Promise<EventResu
     await client.query('ROLLBACK').catch(() => null)
     // Händelse som fortfarande inte kan kopplas efter en timme: registreras för granskning (idempotent), men
     // tillämpas fortfarande om den kan kopplas vid ett senare försök
-    if (err instanceof RetryLaterError && !REVERSAL_EVENTS.includes(event.type) && Date.now() / 1000 - event.created > UNLINKED_AFTER_S) await recordUnlinked(event.id, eventSubscriptionId(event)).catch(() => null)
+    const old = Date.now() / 1000 - event.created > UNLINKED_AFTER_S
+    if (err instanceof RetryLaterError && !REVERSAL_EVENTS.includes(event.type) && old) await recordUnlinked(event.id, eventSubscriptionId(event)).catch(() => null)
+    // Återbetalning/tvist som fortfarande inte kan avgöras efter en timme: synlig och aviserad för manuell utredning
+    // (egen nyckel, så att händelsen ändå tillämpas fullt ut när kopplingen finns). Inget abonnemang spärras här.
+    if (err instanceof PendingLinkError && old) await recordReview(pool, `${event.id}:pending`, 'payment_reversal_unknown', err.userId, null).catch(() => null)
     throw err
   } finally {
     client.release()
