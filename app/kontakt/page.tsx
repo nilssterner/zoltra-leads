@@ -10,7 +10,8 @@ export default function KontaktPage() {
         <ul className="!list-none !pl-0">
           <li>Zoltra Handelsbolag</li>
           <li>Organisationsnummer 969804-6092</li>
-          <li>Falköping, Sverige</li>
+          <li>Momsregistreringsnummer SE969804609201</li>
+          <li>Siguldagatan, 521 40 Falköping, Sverige</li>
         </ul>
       </Section>
       <Section title="E-post">

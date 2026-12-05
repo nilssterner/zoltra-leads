@@ -26,8 +26,8 @@ test('alla juridiska sidor renderas utan interna markeringar eller påhittade up
     if (name !== 'Kontakt') assert.match(t, /Utkast\. Texten granskas juridiskt/, `${name}: utkastmarkering`)
   }
   const kontakt = text(render(Kontakt))
-  assert.match(kontakt, /Zoltra Handelsbolag Organisationsnummer 969804-6092 Falköping/)
-  assert.ok(!/gatan|vägen|Box \d|\d{3} ?\d{2} [A-ZÅÄÖ]/.test(kontakt), 'ingen påhittad postadress')
+  assert.match(kontakt, /Zoltra Handelsbolag Organisationsnummer 969804-6092 Momsregistreringsnummer SE969804609201 Siguldagatan, 521 40 Falköping, Sverige/)
+  assert.match(kontakt, /nils@zoltra\.se/)
 })
 
 test('integritetspolicyn täcker användare, kontaktpersoner, grunder, mottagare, överföring, lagring och rättigheter', () => {
@@ -37,6 +37,15 @@ test('integritetspolicyn täcker användare, kontaktpersoner, grunder, mottagare
     assert.match(t, re)
   }
   assert.ok(!/lagras inte din information på servern|genererar aldrig/.test(t), 'gamla felaktiga påståenden borta')
+  // Betalningskontroll, granskningsärenden, auditlogg, leverantörer och kontoradering
+  for (const re of [/hämtar Zoltra faktureringslandet från Stripe/, /Landet sparas inte/, /Granskningsärenden:/, /Auditlogg:/,
+    /vilken administratör \(användar-id\)/, /om och när aviseringsmejl har skickats/, /Resend:/, /Vercel:/, /Neon:/,
+    /Anthropic, Stripe, Vercel, Neon och Resend är amerikanska företag/, /Granskningsärenden och auditloggen raderas i dag inte automatiskt/,
+    /I granskningsärendena tas kopplingen till ditt konto bort/, /Siguldagatan, 521 40 Falköping/, /nils@zoltra\.se/]) {
+    assert.match(t, re)
+  }
+  assert.ok(!/JURIST/.test(t), 'granskningsmarkeringar syns inte på sidan')
+  assert.match(t, /Utkast\. Texten granskas juridiskt/)
 })
 
 test('abonnemangsvillkor: endast svenska företag, priser exkl. moms, förnyelse och uppsägning', () => {
@@ -50,6 +59,22 @@ test('abonnemangsvillkor: endast svenska företag, priser exkl. moms, förnyelse
   assert.match(t, /Premium: 1 499 kr\/mån exklusive moms \(1 873,75 kr inklusive 25 % moms\)/)
   assert.match(t, /rättigheter du har som konsument enligt tvingande lag/, 'befintliga konsumentabonnemang påverkas inte')
   assert.match(t, /förs inte över till nästa period/)
+  // Avtalspart, kontroll av köp, återbetalning och tvist, start och introduktionspris exklusive moms
+  assert.match(t, /Zoltra Handelsbolag, organisationsnummer 969804-6092, momsregistreringsnummer SE969804609201, Siguldagatan, 521 40 Falköping, Sverige/)
+  assert.match(t, /Under kontrollen är betalplanen tillfälligt inte aktiv och Free gäller/)
+  assert.match(t, /Vårt mål är att lämna besked inom två arbetsdagar\. Det är inte en garanterad tidsfrist/)
+  assert.match(t, /återbetalar manuellt det belopp du har betalat för det, inklusive moms/)
+  assert.match(t, /pausas betalplanen och Free gäller medan vi kontrollerar ärendet\. En delvis återbetalning pausar inte betalplanen/)
+  assert.match(t, /faktureringslandet saknas eller inte är Sverige\. Under kontrollen är betalplanen tillfälligt inte aktiv och Free gäller/)
+  assert.match(t, /behåller det första abonnemanget sina förmåner medan det andra kontrolleras/)
+  assert.match(t, /kan inget konto spärras eller meddelas automatiskt\. Ärendet hanteras manuellt/)
+  assert.match(t, /Om en betalning för ditt aktuella abonnemang återbetalas helt/)
+  assert.match(t, /utan att en annan aktiv betalplan pausas automatiskt/)
+  assert.match(t, /Abonnemanget börjar gälla när betalningen är bekräftad/)
+  assert.match(t, /Pro 719,20 kr\/mån exklusive moms \(899 kr inklusive 25 % moms\) och Premium 1 199,20 kr\/mån exklusive moms \(1 499 kr inklusive 25 % moms\)/)
+  assert.ok(!/kan sägas upp av oss och återbetalas/.test(t), 'gammal formulering borttagen')
+  assert.ok(!/JURIST/.test(t), 'granskningsmarkeringar syns inte på sidan')
+  assert.match(t, /Utkast\. Texten granskas juridiskt/)
 })
 
 test('användarvillkor: avsedda för företag, SCB som källa, befintliga konsumenters rättigheter kvar', () => {
@@ -98,9 +123,9 @@ test('juridiska versioner: ändrad villkorstext kräver höjd version i lib/lega
   const hash = (file: string) => createHash('sha256').update(readFileSync(`${PROJECT_ROOT}/${file}`)).digest('hex').slice(0, 16)
   // Ändras en sida: höj versionen (användarna har godkänt en viss version, terms_acceptances) och uppdatera hashen här
   const recorded = {
-    villkor: ['app/villkor/page.tsx', '2026-11-02', 'f0be32b43b77fbf9'],
-    integritet: ['app/integritet/page.tsx', '2026-11-29', '7e58dbcee6f5612b'],
-    abonnemangsvillkor: ['app/abonnemangsvillkor/page.tsx', '2026-12-01', '3c495ab58fdd0613'],
+    villkor: ['app/villkor/page.tsx', '2026-11-02', 'bf4392a44ff63a2c'],
+    integritet: ['app/integritet/page.tsx', '2026-12-05', '300f2bdcfd147ac7'],
+    abonnemangsvillkor: ['app/abonnemangsvillkor/page.tsx', '2026-12-05', '52b23b3a68143a27'],
   } as const
   for (const [doc, [file, version, digest]] of Object.entries(recorded)) {
     assert.deepEqual([LEGAL_VERSIONS[doc as keyof typeof LEGAL_VERSIONS], hash(file)], [version, digest],

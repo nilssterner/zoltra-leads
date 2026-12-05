@@ -11,12 +11,20 @@ const { free, pro, pro_max: premium } = PLANS
 export default function AbonnemangsvillkorPage() {
   return (
     <LegalLayout title="Abonnemangsvillkor">
+      {/* JURIST: markerade formuleringar (kommentarer JURIST nedan) ska granskas före lansering, se docs/juridisk-granskning.md */}
+      <Section title="Avtalspart">
+        <p>
+          Betalplanerna tillhandahålls av Zoltra Handelsbolag, organisationsnummer 969804-6092, momsregistreringsnummer
+          SE969804609201, Siguldagatan, 521 40 Falköping, Sverige. E-post: nils@zoltra.se.
+        </p>
+      </Section>
+
       <Section title="Vem kan teckna en betalplan">
         <p>
           Betalplanerna Pro och Premium säljs endast till svenska företag, till exempel aktiebolag, handelsbolag och enskilda
           firmor, som köper i sin verksamhet. När du tecknar en betalplan bekräftar du att du köper för ett svenskt företag
           och anger företagets namn och svenska faktureringsadress i betalningsformuläret. Zoltra Leads säljs inte till
-          privatpersoner eller utländska företag. Ett köp som inte uppfyller detta kan sägas upp av oss och återbetalas.
+          privatpersoner eller utländska företag. Hur vi hanterar köp som behöver kontrolleras framgår av avsnittet Kontroll av köp.
         </p>
         <p>
           Har du tecknat ett abonnemang som privatperson innan de här villkoren började gälla påverkas det inte, och du har kvar
@@ -44,7 +52,9 @@ export default function AbonnemangsvillkorPage() {
         <ul>
           <li>
             Erbjudandet ger {INTRO_OFFER.percentOff} % rabatt på ordinarie pris under de {INTRO_OFFER.months} första kalendermånaderna från
-            abonnemangsstart: {pro.name} {formatSek(introPrice(pro.price))} kr/mån och {premium.name} {formatSek(introPrice(premium.price))} kr/mån.
+            abonnemangsstart: {pro.name} {formatSek(introPrice(pro.price))} kr/mån exklusive moms ({formatSek(priceInclVat(introPrice(pro.price)))} kr
+            inklusive 25 % moms) och {premium.name} {formatSek(introPrice(premium.price))} kr/mån exklusive moms
+            ({formatSek(priceInclVat(introPrice(premium.price)))} kr inklusive 25 % moms).
             Därefter gäller ordinarie pris automatiskt.
           </li>
           <li>
@@ -74,8 +84,50 @@ export default function AbonnemangsvillkorPage() {
         <ul>
           <li>Betalningen hanteras av vår betalleverantör Stripe. Zoltra tar inte emot och lagrar inte dina kortuppgifter.</li>
           <li>En betalplan gäller en månad i taget och betalas i förskott. Den förnyas och debiteras automatiskt varje månad tills den sägs upp.</li>
-          <li>Planen och periodens krediter blir tillgängliga när betalningen är bekräftad, både vid start och vid varje förnyelse.</li>
+          <li>Abonnemanget börjar gälla när betalningen är bekräftad. Planen och periodens krediter blir tillgängliga då, både vid start och vid varje förnyelse, om inte köpet behöver kontrolleras (se Kontroll av köp).</li>
           <li>Om en betalning inte går igenom gäller Free tills betalningen är genomförd.</li>
+        </ul>
+      </Section>
+
+      <Section title="Kontroll av köp">
+        <ul>
+          <li>
+            Vi kontrollerar ett köp manuellt om faktureringslandet saknas eller inte är Sverige. Under kontrollen är betalplanen
+            tillfälligt inte aktiv och Free gäller. Du ser status under Konto och får ett mejl om att köpet kontrolleras.
+          </li>
+          <li>
+            Har samma konto fått två abonnemang behåller det första abonnemanget sina förmåner medan det andra kontrolleras.
+          </li>
+          <li>
+            Kan en betalning inte kopplas till ett konto kan inget konto spärras eller meddelas automatiskt. Ärendet hanteras
+            manuellt.
+          </li>
+          <li>Vårt mål är att lämna besked inom två arbetsdagar. Det är inte en garanterad tidsfrist.</li>
+          <li>Godkänns köpet blir betalplanen och periodens krediter tillgängliga direkt för den period du redan har betalat.</li>
+          <li>
+            Avvisas köpet aktiveras inte betalplanen. Vi säger upp abonnemanget och återbetalar manuellt det belopp du har betalat
+            för det, inklusive moms, via vår betalleverantör Stripe.
+            {/* JURIST: tidpunkt för återbetalningen anges inte; bedöm om en tidsangivelse eller ränta krävs. */}
+          </li>
+        </ul>
+      </Section>
+
+      <Section title="Återbetalning och betalningstvist">
+        <ul>
+          <li>
+            Om en betalning för ditt aktuella abonnemang återbetalas helt, eller bestrids hos kortutgivaren (betalningstvist),
+            pausas betalplanen och Free gäller medan vi kontrollerar ärendet. En delvis återbetalning pausar inte betalplanen.
+          </li>
+          <li>
+            Gäller återbetalningen eller betalningstvisten ett tidigare abonnemang, eller kan den inte kopplas till ett
+            abonnemang, registreras den för manuell kontroll utan att en annan aktiv betalplan pausas automatiskt.
+          </li>
+          <li>
+            Avgörs en betalningstvist till vår fördel kan betalplanen återaktiveras efter kontroll. Har betalningen återbetalats
+            helt eller gått tillbaka till dig genom betalningstvisten återaktiveras den inte, och abonnemanget kan sägas upp av oss.
+            {/* JURIST: rätt att säga upp avtalet vid återbetalning eller betalningstvist, och om avgifter får tas ut (ingen avgift anges). */}
+          </li>
+          <li>Återbetalningar görs manuellt. Inga automatiska återbetalningar eller uppsägningar görs vid kontrollen.</li>
         </ul>
       </Section>
 
@@ -93,6 +145,8 @@ export default function AbonnemangsvillkorPage() {
         <p>
           Ångerrätten enligt lagen om distansavtal och avtal utanför affärslokaler gäller konsumenter. Eftersom betalplanerna
           endast säljs till företag finns ingen ångerrätt.
+          {/* JURIST: bedöm formuleringen för enskilda firmor och befintliga konsumentkunder, och kryssrutan i köprutan om att
+              abonnemanget börjar gälla direkt (den är en bekräftelse av starttidpunkten, inte ett avstående från ångerrätt). */}
         </p>
       </Section>
 

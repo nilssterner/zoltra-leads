@@ -1069,7 +1069,7 @@ test('introduktionserbjudande avstängt utan kupong: inget introduktionspris vis
   const faq = text(renderToStaticMarkup(Faq({ introOffer: true })))
   assert.ok(faq.includes('Finns det ett introduktionspris?') && faq.includes('De 2 första kalendermånaderna') && !faq.includes('3 första'))
   const terms = text(renderToStaticMarkup(createElement(Abonnemangsvillkor)))
-  assert.ok(terms.includes('Introduktionserbjudande') && terms.includes('Pro 719,20 kr/mån och Premium 1 199,20 kr/mån'))
+  assert.ok(terms.includes('Introduktionserbjudande') && terms.includes('Pro 719,20 kr/mån exklusive moms (899 kr inklusive 25 % moms) och Premium 1 199,20 kr/mån exklusive moms'))
   assert.ok(terms.includes('Rabattperioden förlängs inte och börjar inte om'))
   assert.ok(terms.includes('under de 2 första kalendermånaderna') && !terms.includes('3 första'))
   assert.ok(on.includes('under de 2 första kalendermånaderna från abonnemangsstart'))
@@ -1345,7 +1345,7 @@ test('texterna anger kampanjens sista dag', () => {
   assert.ok(terms.includes('senast den 28 februari 2027 (svensk tid)') && terms.includes('före den 1 mars 2027 kl. 00.00'))
   assert.ok(terms.includes('Under den sista halvtimmen före gränsen kan en ny betalning bara startas till ordinarie pris'))
   assert.ok(terms.includes('behåller det under sina 2 månader'))
-  assert.equal(LEGAL_VERSIONS.abonnemangsvillkor, '2026-12-01')
+  assert.equal(LEGAL_VERSIONS.abonnemangsvillkor, '2026-12-05')
 })
 
 // ─── Pilotfas i Stripe Live ────────────────────────────────────────────────

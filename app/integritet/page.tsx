@@ -9,7 +9,7 @@ export default function IntegritetPage() {
     <LegalLayout title="Integritetspolicy">
       <Section title="Vem är ansvarig?">
         <p>
-          Zoltra Handelsbolag, organisationsnummer 969804-6092, är personuppgiftsansvarig för behandlingen av uppgifter
+          Zoltra Handelsbolag, organisationsnummer 969804-6092, Siguldagatan, 521 40 Falköping, är personuppgiftsansvarig för behandlingen av uppgifter
           om dig som använder Zoltra. Du når oss på nils@zoltra.se. Fler uppgifter finns på <Link href="/kontakt">kontaktsidan</Link>.
         </p>
         <p>
@@ -30,6 +30,9 @@ export default function IntegritetPage() {
           <li><strong>Introduktionserbjudande:</strong> när du tecknar ett abonnemang med introduktionspris sparas samma typ av hashvärde av din e-postadress och när erbjudandet reserverades och utnyttjades, så att erbjudandet bara kan användas en gång per kund.</li>
           <li><strong>Betalning och abonnemang:</strong> plan, abonnemangsstatus, betalda perioder, uppsägning och misslyckade betalningar, id-nummer hos Stripe för dig som kund och för abonnemanget, att du har bekräftat att du köper för ett företag, vilken version av abonnemangsvillkoren du godkände och när, samt belopp vid återbetalningar och tvister som hanteras manuellt.</li>
           <li><strong>Uppgifter du lämnar i betalningen:</strong> kortuppgifter, namn, faktureringsadress och momsregistreringsnummer anger du direkt hos Stripe. Zoltra tar inte emot och lagrar inte kortuppgifter.</li>
+          <li><strong>Kontroll av köp:</strong> när du köper en betalplan och vid varje faktura hämtar Zoltra faktureringslandet från Stripe för att kontrollera att köparen är ett svenskt företag. Landet sparas inte. Saknas det eller är det inte Sverige registreras ett granskningsärende.</li>
+          <li><strong>Granskningsärenden:</strong> ärendets typ (till exempel kontroll av faktureringsland, full återbetalning eller betalningstvist), tidpunkt, Stripes id för händelsen och abonnemanget, belopp och valuta vid återbetalningar och betalningstvister, beslut (godkänt eller avvisat), när beslutet fattades och vilken administratör (användar-id) som fattade det, om återbetalning och uppsägning har verifierats i Stripe, samt om och när aviseringsmejl har skickats och hur många försök som gjorts.</li>
+          <li><strong>Auditlogg:</strong> för varje åtgärd i ett granskningsärende sparas vilken administratör (användar-id) som utförde den, åtgärden, ärendets nummer, miljön, resultatet och tidpunkten.</li>
           <li><strong>Felloggar:</strong> när ett tekniskt fel uppstår kan en fellogg hos vår driftleverantör innehålla uppgifter från förfrågan, till exempel innehållet i ett mejlförslag.</li>
         </ul>
       </Section>
@@ -39,6 +42,12 @@ export default function IntegritetPage() {
           <li><strong>För att tillhandahålla tjänsten enligt avtalet med dig</strong> (artikel 6.1 b i dataskyddsförordningen): konto, inloggning, företagsprofil, sökningar, mejlförslag, historik, sparade leads och krediter, samt för att administrera ditt abonnemang och ta betalt för det.</li>
           <li><strong>För säkerhet och för att förhindra missbruk</strong> (berättigat intresse, artikel 6.1 f): sessioner, IP-adresser och räknare i skyddet mot missbruk och för att begränsa kostnaderna för externa tjänster, felloggar och hashvärdena som hindrar att gratiskrediter eller introduktionserbjudandet tas ut flera gånger.</li>
           <li><strong>För att kunna visa vad som har avtalats</strong> (berättigat intresse, artikel 6.1 f): vilken version av abonnemangsvillkoren du godkände, att du bekräftade att du köper för ett företag, och uppgifter om återbetalningar och tvister.</li>
+          <li>
+            <strong>För att kontrollera köp och hantera återbetalningar och betalningstvister:</strong> faktureringsland,
+            granskningsärenden, aviseringar om ärendena och auditloggen.
+            {/* JURIST: rättslig grund för kontroll av köp, granskningsärenden, aviseringar och auditlogg är inte fastställd.
+                Möjliga grunder att bedöma: avtal (6.1 b), berättigat intresse (6.1 f) och rättslig förpliktelse (6.1 c). */}
+          </li>
           <li><strong>För att uppfylla rättsliga skyldigheter</strong> (artikel 6.1 c): bokföring av betalningar enligt bokföringslagen.</li>
         </ul>
         <p>Vi använder inte dina uppgifter för reklam och säljer dem inte.</p>
@@ -76,8 +85,11 @@ export default function IntegritetPage() {
         <ul>
           <li><strong>Anthropic:</strong> AI-tjänst som tar emot din företagsprofil, ditt erbjudande, dina inställningar och de instruktioner du själv skriver, för att ta fram mejlförslag. Uppgifter från SCB:s företagsregister om det företag du skriver till skickas inte till Anthropic: mottagarens namn sätts in i mejlet först efteråt, hos Zoltra.</li>
           <li><strong>SCB:</strong> tar emot den kommun och de branscher du söker efter, men inga uppgifter om dig.</li>
-          <li><strong>Stripe:</strong> hanterar betalningar och abonnemang. Stripe tar emot din e-postadress och ett id för ditt konto från oss, och de uppgifter du själv anger i betalningen. Stripe behandlar vissa uppgifter som självständigt personuppgiftsansvarig, till exempel för att förhindra bedrägerier och uppfylla egna lagkrav. Läs mer i Stripes integritetspolicy.</li>
-          <li><strong>Leverantörer av drift, databas och e-postutskick:</strong> lagrar uppgifterna och skickar e-post om bekräftelse av e-postadress och lösenordsåterställning.</li>
+          <li><strong>Stripe:</strong> hanterar betalningar och abonnemang. Stripe tar emot din e-postadress och ett id för ditt konto från oss, och de uppgifter du själv anger i betalningen. Zoltra hämtar från Stripe faktureringsland samt uppgifter om fakturor, betalningar, återbetalningar och betalningstvister för att kontrollera köp. Stripe behandlar vissa uppgifter som självständigt personuppgiftsansvarig, till exempel för att förhindra bedrägerier och uppfylla egna lagkrav. Läs mer i Stripes integritetspolicy.</li>
+          <li><strong>Vercel:</strong> driftleverantör för webbplatsen och servrarna, inklusive felloggar.</li>
+          <li><strong>Neon:</strong> databasen där konto och övriga uppgifter lagras.</li>
+          <li><strong>Resend:</strong> skickar e-post: bekräftelse av e-postadress, lösenordsåterställning, meddelande om att ett köp kontrolleras och aviseringar om granskningsärenden till Zoltras administratör. Aviseringarna till administratören innehåller ärendets nummer och typ men inte dina kontaktuppgifter.</li>
+          {/* JURIST: bekräfta personuppgiftsbiträdesavtal med Vercel, Neon och Resend, och vilka regioner som används för lagring. */}
         </ul>
         <p>
           När Zoltra letar efter en e-postadress hämtas företagets egen webbplats från våra servrar. Webbplatsen ser då en
@@ -87,7 +99,10 @@ export default function IntegritetPage() {
 
       <Section title="Överföring utanför EU/EES">
         <p>
-          Anthropic och Stripe är amerikanska företag eller ingår i amerikanska koncerner och kan behandla uppgifter i USA. Sådana överföringar ska ha stöd i
+          {/* JURIST: verifiera för varje leverantör var uppgifterna lagras och vilken överföringsmekanism som gäller (anslutning
+              till EU-US Data Privacy Framework eller standardavtalsklausuler) innan konkreta påståenden görs. Neons och Resends
+              lagringsregion är inte verifierad. */}
+          Anthropic, Stripe, Vercel, Neon och Resend är amerikanska företag eller ingår i amerikanska koncerner och kan behandla uppgifter i USA. Sådana överföringar ska ha stöd i
           dataskyddsförordningen, till exempel genom EU-kommissionens beslut om adekvat skyddsnivå för organisationer som är
           anslutna till EU-US Data Privacy Framework eller genom EU-kommissionens standardavtalsklausuler.
         </p>
@@ -102,14 +117,19 @@ export default function IntegritetPage() {
           <li>Uppgifter i skyddet mot för många förfrågningar (IP-adress och konto-id) rensas bort när de är äldre än ett dygn. Räknare för sökningar och AI-anrop per dag rensas bort när de är äldre än sju dagar.</li>
           <li>Hur länge felloggar sparas beror på driftleverantörens inställningar.</li>
           <li>Uppgifter om plan, abonnemang och godkända abonnemangsvillkor sparas så länge du har ett konto.</li>
+          <li>
+            Granskningsärenden och auditloggen raderas i dag inte automatiskt.
+            {/* JURIST: lagringstid för granskningsärenden, aviseringsstatus och auditlogg ska beslutas (och sedan genomföras i koden). */}
+          </li>
           <li>Kvitton och betalningsuppgifter som är räkenskapsinformation sparas hos Stripe och i vår bokföring så länge bokföringslagen kräver.</li>
           <li>Hashvärdet av din e-postadress sparas även efter att kontot raderats, för att hindra att gratiskrediter tas ut igen. Efter raderingen är det inte längre kopplat till ditt konto.</li>
           <li>Har du utnyttjat introduktionserbjudandet sparas hashvärdet och tidpunkten även efter att kontot raderats, för att hindra att erbjudandet används igen. Efter raderingen är det inte längre kopplat till ditt konto. En reservation som inte ledde till ett köp tas bort när kontot raderas.</li>
         </ul>
         <p>
           När du raderar ditt konto tas kontot och alla uppgifter som är kopplade till det bort direkt från Zoltra, med undantag
-          för hashvärdena ovan och belopp i ärenden om återbetalning eller tvist, som sparas utan koppling till dig. Uppgifter i
-          skyddet mot missbruk rensas enligt tiderna ovan.
+          för hashvärdena ovan, granskningsärenden och auditloggen. I granskningsärendena tas kopplingen till ditt konto bort,
+          men ärendets typ, belopp, beslut och Stripes id för händelsen och abonnemanget finns kvar, så att betalningen kan följas
+          upp i Stripe och i bokföringen. Uppgifter i skyddet mot missbruk rensas enligt tiderna ovan.
         </p>
         <p>
           Kontoraderingen tar inte bort uppgifter hos Stripe. Om du har haft en betalplan finns uppgifter om dig som kund, dina

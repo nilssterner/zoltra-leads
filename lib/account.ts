@@ -33,6 +33,13 @@ async function exportEmailHistory(rows: Record<string, unknown>[]) {
   return complete({ rows: rows.map((row, i) => ({ ...row, form_data: forms[i] })), hidden })
 }
 
+/** Läsbar status för ett granskningsärende i exporten */
+function reviewStatus(r: Record<string, unknown>): string {
+  if (r.decision === 'approved') return 'godkänt'
+  if (r.decision === 'rejected') return r.stripe_verified_at ? 'avvisat, återbetalning och uppsägning verifierade' : 'avvisat'
+  return r.resolved_at ? 'avslutat' : 'pågår'
+}
+
 /**
  * Alla uppgifter som är kopplade till kontot, i strukturerat format.
  * Utelämnar säkerhetsuppgifter: lösenordshash, sessionstoken, verifieringstoken och OAuth-tokens.
@@ -47,7 +54,18 @@ export async function exportUserData(userId: string) {
     account: await one(`SELECT email, name, "emailVerified" AS email_verified, "createdAt" AS created_at FROM users WHERE id = $1`),
     companyProfile: await one(`SELECT company_name, description, target_audience, city, updated_at FROM company_profiles WHERE user_id = $1`),
     emailSettings: await one(`SELECT email_tone, email_length, email_language, updated_at FROM user_preferences WHERE user_id = $1`),
-    subscription: await one(`SELECT plan_id, status, current_period_start, current_period_end, cancel_at_period_end, canceled_at, created_at FROM subscriptions WHERE user_id = $1`),
+    // Kontots id hos Stripe och den betalda perioden (inga uppgifter från Stripe utöver id:na)
+    subscription: await one(`SELECT plan_id, status, current_period_start, current_period_end, cancel_at_period_end, canceled_at, created_at,
+       stripe_customer_id, stripe_subscription_id, paid_through, paid_plan_id FROM subscriptions WHERE user_id = $1`),
+    // Granskningsärenden för kontots köp, återbetalningar och betalningstvister. Utan administratörens id, interna
+    // aviseringsfält (reservationer, försök) och Stripes händelse-id.
+    billingReviews: (await all(`SELECT id, type, created_at, amount, currency, stripe_subscription_id, decision, decided_at,
+       stripe_verified_at, resolved_at, customer_sent_at FROM billing_reviews WHERE user_id = $1 ORDER BY id`))
+      .map(r => ({ ...r, status: reviewStatus(r) })),
+    // Åtgärder i kontots egna granskningsärenden: åtgärd, resultat och tidpunkt – inte vem som utförde dem
+    billingReviewActions: await all(`SELECT a.review_id, a.action, a.result, a.created_at, a.finished_at
+       FROM billing_review_audit a JOIN billing_reviews r ON r.id = a.review_id
+       WHERE r.user_id = $1 ORDER BY a.id`),
     purchaseConsents: await all(`SELECT plan_id, customer_type, terms_version, immediate_start_consent, created_at FROM billing_consents WHERE user_id = $1 ORDER BY created_at`),
     apiCosts: await all(`SELECT month, operation, mode, requests, external_calls, input_tokens, output_tokens, estimated_usd FROM user_api_costs WHERE user_id = $1 ORDER BY month`),
     usage: await all(`SELECT period_start, credits_used, leads_used, generations_used, sends_used FROM usage_counters WHERE user_id = $1 ORDER BY period_start`),

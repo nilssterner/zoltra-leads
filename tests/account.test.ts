@@ -86,6 +86,52 @@ test('export innehåller bara egna uppgifter och inga säkerhetsuppgifter', asyn
   }
 })
 
+test('export av betalning och granskning: egna ärenden, beslut och åtgärder utan administratörens id; tomma värden; isolering', async () => {
+  const cecilia = await createVerifiedUser(authRoute, 'konto-cecilia@example.se', PASSWORD)
+  const david = await createVerifiedUser(authRoute, 'konto-david@example.se', PASSWORD)
+  const c = await idOf('konto-cecilia@example.se')
+  const d = await idOf('konto-david@example.se')
+  // Utan betalning eller ärenden: tomma listor och inga Stripe-id
+  const empty = await (await exportAs(david, PASSWORD)).json() as Record<string, unknown>
+  assert.deepEqual(empty.billingReviews, [])
+  assert.deepEqual(empty.billingReviewActions, [])
+  const emptySub = empty.subscription as Record<string, unknown> | null
+  assert.ok(!emptySub || (emptySub.stripe_customer_id === null && emptySub.paid_through === null))
+
+  await db.query(`INSERT INTO subscriptions (user_id, plan_id, status, stripe_customer_id, stripe_subscription_id, paid_through, paid_plan_id)
+    VALUES ($1, 'pro', 'active', 'cus_export_anna', 'sub_export_anna', now() + interval '20 days', 'pro')
+    ON CONFLICT (user_id) DO UPDATE SET stripe_customer_id = EXCLUDED.stripe_customer_id, stripe_subscription_id = EXCLUDED.stripe_subscription_id,
+      paid_through = EXCLUDED.paid_through, paid_plan_id = EXCLUDED.paid_plan_id`, [c])
+  const audit = '00000000-0000-4000-8000-0000000000a1'
+  await db.query(`INSERT INTO billing_reviews (stripe_event_id, type, user_id, stripe_subscription_id, amount, currency, decision, decided_at, decided_by, decision_audit_id, admin_attempts)
+    VALUES ('evt_export_anna', 'billing_country', $1, 'sub_export_anna', NULL, NULL, 'approved', now(), 'admin-hemlig', $2, 3)`, [c, audit])
+  await db.query(`INSERT INTO billing_reviews (stripe_event_id, type, user_id, amount, currency) VALUES ('evt_export_anna_retur', 'charge.refunded', $1, 5000, 'sek')`, [c])
+  await db.query(`INSERT INTO billing_reviews (stripe_event_id, type, user_id) VALUES ('evt_export_bertil', 'billing_country', $1)`, [d])
+  const annaReview = (await db.query<{ id: string }>(`SELECT id FROM billing_reviews WHERE stripe_event_id = 'evt_export_anna'`)).rows[0].id
+  const bertilReview = (await db.query<{ id: string }>(`SELECT id FROM billing_reviews WHERE stripe_event_id = 'evt_export_bertil'`)).rows[0].id
+  await db.query(`INSERT INTO billing_review_audit (audit_id, review_id, admin_user_id, action, environment, result, finished_at) VALUES ($1, $2, 'admin-hemlig', 'approve', 'preview', 'ok', now())`, [audit, annaReview])
+  await db.query(`INSERT INTO billing_review_audit (audit_id, review_id, admin_user_id, action, environment, result, finished_at) VALUES ('00000000-0000-4000-8000-0000000000b2', $1, 'admin-hemlig', 'reject', 'preview', 'denied', now())`, [bertilReview])
+
+  const data = await (await exportAs(cecilia, PASSWORD)).json() as {
+    subscription: Record<string, unknown>; billingReviews: Record<string, unknown>[]; billingReviewActions: Record<string, unknown>[] }
+  assert.equal(data.subscription.stripe_customer_id, 'cus_export_anna')
+  assert.equal(data.subscription.stripe_subscription_id, 'sub_export_anna')
+  assert.equal(data.subscription.paid_plan_id, 'pro')
+  assert.ok(data.subscription.paid_through)
+  assert.deepEqual(data.billingReviews.map(r => [r.type, r.status, r.amount, r.currency, r.stripe_subscription_id]),
+    [['billing_country', 'godkänt', null, null, 'sub_export_anna'], ['charge.refunded', 'pågår', 5000, 'sek', null]])
+  assert.ok(data.billingReviews[0].decided_at)
+  assert.deepEqual(data.billingReviewActions.map(a => [String(a.review_id), a.action, a.result]), [[String(annaReview), 'approve', 'ok']])
+  const raw = JSON.stringify(data)
+  for (const hidden of ['admin-hemlig', 'evt_export_bertil', 'evt_export_anna', audit, 'admin_attempts', 'claimed_at', 'decided_by', 'environment', 'reject'])
+    assert.ok(!raw.includes(hidden), `exporten innehåller inte ${hidden}`)
+  // David ser bara sitt eget ärende och sin egen åtgärd
+  const other = await (await exportAs(david, PASSWORD)).json() as { billingReviews: Record<string, unknown>[]; billingReviewActions: Record<string, unknown>[] }
+  assert.equal(other.billingReviews.length, 1)
+  assert.ok(!JSON.stringify(other).includes('sub_export_anna') && !JSON.stringify(other).includes('admin-hemlig'))
+  assert.deepEqual(other.billingReviewActions.map(a => a.action), ['reject'])
+})
+
 test('radering kräver inloggning, bekräftelse och rätt lösenord', async () => {
   assert.equal((await deleteRoute.POST(request('/api/account/delete', { body: { password: PASSWORD, confirmation: 'RADERA' } }))).status, 401)
   assert.equal((await deleteRoute.POST(request('/api/account/delete', { body: { password: PASSWORD }, cookie: anna }))).status, 400)

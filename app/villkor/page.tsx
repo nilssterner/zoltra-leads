@@ -9,7 +9,7 @@ export default function VillkorPage() {
     <LegalLayout title="Användarvillkor">
       <Section title="Om villkoren">
         <p>
-          Villkoren gäller när du använder Zoltra, som tillhandahålls av Zoltra Handelsbolag, organisationsnummer 969804-6092.
+          Villkoren gäller när du använder Zoltra, som tillhandahålls av Zoltra Handelsbolag, organisationsnummer 969804-6092, Siguldagatan, 521 40 Falköping.
           Zoltra Leads är avsett för företag och för dig som använder tjänsten i din näringsverksamhet. Betalplanerna säljs
           endast till företag. För betalplaner gäller dessutom <Link href="/abonnemangsvillkor">abonnemangsvillkoren</Link>.
         </p>

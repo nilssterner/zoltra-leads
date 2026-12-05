@@ -25,7 +25,8 @@ export default function Footer() {
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-slate-300 mb-3">Företaget</p>
               <p className="font-medium text-white">Zoltra Handelsbolag</p>
-              <p className="mt-1">Org.nr 969804-6092, Falköping, Sverige</p>
+              <p className="mt-1">Org.nr 969804-6092 · Momsreg.nr SE969804609201</p>
+              <p className="mt-1">Siguldagatan, 521 40 Falköping, Sverige</p>
               <p className="mt-1">nils@zoltra.se</p>
             </div>
             <nav aria-label="Juridiskt och kontakt">
