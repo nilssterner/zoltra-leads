@@ -30,6 +30,15 @@ test('alla juridiska sidor renderas utan interna markeringar eller påhittade up
   assert.match(kontakt, /nils@zoltra\.se/)
 })
 
+test('varje juridisk sida visar sitt eget uppdateringsdatum', () => {
+  const expected = { Integritet: '5 december 2026', Villkor: '5 december 2026', Abonnemangsvillkor: '5 december 2026', Cookies: '1 november 2026', Kontakt: '5 december 2026' }
+  for (const [name, Page] of Object.entries(PAGES)) {
+    const t = text(render(Page))
+    assert.match(t, new RegExp(`Senast uppdaterad ${expected[name as keyof typeof expected]}`), name)
+    assert.ok(!/28 oktober 2026/.test(t), `${name}: gammalt gemensamt datum`)
+  }
+})
+
 test('integritetspolicyn täcker användare, kontaktpersoner, grunder, mottagare, överföring, lagring och rättigheter', () => {
   const t = text(render(Integritet))
   for (const re of [/artikel 6\.1 b/, /berättigat intresse/, /Anthropic/, /SCB:s företagsregister/, /reklamspärr/, /Stripe/, /bokföringslagen/, /tar inte bort uppgifter hos Stripe/, /USA/, /högst dina 50 senaste/,
