@@ -31,7 +31,7 @@ test('alla juridiska sidor renderas utan interna markeringar eller påhittade up
 })
 
 test('varje juridisk sida visar sitt eget uppdateringsdatum', () => {
-  const expected = { Integritet: '5 december 2026', Villkor: '5 december 2026', Abonnemangsvillkor: '5 december 2026', Cookies: '1 november 2026', Kontakt: '5 december 2026' }
+  const expected = { Integritet: '5 december 2026', Villkor: '5 december 2026', Abonnemangsvillkor: '19 december 2026', Cookies: '1 november 2026', Kontakt: '5 december 2026' }
   for (const [name, Page] of Object.entries(PAGES)) {
     const t = text(render(Page))
     assert.match(t, new RegExp(`Senast uppdaterad ${expected[name as keyof typeof expected]}`), name)
@@ -79,6 +79,11 @@ test('abonnemangsvillkor: endast svenska företag, priser exkl. moms, förnyelse
   assert.match(t, /kan inget konto spärras eller meddelas automatiskt\. Ärendet hanteras manuellt/)
   assert.match(t, /Om en betalning för ditt aktuella abonnemang återbetalas helt/)
   assert.match(t, /utan att en annan aktiv betalplan pausas automatiskt/)
+  // Introduktionsrabatt: inget planbyte under rabattperioden, återupptagning via supporten, ingen ny rabattperiod
+  assert.match(t, /Under rabattperioden kan du inte byta mellan Pro och Premium\. Efter rabattperioden kan du byta plan som vanligt/)
+  assert.match(t, /återuppta ett uppsagt abonnemang under rabattperioden kontaktar du oss på nils@zoltra\.se/)
+  assert.match(t, /Rabattperioden förlängs inte och börjar inte om vid uppsägning, återaktivering eller nytt abonnemang/)
+  assert.ok(!/gäller rabatten för den nya planen/.test(t), 'inget löfte om planbyte under rabattperioden')
   assert.match(t, /Abonnemanget börjar gälla när betalningen är bekräftad/)
   assert.match(t, /Pro 719,20 kr\/mån exklusive moms \(899 kr inklusive 25 % moms\) och Premium 1 199,20 kr\/mån exklusive moms \(1 499 kr inklusive 25 % moms\)/)
   assert.ok(!/kan sägas upp av oss och återbetalas/.test(t), 'gammal formulering borttagen')
@@ -134,7 +139,7 @@ test('juridiska versioner: ändrad villkorstext kräver höjd version i lib/lega
   const recorded = {
     villkor: ['app/villkor/page.tsx', '2026-11-02', 'bf4392a44ff63a2c'],
     integritet: ['app/integritet/page.tsx', '2026-12-05', '300f2bdcfd147ac7'],
-    abonnemangsvillkor: ['app/abonnemangsvillkor/page.tsx', '2026-12-05', '52b23b3a68143a27'],
+    abonnemangsvillkor: ['app/abonnemangsvillkor/page.tsx', '2026-12-19', '47226eb037a01785'],
   } as const
   for (const [doc, [file, version, digest]] of Object.entries(recorded)) {
     assert.deepEqual([LEGAL_VERSIONS[doc as keyof typeof LEGAL_VERSIONS], hash(file)], [version, digest],

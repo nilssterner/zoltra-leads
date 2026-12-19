@@ -65,7 +65,9 @@ export default function AbonnemangsvillkorPage() {
           </li>
           <li>Erbjudandet gäller endast nya betalande kunder och en gång per kund. Det gäller inte om du tidigare har haft en betald plan eller om erbjudandet redan har använts för samma e-postadress, även med ett konto som har raderats.</li>
           <li>Krediter och sökgränser är desamma som till ordinarie pris.</li>
-          <li>Byter du från {pro.name} till {premium.name} under rabattperioden gäller rabatten för den nya planen under den tid som återstår. Rabattperioden förlängs inte och börjar inte om vid planbyte, uppsägning, återaktivering eller nytt abonnemang.</li>
+          <li>Under rabattperioden kan du inte byta mellan {pro.name} och {premium.name}. Efter rabattperioden kan du byta plan som vanligt.</li>
+          <li>Vill du återuppta ett uppsagt abonnemang under rabattperioden kontaktar du oss på nils@zoltra.se.</li>
+          <li>Rabattperioden förlängs inte och börjar inte om vid uppsägning, återaktivering eller nytt abonnemang.</li>
           <li>Erbjudandet kan inte kombineras med andra rabatter.</li>
         </ul>
       </Section>

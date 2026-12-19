@@ -7,7 +7,7 @@ import Link from 'next/link'
 export const LEGAL_UPDATED = {
   Integritetspolicy: '5 december 2026',
   Användarvillkor: '5 december 2026',
-  Abonnemangsvillkor: '5 december 2026',
+  Abonnemangsvillkor: '19 december 2026',
   Cookies: '1 november 2026',
   Kontakt: '5 december 2026',
 } as const

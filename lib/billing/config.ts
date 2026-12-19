@@ -116,6 +116,39 @@ export class PriceMismatchError extends Error {}
 // ─── Introduktionserbjudande ───────────────────────────────────────────────
 //   STRIPE_INTRO_COUPON   kupong-id för erbjudandet. Saknas den finns inget erbjudande (vanlig Checkout).
 
+/**
+ * Pågående introduktionsrabatt på abonnemanget, avgjort på servern från Stripe (abonnemanget hämtat med
+ * expand: ['discounts']). Rabatten räknas som introduktionsrabatt om kupongen är STRIPE_INTRO_COUPON eller om
+ * abonnemanget tecknades med introduktionspris (metadata introOffer = '1'). En rabatt som inte är expanderad på ett
+ * sådant abonnemang räknas som pågående – spärren gäller hellre för länge än för kort.
+ */
+export function introDiscountActive(sub: Stripe.Subscription, nowSec = Math.floor(Date.now() / 1000)): boolean {
+  const introSub = sub.metadata?.introOffer === '1'
+  const introCoupon = introCouponId()
+  return (sub.discounts ?? []).some(d => {
+    if (typeof d === 'string') return introSub
+    const coupon = d.source?.coupon ?? (d as { coupon?: string | Stripe.Coupon | null }).coupon
+    const couponId = typeof coupon === 'string' ? coupon : coupon?.id
+    return (introSub || (introCoupon != null && couponId === introCoupon)) && (d.end == null || d.end > nowSec)
+  })
+}
+
+/**
+ * Gemensam bedömning för abonnemangssidan och kundportalen: hämtar abonnemanget med rabatter från Stripe och avgör om
+ * planbyte är spärrat av en pågående introduktionsrabatt. Kan Stripe inte nås räknas det som spärrat.
+ */
+export async function introPlanChangeLocked(stripe: Stripe, subscriptionId: string): Promise<boolean> {
+  try {
+    return introDiscountActive(await stripe.subscriptions.retrieve(subscriptionId, { expand: ['discounts'] }))
+  } catch (err) {
+    logStripeError('Abonnemanget kunde inte hämtas för kontroll av introduktionsrabatten', err)
+    return true
+  }
+}
+
+export const INTRO_PLAN_CHANGE_BLOCKED =
+  'Du kan inte byta plan medan introduktionsrabatten gäller. När rabattperioden är slut kan du byta plan som vanligt. Uppsägning och betalningsmetod kan du hantera som vanligt.'
+
 export function introCouponId(): string | null {
   return process.env.STRIPE_INTRO_COUPON?.trim() || null
 }

@@ -132,7 +132,7 @@ beforeEach(() => {
       cs.status = 'expired'
       return json({ ...cs, object: 'checkout.session' })
     }
-    const subMatch = url.match(/\/v1\/subscriptions\/([^/?]+)$/)?.[1]
+    const subMatch = url.match(/\/v1\/subscriptions\/([^/?]+)(?:\?|$)/)?.[1]
     if (subMatch && STRIPE_SUBSCRIPTIONS[subMatch]) return json(STRIPE_SUBSCRIPTIONS[subMatch])
     if (url.includes('/v1/events')) {
       // Som Stripe: bara händelser från och med created[gte], nyast först
@@ -706,6 +706,90 @@ test('kundportalen: byte och uppsägning öppnas direkt i Stripe för eget abonn
   assert.equal((await portal(request('/api/billing/portal', { body: { action: 'change' }, cookie: other }))).status, 404)
 })
 
+test('kundportalen: planbyte spärras på servern under pågående introduktionsrabatt; uppsägning och betalningsmetod fungerar', async () => {
+  process.env.STRIPE_INTRO_COUPON = 'intro_ok'
+  const nowSec = Math.floor(Date.now() / 1000)
+  const portal = load<typeof PortalRoute>('@/app/api/billing/portal/route').POST
+  // Två konton (portalen har en gräns per användare): ett med pågående och ett med utgången/ingen rabatt
+  const account = async (name: string) => {
+    const cookie = await createVerifiedUser(authRoute, `stripe-${name}@example.se`)
+    await subscribe(`stripe-${name}@example.se`, `cus_${name}`, `sub_${name}`)
+    const sub = (discounts: unknown[], metadata: Record<string, string> = {}, price = ENV.STRIPE_PRICE_PRO) => {
+      STRIPE_SUBSCRIPTIONS[`sub_${name}`] = { id: `sub_${name}`, object: 'subscription', customer: `cus_${name}`, metadata, discounts,
+        items: { data: [{ id: `si_${name}`, price: { id: price } }] } }
+    }
+    const call = async (action: string) => {
+      stripeRequests.length = 0
+      const res = await portal(request('/api/billing/portal', { body: { action }, cookie }))
+      const session = stripeRequests.find(r => r.url.endsWith('/v1/billing_portal/sessions'))
+      return { status: res.status, body: await res.json(), flow: session ? new URLSearchParams(session.body).get('flow_data[type]') : undefined }
+    }
+    return { sub, call }
+  }
+  const discount = (coupon: string, end: number | null) => ({ id: `di_${coupon}`, object: 'discount', start: nowSec - 5 * DAY, end, source: { type: 'coupon', coupon } })
+
+  // Pågående introduktionsrabatt (hämtas från Stripe med expand): byte nekas i båda riktningar, ingen portalsession
+  const a = await account('introa')
+  a.sub([discount('intro_ok', nowSec + 50 * DAY)], { introOffer: '1' })
+  const blocked = await a.call('change')
+  assert.deepEqual([blocked.status, blocked.body.code, blocked.flow], [403, 'intro_plan_change_blocked', undefined])
+  assert.match(blocked.body.error, /inte byta plan medan introduktionsrabatten gäller/)
+  assert.ok(stripeRequests.some(r => r.url.includes('/v1/subscriptions/sub_introa') && decodeURIComponent(r.url).includes('expand[0]=discounts')))
+  a.sub([discount('intro_ok', nowSec + 50 * DAY)], { introOffer: '1' }, ENV.STRIPE_PRICE_PREMIUM)
+  assert.equal((await a.call('change')).status, 403, 'Premium → Pro nekas också')
+  // Uppsägning fungerar; portalens startsida (där planbyte annars går) ersätts av byte av betalningsmetod
+  assert.deepEqual(await a.call('cancel').then(r => [r.status, r.flow]), [200, 'subscription_cancel'])
+  assert.deepEqual(await a.call('manage').then(r => [r.status, r.flow]), [200, 'payment_method_update'])
+  // Kupongen känns igen även utan metadata, och en oexpanderad rabatt på ett introabonnemang räknas som pågående
+  a.sub([discount('intro_ok', nowSec + DAY)])
+  assert.equal((await a.call('change')).status, 403)
+  a.sub(['di_okand'], { introOffer: '1' })
+  assert.equal((await a.call('change')).status, 403)
+
+  // Utgången introduktionsrabatt: vanligt planbyte och vanlig portal
+  const b = await account('introb')
+  b.sub([discount('intro_ok', nowSec - 60)], { introOffer: '1' })
+  assert.deepEqual(await b.call('change').then(r => [r.status, r.flow]), [200, 'subscription_update_confirm'])
+  assert.deepEqual(await b.call('manage').then(r => [r.status, r.flow]), [200, null])
+  // Ingen rabatt, eller en annan pågående rabatt på ett abonnemang utan introduktionspris: vanligt planbyte
+  b.sub([])
+  assert.equal((await b.call('change')).status, 200)
+  b.sub([discount('annan_kupong', nowSec + 50 * DAY)])
+  assert.equal((await b.call('change')).status, 200)
+  // Kan abonnemanget inte hämtas från Stripe: portalen öppnas ändå, men bara för betalningsmetod (inget planbyte)
+  delete STRIPE_SUBSCRIPTIONS.sub_introb
+  assert.deepEqual(await b.call('manage').then(r => [r.status, r.flow]), [200, 'payment_method_update'])
+  delete STRIPE_SUBSCRIPTIONS.sub_introa
+  delete process.env.STRIPE_INTRO_COUPON
+})
+
+test('abonnemangssidans status: planbyteslåset avgörs mot Stripe, inte mot databasens rabattdatum', async () => {
+  process.env.STRIPE_INTRO_COUPON = 'intro_ok'
+  const nowSec = Math.floor(Date.now() / 1000)
+  const cookie = await createVerifiedUser(authRoute, 'intro-status@example.se')
+  // Databasen säger att rabatten pågår (introEndsAt i framtiden)
+  await subscribeWithIntro('intro-status@example.se', 'cus_ist', 'sub_ist', now - 5 * DAY)
+  const sub = (discounts: unknown[]) => {
+    STRIPE_SUBSCRIPTIONS.sub_ist = { id: 'sub_ist', object: 'subscription', customer: 'cus_ist', metadata: { introOffer: '1' }, discounts,
+      items: { data: [{ id: 'si_ist', price: { id: ENV.STRIPE_PRICE_PRO } }] } }
+  }
+  const status = async () => (await billingStatus(cookie)).subscription
+
+  sub([{ id: 'di_ist', object: 'discount', start: nowSec - 5 * DAY, end: nowSec + 50 * DAY, source: { type: 'coupon', coupon: 'intro_ok' } }])
+  const locked = await status()
+  assert.ok(locked.introEndsAt)
+  assert.equal(locked.planChangeLocked, true)
+  // Stripe har ingen pågående rabatt (t.ex. borttagen eller utgången): planbyte visas trots databasens datum
+  sub([])
+  assert.equal((await status()).planChangeLocked, false)
+  sub([{ id: 'di_ist', object: 'discount', start: nowSec - 70 * DAY, end: nowSec - 60, source: { type: 'coupon', coupon: 'intro_ok' } }])
+  assert.equal((await status()).planChangeLocked, false)
+  // Stripe kan inte nås: hellre spärrat (servern spärrar då också)
+  delete STRIPE_SUBSCRIPTIONS.sub_ist
+  assert.equal((await status()).planChangeLocked, true)
+  delete process.env.STRIPE_INTRO_COUPON
+})
+
 test('uppsägning med cancel_at (som kundportalen gör): uppsagt till periodens slut, återaktivering, periodslut ger Free utan återställda krediter', async () => {
   const cookie = await createVerifiedUser(authRoute, 'stripe-uppsagning@example.se')
   const uid = await subscribe('stripe-uppsagning@example.se', 'cus_cx', 'sub_cx')
@@ -773,8 +857,9 @@ test('uppsägning och återaktivering synkroniseras åt båda hållen även när
   assert.equal(new Date(s.currentPeriodEnd).getTime(), periodEnd * 1000, 'nästa förnyelsedatum')
   // Kvoten är oförändrad: inget återställs och inget nytt köp skapas
   assert.deepEqual(await plan('stripe-ateraktivering@example.se'), { planId: 'pro', creditsLimit: 1300, creditsUsed: 10 })
-  // Bara läsanrop mot Stripe (händelselistan) – inga skapade betalningar, fakturor eller abonnemang
-  assert.ok(stripeRequests.length > 0 && stripeRequests.every(r => r.url.includes('/v1/events') && !r.body), 'inga nya betalningar eller abonnemang')
+  // Bara läsanrop mot Stripe (händelselistan och abonnemangets rabatter för planbyteslåset) – inga skapade betalningar,
+  // fakturor eller abonnemang
+  assert.ok(stripeRequests.length > 0 && stripeRequests.every(r => (r.url.includes('/v1/events') || r.url.includes('/v1/subscriptions/')) && !r.body), 'inga nya betalningar eller abonnemang')
   STRIPE_EVENTS.length = 0
 })
 
@@ -1345,7 +1430,7 @@ test('texterna anger kampanjens sista dag', () => {
   assert.ok(terms.includes('senast den 28 februari 2027 (svensk tid)') && terms.includes('före den 1 mars 2027 kl. 00.00'))
   assert.ok(terms.includes('Under den sista halvtimmen före gränsen kan en ny betalning bara startas till ordinarie pris'))
   assert.ok(terms.includes('behåller det under sina 2 månader'))
-  assert.equal(LEGAL_VERSIONS.abonnemangsvillkor, '2026-12-05')
+  assert.equal(LEGAL_VERSIONS.abonnemangsvillkor, '2026-12-19')
 })
 
 // ─── Pilotfas i Stripe Live ────────────────────────────────────────────────

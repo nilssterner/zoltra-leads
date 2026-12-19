@@ -19,6 +19,8 @@ export interface BillingStatus {
     canManage: boolean
     /** När introduktionspriset upphör (kontot har utnyttjat erbjudandet), annars null */
     introEndsAt?: string | null
+    /** Planbyte spärrat under pågående introduktionsrabatt (samma Stripe-bedömning som /api/billing/portal) */
+    planChangeLocked?: boolean
   } | null
 }
 
