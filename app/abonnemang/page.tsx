@@ -195,8 +195,10 @@ export default function AbonnemangPage() {
             {hasSubscription && (
               <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <p className="text-xs text-slate-500">
-                  Vid byte gäller den nya planens gränser direkt och redan använd kvot räknas av.
-                  {isPremium ? ' Mellanskillnaden krediteras på nästa faktura.' : ' Mellanskillnaden debiteras direkt.'}
+                  {isPremium
+                    ? 'Byte till Pro börjar gälla vid nästa faktureringsperiod. Premiums förmåner gäller till periodens slut, och ingen mellanskillnad krediteras.'
+                    : 'Byte till Premium gäller när den proportionerade mellanskillnaden för resten av perioden har betalats, vilket sker direkt. Redan använd kvot räknas av.'}
+                  {' Har du introduktionsrabatt gäller den bara under den rabattperiod som återstår, och den förlängs inte vid byte.'}
                 </p>
                 {sub!.cancelAtPeriodEnd ? (
                   <button type="button" onClick={() => open('manage')} disabled={busy !== null} className="text-sm font-medium text-slate-500 hover:text-slate-800 whitespace-nowrap">

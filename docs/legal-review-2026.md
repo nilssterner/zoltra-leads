@@ -19,7 +19,7 @@ Zoltra Leads är en svensk B2B-SaaS-tjänst för att hitta potentiella kunder.
 - **Abonnemang.**
   - Gratisplanen heter Free. Betalplanerna Pro och Premium är månadsabonnemang via Stripe och säljs endast till svenska företag.
   - Priserna anges exklusive moms, och svensk moms på 25 % läggs till.
-  - Introduktionspriset ger 20 % rabatt de tre första månaderna.
+  - Introduktionspriset ger 20 % rabatt de två första månaderna.
 
 ## 2. Företagsuppgifter och dokument
 

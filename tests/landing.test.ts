@@ -94,3 +94,11 @@ test('sidfot: kontaktuppgifter och juridiska länkar, inga motsägelser om betal
   for (const href of ['/integritet', '/villkor', '/abonnemangsvillkor', '/cookies', '/kontakt']) assert.ok(markup.includes(`href="${href}"`), href)
   assert.ok(!/lanseras snart|bindningstid|planeras/.test(t))
 })
+
+test('abonnemangssidan beskriver planbyten som Stripe-portalen hanterar dem', () => {
+  const src = readFileSync(path.join(PROJECT_ROOT, 'app/abonnemang/page.tsx'), 'utf8')
+  assert.match(src, /Byte till Premium gäller när den proportionerade mellanskillnaden för resten av perioden har betalats, vilket sker direkt/)
+  assert.match(src, /Byte till Pro börjar gälla vid nästa faktureringsperiod\. Premiums förmåner gäller till periodens slut, och ingen mellanskillnad krediteras/)
+  assert.match(src, /introduktionsrabatt gäller den bara under den rabattperiod som återstår, och den förlängs inte vid byte/)
+  assert.ok(!/nya planens gränser direkt|krediteras på nästa faktura/.test(src), 'gammal text om omedelbar nedgradering borttagen')
+})
