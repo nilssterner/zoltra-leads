@@ -71,15 +71,9 @@
 
 ## Moms och priser
 
-Officiella priser (beslut 28 oktober 2026): **Pro 899 kr/mån och Premium 1 499 kr/mån inklusive 25 % moms**, alltså 719,20 kr och 1 199,20 kr exklusive moms.
-
-- Den gemensamma definitionen är `lib/plans.ts` (pris inklusive moms) tillsammans med `lib/pricing.ts` (`priceExclVat`, `vatIncluded`). Momsen läggs aldrig på igen.
-- Stripe-priserna i testkontot är 89 900 och 149 900 öre, SEK, månadsvis, `tax_behavior: inclusive`. De är korrekta och används som de är.
-- Kassan kontrollerar priset före varje Checkout. Godkänt är inklusive moms med exakt samma belopp, eller 719,20 / 1 199,20 kr exklusive moms med Stripe Tax (`STRIPE_AUTOMATIC_TAX=1`).
-- Checkout debiterar 899 / 1 499 kr utan extra skatt (kontrollerat i testsessioner: `amount_tax` 0). **Momsen specificeras däremot inte på Stripes kvitton och fakturor**, eftersom testkontot saknar momsregistrering i Stripe Tax och skattesatser. [KRÄVER BESLUT]
-  - Är bolaget momsregistrerat? Om ja: lägg till registreringen för Sverige i Stripe Tax och sätt `STRIPE_AUTOMATIC_TAX=1`. Priset förblir 899 kr inklusive moms och momsen specificeras.
-  - Hur hanteras företagskunder i andra EU-länder (omvänd skattskyldighet)?
-  - Om bolaget inte är momsregistrerat ska prisvisningen inte nämna moms.
+Gällande priser (2026-12-21): **Pro 899 kr/mån och Premium 1 499 kr/mån exklusive moms**, med fast svensk moms 25 %
+(1 123,75 kr respektive 1 873,75 kr inklusive moms). Se "Svensk B2B-prissättning" ovan. Inga rabatter eller
+rabattkoder: introduktionserbjudandet har upphört (se nedan).
 
 ## Stripe-inställningar som saknas (testläge, manuellt)
 
@@ -98,45 +92,21 @@ Officiella priser (beslut 28 oktober 2026): **Pro 899 kr/mån och Premium 1 499 
 5. Valfritt: Stripe Tax (`STRIPE_AUTOMATIC_TAX=1`), kvittomejl, Smart Retries och dunning-inställningar för misslyckade betalningar.
 6. Testkort: `4242 4242 4242 4242` (lyckas) och `4000 0000 0000 0341` (misslyckas vid förnyelse).
 
-## Introduktionserbjudande (20 % de två första månaderna)
+## Introduktionserbjudandet har upphört (2026-12-21)
 
-Erbjudandet är avstängt tills `STRIPE_INTRO_COUPON` är satt. Utan variabeln visas inget introduktionspris och Checkout skapas utan rabatt.
-
-**Hur det fungerar**
-- **Visning:** prissidan, FAQ och köprutan visar introduktionspriset (719,20 / 1 199,20 kr/mån) bara när kupongen är konfigurerad, och bara för konton som är behöriga. Abonnemangssidan visar när rabatten upphör och vilket ordinarie pris som följer.
-- **Behörighet** (`lib/billing/introOffer.ts`):
-  - kontot har aldrig haft en betald period (`paid_plan_id` och `paid_through` saknas);
-  - e-postadressens hash (samma HMAC som gratiskrediterna) finns inte i `intro_offer_claims` för ett annat konto, och har inte redan utnyttjats.
-- **Före Checkout:** kupongen hämtas och kontrolleras: giltig, 20 %, `duration: repeating`, exakt 2 månader och inte begränsad till vissa produkter. Avviker den, eller kan den inte hämtas, startas **ingen** Checkout för behöriga konton (503). Konton som inte är behöriga påverkas inte.
-- **Reservation:** när en rabatterad Checkout skapas reserveras adressen för kontot, så att ett annat konto med samma adress inte kan få rabatten samtidigt.
-- **Rabatten** läggs på av servern med `discounts` i Checkout. Kunden kan inte ange egna rabattkoder (`allow_promotion_codes` används inte).
-- **Utnyttjad:** webhooken för `checkout.session.completed` med Zoltras metadata `introOffer=1` sätter `redeemed_at` till händelsens tidpunkt. Den skrivs aldrig över, så dubbla, försenade eller synkroniserade händelser ger ingen ny rabattperiod. Har adressen redan utnyttjat erbjudandet via ett annat konto sparas ett ärende i `billing_reviews` (`intro_offer_conflict`) för manuell åtgärd.
-- **Kontoradering:** en utnyttjad rad sparas med `user_id = 'raderat-konto'`. En reservation som inte ledde till ett köp tas bort.
-- **Planbyte:** rabatten ligger på abonnemanget i Stripe och följer med vid byte Pro → Premium under återstående tid. Zoltras bytesflöde (`subscription_update_confirm`) skickar inga rabatter, så den varken förlängs eller startar om.
-- **Krediter:** påverkas inte. Krediter och sökgränser följer planen som tidigare.
-- **Kampanjens slut** (`INTRO_OFFER_ENDS_AT` i `lib/pricing.ts`): nya kunder kan få erbjudandet till och med 28 februari 2027. Gränsen är 1 mars 2027 kl. 00.00 svensk tid (`2027-02-28T23:00:00Z`) och styrs av Zoltra, inte av kupongens `redeem_by`. En ogiltig kupong skulle annars stoppa Checkout för alla nya kunder.
-  - **Sista dygnet:** en rabatterad session får `expires_at` = kampanjens slut och kan inte slutföras efter den.
-  - **Sista 32 minuterna:** Stripe kräver minst 30 minuter, och två minuter är marginal. Under den tiden visas inte erbjudandet längre och Checkout skapas med ordinarie pris.
-  - **Efter gränsen:** inget erbjudande visas och vanlig Checkout skapas utan att kupongen hämtas.
-  - **Befintliga kunder** behåller rabatten i Stripe till sitt slutdatum.
-  - **Köprutan skickar vilket pris den visade** (`expectIntro`). Om priset har ändrats svarar servern 409 (`price_changed`) och köprutan visar det nya priset innan kunden kan fortsätta.
-
-**Inställningar i Stripe Sandbox (manuellt, inte gjort)**
-1. Skapa en kupong: Percent off 20 %, Duration *Multiple months* = 2, ingen produktbegränsning, valuta behövs inte. Sätt **inte** `redeem_by` till kampanjens slut. Ange i så fall en tidpunkt minst två dagar senare, som extra säkring. Ge den ett tydligt namn, till exempel "Introduktionspris 20 % i 2 månader", eftersom namnet visas i Checkout och på fakturor.
-2. Sätt kupongens id i `STRIPE_INTRO_COUPON` för Preview (Sandbox). Sätt den **inte** i Production förrän erbjudandet är godkänt för riktiga kunder.
-3. **Kundportalen:** stäng av att kunder själva anger kampanjkoder. Låt planbyte ske via Zoltras flöde.
-4. Kontrollera i Sandbox:
-   - Checkout visar rabatten och ordinarie pris efter två månader.
-   - Den första fakturan är 719,20 kr. En uppgradering behåller rabattens slutdatum.
-   - Ett andra köp med samma adress (efter uppsägning eller ny registrering) får ordinarie pris.
-   - Använd Stripes test clocks för att se att den tredje fakturan har ordinarie pris.
-
-**Kampanjgräns på 50 kunder (inte implementerad – kräver separat beslut)**
-- **I Stripe:** sätt `max_redemptions = 50` på kupongen. Stripe nekar då fler inlösningar, men först när kunden försöker betala. Kupongkontrollen bör därför också kräva att `times_redeemed < max_redemptions`.
-- **I Zoltra:** räkna utnyttjade och aktiva reservationer i `intro_offer_claims` inom samma transaktion som reservationen, med ett transaktionslås (`pg_advisory_xact_lock`) så att två samtidiga köp inte kan passera gränsen.
-  - Gamla reservationer utan köp bör räknas bort efter en tid, till exempel när Checkout-sessionen har gått ut (24 timmar). Annars kan övergivna betalningar blockera erbjudandet.
-- **När gränsen är nådd:** prissidan och köprutan visar ordinarie pris, och Checkout skapas utan rabatt. Ett köp som redan har startats med rabatt ska få behålla den.
-- **Tester:** gränsen exakt vid 50, samtidiga reservationer, utgångna reservationer och att visningen ändras.
+Erbjudandet (20 % de två första månaderna) är borttaget. Nya köp får aldrig rabatt:
+- **Checkout** skickar aldrig `discounts` eller kupong, sätter inte `allow_promotion_codes` och reserverar inget.
+  `STRIPE_INTRO_COUPON` läses inte längre och bör tas bort i Vercel (Preview och Production).
+- **En öppen Checkout-session** från tiden med erbjudandet (metadata `introOffer=1`) återanvänds aldrig, utan avslutas
+  och ersätts av en session till ordinarie pris.
+- **En köpruta som fortfarande visar introduktionspriset** (`expectIntro: true`) får 409 `price_changed` med ordinarie pris.
+- **Planbyten** fungerar som vanligt; spärren under rabattperioden är borttagen. `/api/billing/status` svarar alltid
+  `introOffer: { active: false, eligible: false }`.
+- **Kvar för historiska köp:** tabellen `intro_offer_claims`, export och kontoradering (`lib/account.ts`) och
+  webhookens registrering av köp med `introOffer=1` (`redeemIntroOffer`, inklusive granskningsärendet
+  `intro_offer_conflict`). Abonnemang som tecknades med rabatt behåller den i Stripe till rabattperiodens slut.
+- **Stripe:** radera inga kuponger. Kontrollera att kampanjkoder är avstängda i kundportalen och att portalens
+  inloggningslänk är avstängd (Sandbox och Live).
 
 ## Juridiska och tekniska beslut före lansering
 

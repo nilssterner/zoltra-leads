@@ -1,5 +1,5 @@
 import { PLANS, CREDIT_COSTS } from '@/lib/plans'
-import { priceInclVat, formatSek, introPrice, INTRO_OFFER, INTRO_OFFER_LAST_DAY } from '@/lib/pricing'
+import { priceInclVat, formatSek } from '@/lib/pricing'
 
 // Vanliga frågor. Endast svar som stämmer med hur tjänsten fungerar i dag.
 // Siffrorna hämtas från konfigurationen så att de alltid stämmer med prisplanerna.
@@ -34,14 +34,8 @@ const QUESTIONS = [
   },
 ]
 
-// Visas bara när introduktionserbjudandet är aktivt
-const INTRO_QUESTION = {
-  q: 'Finns det ett introduktionspris?',
-  a: `Ja, för nya betalande kunder som tecknar ett abonnemang senast ${INTRO_OFFER_LAST_DAY}. De ${INTRO_OFFER.months} första kalendermånaderna från abonnemangsstart får du ${INTRO_OFFER.percentOff} % rabatt: Pro kostar då ${formatSek(introPrice(pro.price))} kr/mån och Premium ${formatSek(introPrice(premium.price))} kr/mån exklusive moms. Därefter gäller ordinarie pris, ${sv(pro.price)} respektive ${sv(premium.price)} kr/mån exklusive moms, automatiskt. Krediterna och sökgränserna är desamma som till ordinarie pris. Erbjudandet gäller en gång per kund och börjar inte om om du byter plan, säger upp eller tecknar ett nytt abonnemang.`,
-}
-
-export default function Faq({ introOffer }: { introOffer?: boolean } = {}) {
-  const questions = introOffer ? [QUESTIONS[0], INTRO_QUESTION, ...QUESTIONS.slice(1)] : QUESTIONS
+export default function Faq() {
+  const questions = QUESTIONS
   return (
     <section id="faq" className="py-16 sm:py-24 bg-white border-b border-slate-200 scroll-mt-16">
       <div className="max-w-3xl mx-auto px-4 sm:px-6">

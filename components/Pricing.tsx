@@ -1,5 +1,5 @@
 import { PLANS } from '@/lib/plans'
-import { priceInclVat, formatSek, introPrice, INTRO_OFFER, INTRO_OFFER_LAST_DAY } from '@/lib/pricing'
+import { priceInclVat, formatSek } from '@/lib/pricing'
 
 function CheckIcon() {
   return (
@@ -16,11 +16,9 @@ interface PricingProps {
   /** Köpbara planer enligt servern (Stripe konfigurerat). Saknas: inget går att köpa. */
   available?: { pro: boolean; pro_max: boolean }
   onChoose?: (planId: 'pro' | 'pro_max') => void
-  /** Introduktionserbjudandet är aktivt (servern har en kupong konfigurerad) */
-  introOffer?: boolean
 }
 
-export default function Pricing({ available, onChoose, introOffer }: PricingProps = {}) {
+export default function Pricing({ available, onChoose }: PricingProps = {}) {
   const anyAvailable = Boolean(available?.pro || available?.pro_max)
   return (
     <section id="pris" className="py-16 sm:py-24 bg-slate-50 border-b border-slate-200 scroll-mt-16">
@@ -73,20 +71,9 @@ export default function Pricing({ available, onChoose, introOffer }: PricingProp
                         <span className={`text-sm ${muted}`}>/mån exkl. moms</span>
                       </div>
                       {/* Priser exklusive moms (betalplanerna säljs endast till svenska företag) */}
-                      {introOffer ? (
-                        <>
-                          <p className={`text-sm mt-1 ${muted}`}>Ordinarie månadspris · förnyas varje månad</p>
-                          <div className={`mt-3 rounded-xl px-3 py-2.5 text-sm ${isHighlighted ? 'bg-white/10 text-white' : 'bg-accent-50 text-slate-900'}`}>
-                            <p className={`text-xs font-semibold uppercase tracking-wider ${isHighlighted ? 'text-accent-200' : 'text-accent-700'}`}>Introduktionspris för nya kunder</p>
-                            <p className="mt-1"><strong>{formatSek(introPrice(plan.price))} kr/mån exkl. moms</strong> de {INTRO_OFFER.months} första månaderna</p>
-                            <p className={`mt-0.5 ${muted}`}>Därefter ordinarie pris, {formatSek(plan.price)} kr/mån exkl. moms, automatiskt</p>
-                          </div>
-                        </>
-                      ) : (
-                        <p className={`text-sm mt-1 ${muted}`}>
-                          {formatSek(priceInclVat(plan.price))} kr/mån inkl. moms · förnyas varje månad
-                        </p>
-                      )}
+                      <p className={`text-sm mt-1 ${muted}`}>
+                        {formatSek(priceInclVat(plan.price))} kr/mån inkl. moms · förnyas varje månad
+                      </p>
                     </>
                   )}
                   <p className={`text-xs mt-2 ${muted}`}>
@@ -152,17 +139,9 @@ export default function Pricing({ available, onChoose, introOffer }: PricingProp
         </div>
 
         <p className="text-center text-xs text-slate-500 mt-8">
-          {introOffer
-            ? 'Alla priser, även introduktionspriset, är exklusive 25 % moms. Betalplanerna säljs endast till svenska företag. '
-            : 'Priserna är exklusive 25 % moms. Betalplanerna säljs endast till svenska företag. '}
+          Priserna är exklusive 25 % moms. Betalplanerna säljs endast till svenska företag.{' '}
           Läs mer i <a href="/abonnemangsvillkor" className="underline underline-offset-2 hover:text-slate-800">abonnemangsvillkoren</a>.
         </p>
-        {introOffer && (
-          <p className="text-center text-xs text-slate-500 mt-2">
-            Introduktionspriset ({INTRO_OFFER.percentOff} % rabatt) gäller nya betalande kunder under de {INTRO_OFFER.months} första kalendermånaderna från abonnemangsstart.
-            Därefter gäller ordinarie pris automatiskt. Erbjudandet gäller en gång per kund och för abonnemang som tecknas senast {INTRO_OFFER_LAST_DAY}.
-          </p>
-        )}
       </div>
     </section>
   )

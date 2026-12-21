@@ -1,7 +1,5 @@
 import Stripe from 'stripe'
 import { PLANS, type PlanId } from '@/lib/plans'
-import { INTRO_OFFER, introOfferOpen } from '@/lib/pricing'
-import { nowMs } from '@/lib/clock'
 
 // Stripe-konfiguration (endast server). Nycklar läses från miljön och skickas aldrig till klienten.
 //   STRIPE_SECRET_KEY        sk_test_… (lokalt och i test: ENDAST testnycklar)
@@ -12,7 +10,7 @@ import { nowMs } from '@/lib/clock'
 //   STRIPE_AUTOMATIC_TAX     får INTE vara satt: momsen läggs bara på en gång, med den fasta momssatsen
 //   ZOLTRA_STRIPE_LIVE=1     krävs för att en live-nyckel ska användas, och bara i Vercel Production (VERCEL_ENV)
 //   ZOLTRA_STRIPE_LIVE_ALLOWLIST  pilotfas i liveläge: kommaseparerade användar-id som får köpa och få betalplan
-//   STRIPE_INTRO_COUPON      valfri kupong för introduktionserbjudandet (se nedan)
+//   STRIPE_INTRO_COUPON      används inte längre (introduktionserbjudandet har upphört); nya köp får aldrig rabatt
 
 export type PaidPlanId = Extract<PlanId, 'pro' | 'pro_max'>
 
@@ -112,80 +110,6 @@ export async function assertPriceMatches(stripe: Stripe, planId: PaidPlanId, pri
 }
 
 export class PriceMismatchError extends Error {}
-
-// ─── Introduktionserbjudande ───────────────────────────────────────────────
-//   STRIPE_INTRO_COUPON   kupong-id för erbjudandet. Saknas den finns inget erbjudande (vanlig Checkout).
-
-/**
- * Pågående introduktionsrabatt på abonnemanget, avgjort på servern från Stripe (abonnemanget hämtat med
- * expand: ['discounts']). Rabatten räknas som introduktionsrabatt om kupongen är STRIPE_INTRO_COUPON eller om
- * abonnemanget tecknades med introduktionspris (metadata introOffer = '1'). En rabatt som inte är expanderad på ett
- * sådant abonnemang räknas som pågående – spärren gäller hellre för länge än för kort.
- */
-export function introDiscountActive(sub: Stripe.Subscription, nowSec = Math.floor(Date.now() / 1000)): boolean {
-  const introSub = sub.metadata?.introOffer === '1'
-  const introCoupon = introCouponId()
-  return (sub.discounts ?? []).some(d => {
-    if (typeof d === 'string') return introSub
-    const coupon = d.source?.coupon ?? (d as { coupon?: string | Stripe.Coupon | null }).coupon
-    const couponId = typeof coupon === 'string' ? coupon : coupon?.id
-    return (introSub || (introCoupon != null && couponId === introCoupon)) && (d.end == null || d.end > nowSec)
-  })
-}
-
-/**
- * Gemensam bedömning för abonnemangssidan och kundportalen: hämtar abonnemanget med rabatter från Stripe och avgör om
- * planbyte är spärrat av en pågående introduktionsrabatt. Kan Stripe inte nås räknas det som spärrat.
- */
-export async function introPlanChangeLocked(stripe: Stripe, subscriptionId: string): Promise<boolean> {
-  try {
-    return introDiscountActive(await stripe.subscriptions.retrieve(subscriptionId, { expand: ['discounts'] }))
-  } catch (err) {
-    logStripeError('Abonnemanget kunde inte hämtas för kontroll av introduktionsrabatten', err)
-    return true
-  }
-}
-
-export const INTRO_PLAN_CHANGE_BLOCKED =
-  'Du kan inte byta plan medan introduktionsrabatten gäller. När rabattperioden är slut kan du byta plan som vanligt. Uppsägning och betalningsmetod kan du hantera som vanligt.'
-
-export function introCouponId(): string | null {
-  return process.env.STRIPE_INTRO_COUPON?.trim() || null
-}
-
-/**
- * Visas och används erbjudandet? Kräver Stripe, ett kupong-id och att kampanjen pågår (Zoltras slutdatum, inte
- * kupongens redeem_by). Kupongen kontrolleras före varje Checkout.
- */
-export function introOfferConfigured(now = nowMs()): boolean {
-  return stripeConfigured() && Boolean(introCouponId()) && introOfferOpen(now)
-}
-
-/**
- * Kontrollerar att kupongen motsvarar erbjudandet som Zoltra visar: giltig, procentrabatt enligt INTRO_OFFER,
- * "repeating" i exakt så många månader, och inte begränsad till vissa produkter (rabatten ska följa med vid byte
- * mellan Pro och Premium). Returnerar en beskrivning av avvikelsen, eller null om kupongen stämmer.
- */
-export function introCouponMismatch(coupon: Stripe.Coupon): string | null {
-  if (!coupon.valid) return 'kupongen är inte giltig'
-  if (coupon.amount_off != null || coupon.percent_off !== INTRO_OFFER.percentOff) return `rabatten är inte ${INTRO_OFFER.percentOff} %`
-  if (coupon.duration !== 'repeating' || coupon.duration_in_months !== INTRO_OFFER.months) return `kupongen gäller inte exakt ${INTRO_OFFER.months} månader`
-  if (coupon.applies_to?.products?.length) return 'kupongen är begränsad till vissa produkter'
-  return null
-}
-
-export class IntroCouponError extends Error {}
-
-const verifiedCoupons = new Map<string, number>()
-
-/** Hämtar och kontrollerar kupongen i Stripe (cachas 10 minuter). Kastar IntroCouponError vid avvikelse. */
-export async function assertIntroCoupon(stripe: Stripe, couponId: string): Promise<void> {
-  const cachedAt = verifiedCoupons.get(couponId)
-  if (cachedAt && Date.now() - cachedAt < 10 * 60 * 1000) return
-  const problem = introCouponMismatch(await stripe.coupons.retrieve(couponId, { expand: ['applies_to'] }))
-  if (problem) throw new IntroCouponError(`Introduktionskupongen: ${problem}`)
-  verifiedCoupons.set(couponId, Date.now())
-}
 
 /** Teknisk logg för Stripe-fel utan nycklar eller kortuppgifter (typ, kod, meddelande och request-id). */
 export function logStripeError(context: string, err: unknown): void {

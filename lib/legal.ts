@@ -3,7 +3,7 @@
 export const LEGAL_VERSIONS = {
   villkor: '2026-11-02',
   integritet: '2026-12-05',
-  abonnemangsvillkor: '2026-12-19',
+  abonnemangsvillkor: '2026-12-21',
 } as const
 
 export type LegalDocument = keyof typeof LEGAL_VERSIONS

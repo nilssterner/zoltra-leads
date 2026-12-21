@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import LegalLayout, { Section } from '@/components/LegalLayout'
 import { PLANS, CREDIT_COSTS } from '@/lib/plans'
-import { priceInclVat, formatSek, introPrice, INTRO_OFFER, INTRO_OFFER_LAST_DAY } from '@/lib/pricing'
+import { priceInclVat, formatSek } from '@/lib/pricing'
 
 export const metadata: Metadata = { title: 'Abonnemangsvillkor | Zoltra Leads' }
 
@@ -47,29 +47,13 @@ export default function AbonnemangsvillkorPage() {
         <p>Varje abonnemang gäller en användare. Läs mer om personlig licens i <Link href="/villkor">användarvillkoren</Link>.</p>
       </Section>
 
-      <Section title="Introduktionserbjudande">
-        <p>När Zoltra erbjuder ett introduktionspris visas det på prissidan, före betalningen och i Stripes betalningsformulär. Då gäller följande:</p>
-        <ul>
-          <li>
-            Erbjudandet ger {INTRO_OFFER.percentOff} % rabatt på ordinarie pris under de {INTRO_OFFER.months} första kalendermånaderna från
-            abonnemangsstart: {pro.name} {formatSek(introPrice(pro.price))} kr/mån exklusive moms ({formatSek(priceInclVat(introPrice(pro.price)))} kr
-            inklusive 25 % moms) och {premium.name} {formatSek(introPrice(premium.price))} kr/mån exklusive moms
-            ({formatSek(priceInclVat(introPrice(premium.price)))} kr inklusive 25 % moms).
-            Därefter gäller ordinarie pris automatiskt.
-          </li>
-          <li>
-            Erbjudandet gäller abonnemang som tecknas senast den {INTRO_OFFER_LAST_DAY} (svensk tid), det vill säga där betalningen
-            i Stripes betalningsformulär är genomförd före den 1 mars 2027 kl. 00.00. Under den sista halvtimmen före gränsen kan en ny
-            betalning bara startas till ordinarie pris. Abonnemang som tecknas från och med den 1 mars 2027 kostar ordinarie pris.
-            Kunder som redan har fått introduktionspriset behåller det under sina {INTRO_OFFER.months} månader.
-          </li>
-          <li>Erbjudandet gäller endast nya betalande kunder och en gång per kund. Det gäller inte om du tidigare har haft en betald plan eller om erbjudandet redan har använts för samma e-postadress, även med ett konto som har raderats.</li>
-          <li>Krediter och sökgränser är desamma som till ordinarie pris.</li>
-          <li>Under rabattperioden kan du inte byta mellan {pro.name} och {premium.name}. Efter rabattperioden kan du byta plan som vanligt.</li>
-          <li>Vill du återuppta ett uppsagt abonnemang under rabattperioden kontaktar du oss på nils@zoltra.se.</li>
-          <li>Rabattperioden förlängs inte och börjar inte om vid uppsägning, återaktivering eller nytt abonnemang.</li>
-          <li>Erbjudandet kan inte kombineras med andra rabatter.</li>
-        </ul>
+      <Section title="Rabatter">
+        <p>
+          Zoltra erbjuder inga rabatter eller rabattkoder på betalplanerna. Det tidigare introduktionserbjudandet har upphört och
+          gäller inte för nya abonnemang. Ett abonnemang som redan har tecknats med introduktionspris behåller rabatten under den
+          rabattperiod som gällde när det tecknades. Därefter gäller ordinarie pris automatiskt.
+        </p>
+        {/* JURIST: bedöm om stycket om tidigare tecknade introduktionsabonnemang behövs (inga köp i Stripe Live med rabatt). */}
       </Section>
 
       <Section title="Krediter">

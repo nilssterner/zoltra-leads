@@ -4,14 +4,10 @@ import { queryOne } from '@/lib/db'
 import { enforceRateLimit } from '@/lib/rateLimit'
 import { serviceUnavailable } from '@/lib/usage'
 import { LEGAL_VERSIONS } from '@/lib/legal'
-import { getStripe, isPaidPlanId, paidPlanAvailable, stripeUserAllowed, priceIdFor, taxRateId, appBaseUrl, assertPriceMatches, assertTaxRate, PriceMismatchError, logStripeError, introCouponId, introOfferConfigured, assertIntroCoupon, IntroCouponError } from '@/lib/billing/config'
-import { introOfferEligible, reserveIntroOffer } from '@/lib/billing/introOffer'
+import { getStripe, isPaidPlanId, paidPlanAvailable, stripeUserAllowed, priceIdFor, taxRateId, appBaseUrl, assertPriceMatches, assertTaxRate, PriceMismatchError, logStripeError } from '@/lib/billing/config'
 import { acquireInflight, releaseInflight } from '@/lib/costCaps'
 import { PLANS } from '@/lib/plans'
-import { INTRO_OFFER, INTRO_OFFER_ENDS_AT, introPrice, formatSek } from '@/lib/pricing'
-import { nowMs } from '@/lib/clock'
-
-const DAY_MS = 24 * 60 * 60 * 1000
+import { formatSek } from '@/lib/pricing'
 
 // Startar Stripe Checkout (testläge) för ett personligt månadsabonnemang.
 // Planen aktiveras ALDRIG här eller via returadressen – bara av verifierade webhooks.
@@ -57,26 +53,22 @@ export async function POST(req: NextRequest) {
     return serviceUnavailable()
   }
   try {
-    // Priset köprutan visade: med introduktionsrabatt (true) eller ordinarie pris (false). Saknas: kontrolleras inte.
-    const expectIntro = typeof body.expectIntro === 'boolean' ? body.expectIntro : null
-    return await createCheckout(stripe, userId, planId, priceId, customerType, expectIntro)
+    // Introduktionserbjudandet har upphört: en köpruta som fortfarande visar introduktionspriset får se ordinarie pris
+    if (body.expectIntro === true) return priceChanged(planId)
+    return await createCheckout(stripe, userId, planId, priceId, customerType)
   } finally {
     await releaseInflight(lockKey)
   }
 }
 
 /** Köprutan visade ett annat pris än det som gäller nu: kunden får se rätt pris innan Checkout öppnas. */
-function priceChanged(planId: 'pro' | 'pro_max', intro: boolean) {
-  const plan = PLANS[planId]
-  const error = intro
-    ? `Introduktionspriset gäller för ditt konto: ${formatSek(introPrice(plan.price))} kr/mån de ${INTRO_OFFER.months} första månaderna, därefter ${formatSek(plan.price)} kr/mån. Kontrollera priset och fortsätt.`
-    : `Introduktionspriset gäller inte längre. Priset är ordinarie ${formatSek(plan.price)} kr/mån. Kontrollera priset och fortsätt.`
-  return NextResponse.json({ error, code: 'price_changed', introOffer: intro }, { status: 409 })
+function priceChanged(planId: 'pro' | 'pro_max') {
+  const error = `Introduktionspriset gäller inte längre. Priset är ordinarie ${formatSek(PLANS[planId].price)} kr/mån exkl. moms. Kontrollera priset och fortsätt.`
+  return NextResponse.json({ error, code: 'price_changed', introOffer: false }, { status: 409 })
 }
 
 async function createCheckout(
-  stripe: NonNullable<ReturnType<typeof getStripe>>, userId: string, planId: 'pro' | 'pro_max', priceId: string, customerType: 'foretag',
-  expectIntro: boolean | null
+  stripe: NonNullable<ReturnType<typeof getStripe>>, userId: string, planId: 'pro' | 'pro_max', priceId: string, customerType: 'foretag'
 ) {
   try {
     // Säljer aldrig till ett annat pris än det Zoltra visar, och lägger bara på den svenska momsen en gång
@@ -99,26 +91,6 @@ async function createCheckout(
       return NextResponse.json({ error: 'Du har redan ett abonnemang. Ändra det under Hantera abonnemang.' }, { status: 409 })
     }
 
-    // Introduktionserbjudandet: bara för behöriga konton, bara medan kampanjen pågår (till 32 minuter före slutet,
-    // se INTRO_CHECKOUT_MIN_MS) och bara med en kontrollerad kupong. Kan kupongen inte bekräftas startas ingen
-    // Checkout alls (kunden har fått erbjudandet visat och ska inte betala ett annat pris).
-    const now = nowMs()
-    const couponId = introOfferConfigured(now) ? introCouponId() : null
-    let intro = false
-    if (couponId && await introOfferEligible(userId, sub.email)) {
-      try {
-        await assertIntroCoupon(stripe, couponId)
-      } catch (err) {
-        if (err instanceof IntroCouponError) console.error('[zoltra] Introduktionskupongen stämmer inte med erbjudandet:', err.message)
-        else logStripeError('Introduktionskupongen kunde inte hämtas', err)
-        return NextResponse.json({ error: 'Betalningen kan inte startas just nu eftersom introduktionspriset inte kunde bekräftas. Försök igen senare eller kontakta nils@zoltra.se.' }, { status: 503 })
-      }
-      intro = await reserveIntroOffer(userId, sub.email)
-    }
-    // T.ex. kampanjen tog slut eller adressen användes av ett annat konto medan köprutan var öppen
-    if (expectIntro !== null && expectIntro !== intro) return priceChanged(planId, intro)
-    const introFlag = intro ? '1' : '0'
-
     // En Stripe-kund per konto (idempotensnyckeln skyddar mot samtidiga förfrågningar)
     let customerId = sub.stripe_customer_id
     if (!customerId) {
@@ -138,7 +110,8 @@ async function createCheckout(
     // andra avslutas innan en ny skapas. Kan en inte avslutas (t.ex. betalas den just nu) skapas ingen ny.
     const open = await stripe.checkout.sessions.list({ customer: customerId, status: 'open', limit: 10 })
     for (const s of open.data) {
-      if (s.metadata?.planId === planId && s.metadata?.customerType === customerType && (s.metadata?.introOffer ?? '0') === introFlag && s.url) {
+      // En öppen session från tiden med introduktionserbjudandet (med rabatt) återanvänds aldrig
+      if (s.metadata?.planId === planId && s.metadata?.customerType === customerType && s.metadata?.introOffer !== '1' && s.url) {
         return NextResponse.json({ url: s.url })
       }
       await stripe.checkout.sessions.expire(s.id)
@@ -146,22 +119,17 @@ async function createCheckout(
 
     const base = appBaseUrl()
     // Samma val inom samma minut ger samma Checkout-session (skydd mot dubbla anrop)
-    const idempotencyKey = `zoltra-checkout-${userId}-${planId}-${customerType}-${introFlag}-${Math.floor(Date.now() / 60_000)}`
+    const idempotencyKey = `zoltra-checkout-${userId}-${planId}-${customerType}-0-${Math.floor(Date.now() / 60_000)}`
     const session = await stripe.checkout.sessions.create({
       mode: 'subscription',
       customer: customerId,
       client_reference_id: userId,
       line_items: [{ price: priceId, quantity: 1 }],
-      metadata: { userId, planId, customerType, introOffer: introFlag },
+      metadata: { userId, planId, customerType },
       // Pris exklusive moms + fast svensk moms 25 % (STRIPE_TAX_RATE_SE) på abonnemanget: gäller alla dess fakturor,
       // även efter planbyte i kundportalen (radens pris byts, abonnemangets momssats ligger kvar)
-      subscription_data: { metadata: { userId, planId, introOffer: introFlag }, default_tax_rates: [taxRateId()!] },
-      // Rabatten läggs på av servern; kunden kan inte ange egna rabattkoder
-      ...(intro && couponId ? {
-        discounts: [{ coupon: couponId }],
-        // Kan inte slutföras efter kampanjens slut (Stripe tillåter 30 minuter till 24 timmar; standard är 24 timmar)
-        ...(INTRO_OFFER_ENDS_AT.getTime() - now < DAY_MS ? { expires_at: Math.floor(INTRO_OFFER_ENDS_AT.getTime() / 1000) } : {}),
-      } : {}),
+      subscription_data: { metadata: { userId, planId }, default_tax_rates: [taxRateId()!] },
+      // Inga rabatter: varken kuponger eller rabattkoder (allow_promotion_codes sätts inte)
       locale: 'sv',
       success_url: `${base}/?betalning=klar`,
       cancel_url: `${base}/?betalning=avbruten#pris`,

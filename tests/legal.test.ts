@@ -31,7 +31,7 @@ test('alla juridiska sidor renderas utan interna markeringar eller påhittade up
 })
 
 test('varje juridisk sida visar sitt eget uppdateringsdatum', () => {
-  const expected = { Integritet: '5 december 2026', Villkor: '5 december 2026', Abonnemangsvillkor: '19 december 2026', Cookies: '1 november 2026', Kontakt: '5 december 2026' }
+  const expected = { Integritet: '5 december 2026', Villkor: '5 december 2026', Abonnemangsvillkor: '21 december 2026', Cookies: '1 november 2026', Kontakt: '5 december 2026' }
   for (const [name, Page] of Object.entries(PAGES)) {
     const t = text(render(Page))
     assert.match(t, new RegExp(`Senast uppdaterad ${expected[name as keyof typeof expected]}`), name)
@@ -68,7 +68,7 @@ test('abonnemangsvillkor: endast svenska företag, priser exkl. moms, förnyelse
   assert.match(t, /Premium: 1 499 kr\/mån exklusive moms \(1 873,75 kr inklusive 25 % moms\)/)
   assert.match(t, /rättigheter du har som konsument enligt tvingande lag/, 'befintliga konsumentabonnemang påverkas inte')
   assert.match(t, /förs inte över till nästa period/)
-  // Avtalspart, kontroll av köp, återbetalning och tvist, start och introduktionspris exklusive moms
+  // Avtalspart, kontroll av köp, återbetalning och tvist, start
   assert.match(t, /Zoltra Handelsbolag, organisationsnummer 969804-6092, momsregistreringsnummer SE969804609201, Siguldagatan, 521 40 Falköping, Sverige/)
   assert.match(t, /Under kontrollen är betalplanen tillfälligt inte aktiv och Free gäller/)
   assert.match(t, /Vårt mål är att lämna besked inom två arbetsdagar\. Det är inte en garanterad tidsfrist/)
@@ -79,13 +79,10 @@ test('abonnemangsvillkor: endast svenska företag, priser exkl. moms, förnyelse
   assert.match(t, /kan inget konto spärras eller meddelas automatiskt\. Ärendet hanteras manuellt/)
   assert.match(t, /Om en betalning för ditt aktuella abonnemang återbetalas helt/)
   assert.match(t, /utan att en annan aktiv betalplan pausas automatiskt/)
-  // Introduktionsrabatt: inget planbyte under rabattperioden, återupptagning via supporten, ingen ny rabattperiod
-  assert.match(t, /Under rabattperioden kan du inte byta mellan Pro och Premium\. Efter rabattperioden kan du byta plan som vanligt/)
-  assert.match(t, /återuppta ett uppsagt abonnemang under rabattperioden kontaktar du oss på nils@zoltra\.se/)
-  assert.match(t, /Rabattperioden förlängs inte och börjar inte om vid uppsägning, återaktivering eller nytt abonnemang/)
-  assert.ok(!/gäller rabatten för den nya planen/.test(t), 'inget löfte om planbyte under rabattperioden')
+  // Introduktionserbjudandet har upphört: inga rabatter för nya abonnemang, inga introduktionspriser eller spärrar
+  assert.match(t, /Zoltra erbjuder inga rabatter eller rabattkoder på betalplanerna\. Det tidigare introduktionserbjudandet har upphört och gäller inte för nya abonnemang/)
+  assert.ok(!/719,20|1 199,20|28 februari 2027|Under rabattperioden kan du inte byta|kontaktar du oss på nils@zoltra\.se/.test(t), 'inga introduktionspriser, kampanjdatum eller spärrar')
   assert.match(t, /Abonnemanget börjar gälla när betalningen är bekräftad/)
-  assert.match(t, /Pro 719,20 kr\/mån exklusive moms \(899 kr inklusive 25 % moms\) och Premium 1 199,20 kr\/mån exklusive moms \(1 499 kr inklusive 25 % moms\)/)
   assert.ok(!/kan sägas upp av oss och återbetalas/.test(t), 'gammal formulering borttagen')
   assert.ok(!/JURIST/.test(t), 'granskningsmarkeringar syns inte på sidan')
   assert.match(t, /Utkast\. Texten granskas juridiskt/)
@@ -139,7 +136,7 @@ test('juridiska versioner: ändrad villkorstext kräver höjd version i lib/lega
   const recorded = {
     villkor: ['app/villkor/page.tsx', '2026-11-02', 'bf4392a44ff63a2c'],
     integritet: ['app/integritet/page.tsx', '2026-12-05', '300f2bdcfd147ac7'],
-    abonnemangsvillkor: ['app/abonnemangsvillkor/page.tsx', '2026-12-19', '47226eb037a01785'],
+    abonnemangsvillkor: ['app/abonnemangsvillkor/page.tsx', '2026-12-21', 'bd64ba4af0cd1ce2'],
   } as const
   for (const [doc, [file, version, digest]] of Object.entries(recorded)) {
     assert.deepEqual([LEGAL_VERSIONS[doc as keyof typeof LEGAL_VERSIONS], hash(file)], [version, digest],

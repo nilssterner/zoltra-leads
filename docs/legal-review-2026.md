@@ -19,7 +19,7 @@ Zoltra Leads är en svensk B2B-SaaS-tjänst för att hitta potentiella kunder.
 - **Abonnemang.**
   - Gratisplanen heter Free. Betalplanerna Pro och Premium är månadsabonnemang via Stripe och säljs endast till svenska företag.
   - Priserna anges exklusive moms, och svensk moms på 25 % läggs till.
-  - Introduktionspriset ger 20 % rabatt de två första månaderna.
+  - Inga rabatter. Ett tidigare introduktionserbjudande (20 % de två första månaderna) har upphört 2026-12-21 och gäller inte nya abonnemang.
 
 ## 2. Företagsuppgifter och dokument
 
@@ -35,7 +35,7 @@ Zoltra Leads är en svensk B2B-SaaS-tjänst för att hitta potentiella kunder.
 |---|---|---|
 | Användarvillkor | `/villkor` | 2026-11-02 / 5 december 2026 |
 | Integritetspolicy | `/integritet` | 2026-12-05 / 5 december 2026 |
-| Abonnemangsvillkor | `/abonnemangsvillkor` | 2026-12-05 / 5 december 2026 |
+| Abonnemangsvillkor | `/abonnemangsvillkor` | 2026-12-21 / 21 december 2026 |
 | Cookies | `/cookies` | – / 1 november 2026 |
 | Kontakt | `/kontakt` | – / 5 december 2026 |
 
@@ -180,7 +180,7 @@ Zoltra Leads är en svensk B2B-SaaS-tjänst för att hitta potentiella kunder.
 - **Förutsättning.** Kontot kan inte raderas så länge ett betalt abonnemang löper utan att vara uppsagt.
 - **Det som raderas.** Raderingen sker direkt i en transaktion. Den omfattar konto, sessioner, profil, sökningar, historik, leads, krediter, abonnemangsrad och godkännanden.
 - **Det som sparas utan koppling till kontot:**
-  - ett HMAC-hashvärde av e-postadressen, som skydd mot flera gratiskonton och mot att introduktionserbjudandet utnyttjas igen;
+  - ett HMAC-hashvärde av e-postadressen, som skydd mot flera gratiskonton och, för köp gjorda medan introduktionserbjudandet gällde, mot att det utnyttjades igen;
   - granskningsärenden med typ, belopp, valuta, beslut och Stripes id för händelse och abonnemang. Kontokopplingen sätts till NULL;
   - auditloggen, som bara innehåller administratörens id, åtgärd, ärendenummer och tidpunkt.
 - **Hos Stripe** tar Zoltra inte bort kunduppgifterna. Via Stripes id kan uppgifterna i granskningsärendena fortfarande kopplas till en person, och de kan därför utgöra personuppgifter (se B1).

@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import HeaderQuota from '@/components/HeaderQuota'
 import { PLANS, PlanId } from '@/lib/plans'
-import { formatSek, introPrice } from '@/lib/pricing'
+import { formatSek } from '@/lib/pricing'
 import { UserQuota } from '@/lib/quota'
 import { BillingStatus, fetchBillingStatus } from '@/lib/billing/types'
 
@@ -73,14 +73,6 @@ export default function AbonnemangPage() {
   const activePlan = PLANS[(sub?.activePlanId ?? 'free') as PlanId] ?? PLANS.free
   const isPremium = stripePlan?.id === 'pro_max'
   const otherPlan = isPremium ? PLANS.pro : PLANS.pro_max
-  // Under introduktionsrabatten visas inga planbyten. Servern avgör det mot Stripe (planChangeLocked) och spärrar
-  // även i /api/billing/portal; detta är bara visningen.
-  const introLocked = Boolean(sub?.planChangeLocked)
-  const introLockNote = !introLocked ? ''
-    : sub!.introEndsAt
-      ? `Planbyte är inte möjligt medan introduktionsrabatten gäller (till ${date(sub!.introEndsAt)}). Därefter kan du byta plan som vanligt.`
-      : 'Planbyte är inte möjligt medan introduktionsrabatten gäller. Därefter kan du byta plan som vanligt.'
-  const resumeNote = 'Vill du återuppta ett uppsagt abonnemang under rabattperioden behöver du kontakta supporten på nils@zoltra.se.'
 
   const badge = !sub?.status ? null
     : sub.paymentFailed || sub.status === 'past_due' || sub.status === 'unpaid'
@@ -135,11 +127,6 @@ export default function AbonnemangPage() {
                         {formatSek(stripePlan!.price)} kr/mån exkl. moms
                         {!sub!.cancelAtPeriodEnd && sub!.currentPeriodEnd ? ` · förnyas ${date(sub!.currentPeriodEnd)}` : ''}
                       </p>
-                      {sub!.introEndsAt && (
-                        <p className="text-sm text-accent-700 mt-1">
-                          Introduktionspris {formatSek(introPrice(stripePlan!.price))} kr/mån exkl. moms till {date(sub!.introEndsAt)}. Därefter ordinarie pris, {formatSek(stripePlan!.price)} kr/mån exkl. moms, automatiskt.
-                        </p>
-                      )}
                     </>
                   ) : (
                     <p className="text-sm text-slate-600 mt-1">Free – {PLANS.free.limits.credits} engångskrediter och {PLANS.free.limits.leadSearches} leadsökningar.</p>
@@ -158,11 +145,7 @@ export default function AbonnemangPage() {
 
               {/* Höger: åtgärder – en primär blå knapp och en sekundär */}
               <div className="flex flex-col gap-2 sm:min-w-[15rem]">
-                {hasSubscription && sub!.cancelAtPeriodEnd && introLocked ? (
-                  <p className="text-xs text-slate-500">
-                    {introLockNote} {resumeNote}
-                  </p>
-                ) : hasSubscription && sub!.cancelAtPeriodEnd ? (
+                {hasSubscription && sub!.cancelAtPeriodEnd ? (
                   <>
                     {/* Uppsagt: att återuppta samma plan är det mest relevanta (ett planbyte tar också bort uppsägningen) */}
                     <button
@@ -179,16 +162,6 @@ export default function AbonnemangPage() {
                       {busy === 'change' ? 'Öppnar…' : `Byt till ${otherPlan.name}`}
                     </button>
                   </>
-                ) : hasSubscription && introLocked ? (
-                  <>
-                    <p className="text-xs text-slate-500">{introLockNote}</p>
-                    <button
-                      type="button" onClick={() => open('manage')} disabled={busy !== null}
-                      className="w-full px-5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 font-semibold text-sm hover:bg-slate-50 disabled:opacity-60 transition-colors"
-                    >
-                      {busy === 'manage' ? 'Öppnar…' : 'Ändra betalningsmetod'}
-                    </button>
-                  </>
                 ) : hasSubscription ? (
                   <>
                     <button
@@ -198,8 +171,7 @@ export default function AbonnemangPage() {
                       {busy === 'change' ? 'Öppnar…' : isPremium ? 'Nedgradera abonnemang' : 'Uppgradera abonnemang'}
                     </button>
                     <p className="text-xs text-slate-500 text-center -mt-0.5">
-                      Till {otherPlan.name}, {formatSek(otherPlan.price)} kr/mån · {otherPlan.limits.credits.toLocaleString('sv-SE')} krediter
-                      {sub!.introEndsAt ? ` (introduktionspris ${formatSek(introPrice(otherPlan.price))} kr/mån exkl. moms till ${date(sub!.introEndsAt)})` : ''}
+                      Till {otherPlan.name}, {formatSek(otherPlan.price)} kr/mån exkl. moms · {otherPlan.limits.credits.toLocaleString('sv-SE')} krediter
                     </p>
                     <button
                       type="button" onClick={() => open('manage')} disabled={busy !== null}
@@ -220,12 +192,10 @@ export default function AbonnemangPage() {
                   {isPremium
                     ? 'Byte till Pro börjar gälla vid nästa faktureringsperiod. Premiums förmåner gäller till periodens slut, och ingen mellanskillnad krediteras.'
                     : 'Byte till Premium gäller när den proportionerade mellanskillnaden för resten av perioden har betalats, vilket sker direkt. Redan använd kvot räknas av.'}
-                  {' Planbyte är inte möjligt medan introduktionsrabatten gäller. När rabattperioden är slut kan du byta plan som vanligt.'}
-                  {introLocked && ` ${resumeNote}`}
                 </p>
                 {sub!.cancelAtPeriodEnd ? (
                   <button type="button" onClick={() => open('manage')} disabled={busy !== null} className="text-sm font-medium text-slate-500 hover:text-slate-800 whitespace-nowrap">
-                    {introLocked ? 'Ändra betalningsmetod' : 'Betalning och kvitton'}
+                    Betalning och kvitton
                   </button>
                 ) : (
                   <button type="button" onClick={() => open('cancel')} disabled={busy !== null} className="text-sm font-medium text-slate-500 hover:text-red-700 whitespace-nowrap transition-colors">
