@@ -1,4 +1,5 @@
 import { fetchCalls, mockFetch, resetFetchCalls, sentEmails, emailControl } from './setup'
+import Stripe from 'stripe'
 import { test, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createElement } from 'react'
@@ -179,9 +180,11 @@ const invoice = (subId: string, customer: string, end: number, lines = [line(ENV
   lines: { data: lines },
 })
 
+const SIGNER = new Stripe('sk_test_signer', { telemetry: false })
 async function send(evt: ReturnType<typeof event>, secret = ENV.STRIPE_WEBHOOK_SECRET) {
   const payload = JSON.stringify(evt)
-  const signature = config.getStripe()!.webhooks.generateTestHeaderString({ payload, secret })
+  // Signeras med en egen klient, så att signaturen inte beror på vilken nyckel servern accepterar
+  const signature = SIGNER.webhooks.generateTestHeaderString({ payload, secret })
   const res = await webhook(new NextRequest(`${BASE}/api/stripe/webhook`, {
     method: 'POST', headers: { 'stripe-signature': signature, 'content-type': 'application/json' }, body: payload,
   }))
@@ -218,6 +221,64 @@ test('endast testnycklar används lokalt; utan nycklar går inget att köpa', ()
   assert.equal(config.paidPlanAvailable('pro'), false)
   assert.equal(config.planForPrice('price_pro_test'), 'pro')
   assert.equal(config.planForPrice('price_okant'), null)
+})
+
+test('nyckelprefix: sk_/rk_ test utom i Vercel Production; sk_/rk_ live bara i Vercel Production med ZOLTRA_STRIPE_LIVE=1; pilotlistan gäller båda', () => {
+  const env = process.env as Record<string, string | undefined>
+  const saved = { NODE_ENV: env.NODE_ENV, VERCEL_ENV: env.VERCEL_ENV, ZOLTRA_STRIPE_LIVE: env.ZOLTRA_STRIPE_LIVE, KEY: env.STRIPE_SECRET_KEY, ALLOW: env.ZOLTRA_STRIPE_LIVE_ALLOWLIST }
+  const set = (mode: { node?: string; vercel?: string; live?: string }) => {
+    env.NODE_ENV = mode.node; env.VERCEL_ENV = mode.vercel; env.ZOLTRA_STRIPE_LIVE = mode.live
+    for (const [k, v] of Object.entries({ NODE_ENV: mode.node, VERCEL_ENV: mode.vercel, ZOLTRA_STRIPE_LIVE: mode.live })) if (v === undefined) delete env[k]
+  }
+  const usable = (key: string) => { env.STRIPE_SECRET_KEY = key; return config.getStripe() !== null && config.stripeConfigured() }
+  const MODES = {
+    lokalt: { node: 'test' },
+    'Preview med LIVE=1': { node: 'production', vercel: 'preview', live: '1' },
+    'Production utan LIVE': { node: 'production', vercel: 'production' },
+    'Production med LIVE=2': { node: 'production', vercel: 'production', live: '2' },
+    'Production med LIVE=1': { node: 'production', vercel: 'production', live: '1' },
+  }
+  try {
+    for (const [name, mode] of Object.entries(MODES)) {
+      set(mode)
+      const live = name === 'Production med LIVE=1'
+      const production = name.startsWith('Production')
+      assert.equal(config.liveModeAllowed(), live, name)
+      assert.equal(config.productionDeployment(), production, name)
+      // Testnycklar aldrig i Vercel Production, oavsett ZOLTRA_STRIPE_LIVE
+      assert.equal(usable('sk_test_x'), !production, `sk_test_ i ${name}`)
+      assert.equal(usable('rk_test_x'), !production, `rk_test_ i ${name}`)
+      assert.equal(usable('sk_live_x'), live, `sk_live_ i ${name}`)
+      assert.equal(usable('rk_live_x'), live, `rk_live_ i ${name}`)
+      // Andra prefix används aldrig
+      for (const key of ['pk_live_x', 'pk_test_x', 'rk_livex', 'sk_testx', 'xk_live_x', ' sk_live_x', '']) assert.equal(usable(key), false, `${JSON.stringify(key)} i ${name}`)
+    }
+
+    // Liveläge med begränsad nyckel: samma pilotlista som för sk_live_ – tom lista betyder att ingen får
+    set(MODES['Production med LIVE=1'])
+    for (const key of ['rk_live_x', 'sk_live_x']) {
+      env.STRIPE_SECRET_KEY = key
+      env.ZOLTRA_STRIPE_LIVE_ALLOWLIST = ''
+      assert.equal(config.stripeUserAllowed('user_ok'), false, `${key}: tom lista`)
+      delete env.ZOLTRA_STRIPE_LIVE_ALLOWLIST
+      assert.equal(config.stripeUserAllowed('user_ok'), false, `${key}: saknad lista`)
+      env.ZOLTRA_STRIPE_LIVE_ALLOWLIST = 'user_ok'
+      assert.equal(config.stripeUserAllowed('user_ok'), true, key)
+      assert.equal(config.stripeUserAllowed('user_annan'), false, key)
+      assert.equal(config.stripeUserAllowed(null), false, key)
+    }
+    // Preview: rk_live_ används inte och pilotlistan påverkar inget (testköp)
+    set(MODES['Preview med LIVE=1'])
+    env.STRIPE_SECRET_KEY = 'rk_live_x'
+    env.ZOLTRA_STRIPE_LIVE_ALLOWLIST = ''
+    assert.equal(config.getStripe(), null)
+    assert.equal(config.paidPlanAvailable('pro'), false)
+    assert.equal(config.stripeUserAllowed('user_ok'), true)
+  } finally {
+    set({ node: saved.NODE_ENV, vercel: saved.VERCEL_ENV, live: saved.ZOLTRA_STRIPE_LIVE })
+    env.STRIPE_SECRET_KEY = saved.KEY
+    if (saved.ALLOW === undefined) delete env.ZOLTRA_STRIPE_LIVE_ALLOWLIST; else env.ZOLTRA_STRIPE_LIVE_ALLOWLIST = saved.ALLOW
+  }
 })
 
 test('prissidan: köpknapp bara när planen är köpbar enligt servern', () => {
@@ -982,6 +1043,7 @@ test('synkronisering i liveläge: livehändelser tillämpas bara i produktion me
     env.VERCEL_ENV = 'preview'
     assert.equal((await syncStripeEvents(fakeStripe(upgrade()), now)).processed, 0, 'Preview med ZOLTRA_STRIPE_LIVE=1')
     env.VERCEL_ENV = 'production'
+    env.STRIPE_SECRET_KEY = 'sk_live_sync' // testnycklar används aldrig i Vercel Production
     env.ZOLTRA_STRIPE_LIVE_ALLOWLIST = await userId('stripe-livesync@example.se')
     const events = upgrade()
     assert.deepEqual(await syncStripeEvents(fakeStripe(events), now), { processed: 2, duplicate: 0, ignored: 0, retry_later: 0 })
@@ -989,6 +1051,7 @@ test('synkronisering i liveläge: livehändelser tillämpas bara i produktion me
     assert.equal((await syncStripeEvents(fakeStripe(events), now)).duplicate, 2, 'idempotent även i liveläge')
   } finally {
     env.NODE_ENV = originalNodeEnv
+    env.STRIPE_SECRET_KEY = ENV.STRIPE_SECRET_KEY
     delete env.ZOLTRA_STRIPE_LIVE
     delete env.VERCEL_ENV
     delete env.ZOLTRA_STRIPE_LIVE_ALLOWLIST
@@ -1174,8 +1237,9 @@ test('pilotfas i liveläge: bara tillåtna användare kan köpa, byta plan och f
       assert.equal((await plan('stripe-pilot-nej@example.se')).planId, 'pro')
     }
 
-    // Vercel Production i liveläge
+    // Vercel Production i liveläge (testnycklar används aldrig här; en begränsad live-nyckel)
     env.VERCEL_ENV = 'production'
+    env.STRIPE_SECRET_KEY = 'rk_live_pilot'
     assert.equal(config.liveModeAllowed(), true)
     // Nekad användare: ingen Checkout, ingen betalplan (inte heller via webhook-registrerat abonnemang), inget planbyte
     assert.equal((await checkout(noCookie, VALID_CHECKOUT)).status, 403)
@@ -1210,7 +1274,7 @@ test('pilotfas: live-abonnemang för användare utanför listan granskas en gån
   const env = process.env as Record<string, string | undefined>
   const originalNodeEnv = env.NODE_ENV
   try {
-    Object.assign(env, { NODE_ENV: 'production', VERCEL_ENV: 'production', ZOLTRA_STRIPE_LIVE: '1', ZOLTRA_STRIPE_LIVE_ALLOWLIST: 'annan-anvandare' })
+    Object.assign(env, { NODE_ENV: 'production', VERCEL_ENV: 'production', ZOLTRA_STRIPE_LIVE: '1', ZOLTRA_STRIPE_LIVE_ALLOWLIST: 'annan-anvandare', STRIPE_SECRET_KEY: 'sk_live_pilot' })
     await live(event('checkout.session.completed', { id: 'cs_pw', object: 'checkout.session', mode: 'subscription', customer_details: SWEDISH_BUYER, customer: 'cus_pw', subscription: 'sub_pw', client_reference_id: uid }))
     await live(event('customer.subscription.created', subscription({ id: 'sub_pw', customer: 'cus_pw', userId: uid })))
     await live(event('invoice.paid', invoice('sub_pw', 'cus_pw', now + 29 * DAY)))
@@ -1236,8 +1300,55 @@ test('pilotfas: live-abonnemang för användare utanför listan granskas en gån
     assert.equal(await reviews(), 1)
   } finally {
     env.NODE_ENV = originalNodeEnv
+    env.STRIPE_SECRET_KEY = ENV.STRIPE_SECRET_KEY
     for (const k of ['VERCEL_ENV', 'ZOLTRA_STRIPE_LIVE', 'ZOLTRA_STRIPE_LIVE_ALLOWLIST']) delete env[k]
   }
+})
+
+test('Vercel Production: testnycklar och testhändelser ger aldrig betalda förmåner, även med ZOLTRA_STRIPE_LIVE=1', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'stripe-prod-test@example.se')
+  const uid = await subscribe('stripe-prod-test@example.se', 'cus_pt', 'sub_pt')
+  assert.equal((await plan('stripe-prod-test@example.se')).planId, 'pro', 'betald plan lokalt (testläge)')
+  const env = process.env as Record<string, string | undefined>
+  const originalNodeEnv = env.NODE_ENV
+  const sync = load<typeof import('@/app/api/billing/sync/route')>('@/app/api/billing/sync/route').POST
+  try {
+    for (const live of [undefined, '1']) {
+      Object.assign(env, { NODE_ENV: 'production', VERCEL_ENV: 'production', ZOLTRA_STRIPE_LIVE_ALLOWLIST: uid })
+      if (live) env.ZOLTRA_STRIPE_LIVE = live; else delete env.ZOLTRA_STRIPE_LIVE
+      for (const key of ['sk_test_zoltra_dummy', 'rk_test_zoltra_dummy']) {
+        env.STRIPE_SECRET_KEY = key
+        const label = `${key} LIVE=${live}`
+        assert.equal(config.getStripe(), null, label)
+        // Ingen betalplan, inget köp, ingen portal, ingen webhook och ingen synkronisering
+        assert.equal((await plan('stripe-prod-test@example.se')).planId, 'free', label)
+        assert.deepEqual((await billingStatus(cookie)).available, { pro: false, pro_max: false }, label)
+        stripeRequests.length = 0
+        assert.equal((await checkout(cookie, VALID_CHECKOUT)).status, 503, label)
+        assert.equal((await load<typeof PortalRoute>('@/app/api/billing/portal/route').POST(request('/api/billing/portal', { body: { action: 'change' }, cookie }))).status, 503, label)
+        const upgrade = event('customer.subscription.updated', subscription({ id: 'sub_pt', customer: 'cus_pt', price: ENV.STRIPE_PRICE_PREMIUM }), now + 50)
+        assert.equal((await send(upgrade)).status, 503, label)
+        assert.deepEqual(await (await sync(request('/api/billing/sync', { method: 'POST', cookie }))).json(), { synced: false }, label)
+        assert.equal(stripeRequests.length, 0, `${label}: inga Stripe-anrop`)
+      }
+    }
+
+    // Live-nyckel i liveläge men en testhändelse (t.ex. webhookhemlighet från en testdestination): avvisas och hoppas över
+    Object.assign(env, { ZOLTRA_STRIPE_LIVE: '1', STRIPE_SECRET_KEY: 'rk_live_prod' })
+    const testEvent = event('invoice.paid', invoice('sub_pt', 'cus_pt', now + 60 * DAY, [line(ENV.STRIPE_PRICE_PREMIUM, 149900, now + 60 * DAY)]), now + 60)
+    const res = await send(testEvent)
+    assert.deepEqual([res.status, res.body.error], [400, 'Testhändelser tas inte emot här.'])
+    const { syncStripeEvents } = load<typeof import('@/lib/billing/sync')>('@/lib/billing/sync')
+    const fakeStripe = { events: { list: async function* () { yield testEvent } } } as never
+    assert.deepEqual(await syncStripeEvents(fakeStripe, now), { processed: 0, duplicate: 0, ignored: 0, retry_later: 0 })
+    const row = await db.query<{ paid_plan_id: string; plan_id: string }>('SELECT paid_plan_id, plan_id FROM subscriptions WHERE user_id = $1', [uid])
+    assert.deepEqual({ ...row.rows[0] }, { paid_plan_id: 'pro', plan_id: 'pro' }, 'testhändelsen tillämpades inte')
+  } finally {
+    env.NODE_ENV = originalNodeEnv
+    env.STRIPE_SECRET_KEY = ENV.STRIPE_SECRET_KEY
+    for (const k of ['VERCEL_ENV', 'ZOLTRA_STRIPE_LIVE', 'ZOLTRA_STRIPE_LIVE_ALLOWLIST']) delete env[k]
+  }
+  assert.equal((await plan('stripe-prod-test@example.se')).planId, 'pro', 'oförändrat lokalt')
 })
 
 // ─── Granskningsärenden: spärr, okopplade händelser, aviseringar och administration ───────────────────────

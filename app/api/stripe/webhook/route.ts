@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { waitUntil } from '@vercel/functions'
-import { getStripe, liveModeAllowed } from '@/lib/billing/config'
+import { getStripe, eventModeAllowed } from '@/lib/billing/config'
 import { processStripeEvent, RetryLaterError } from '@/lib/billing/webhook'
 import { processReviewNotifications } from '@/lib/billing/reviewNotify'
 
@@ -24,9 +24,10 @@ export async function POST(req: NextRequest) {
   }
 
   // Skydd mot oavsiktliga produktionsbetalningar: livehändelser tillämpas bara i produktion med ZOLTRA_STRIPE_LIVE=1
-  if (event.livemode && !liveModeAllowed()) {
-    console.error('[zoltra] Stripe-händelse i liveläge avvisad:', event.type)
-    return NextResponse.json({ error: 'Livehändelser tas inte emot här.' }, { status: 400 })
+  // och testhändelser tillämpas aldrig i Vercel Production
+  if (!eventModeAllowed(event.livemode)) {
+    console.error(`[zoltra] Stripe-händelse i ${event.livemode ? 'liveläge' : 'testläge'} avvisad:`, event.type)
+    return NextResponse.json({ error: event.livemode ? 'Livehändelser tas inte emot här.' : 'Testhändelser tas inte emot här.' }, { status: 400 })
   }
 
   try {

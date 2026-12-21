@@ -7,7 +7,7 @@ import type * as Config from '@/lib/billing/config'
 // Synkroniserar missade Stripe-händelser (TESTLÄGE) till den LOKALA utvecklingsdatabasen.
 //   npm run stripe:sync              händelser från de senaste 7 dygnen
 //   npm run stripe:sync -- --days 30
-// Kräver en sk_test_-nyckel i .env.local. Databasadressen är fast: produktion kan inte nås härifrån.
+// Kräver en testnyckel (sk_test_ eller rk_test_) i .env.local. Databasadressen är fast: produktion kan inte nås härifrån.
 
 const DEV_URL = 'postgres://zoltra:zoltra_local@127.0.0.1:54329/zoltra_dev?sslmode=disable'
 const root = path.resolve(__dirname, '..')
@@ -21,7 +21,7 @@ async function main() {
   const env = Object.fromEntries(fs.readFileSync(path.resolve(root, '..', '.env.local'), 'utf8').split('\n')
     .filter(l => /^[A-Z_]+=/.test(l)).map(l => { const i = l.indexOf('='); return [l.slice(0, i), l.slice(i + 1).trim().replace(/^["']|["']$/g, '')] }))
   for (const key of ['STRIPE_SECRET_KEY', 'STRIPE_PRICE_PRO', 'STRIPE_PRICE_PREMIUM']) process.env[key] = env[key]
-  if (!process.env.STRIPE_SECRET_KEY?.startsWith('sk_test_')) throw new Error('Avbryter: STRIPE_SECRET_KEY är inte en testnyckel')
+  if (!/^(sk|rk)_test_/.test(process.env.STRIPE_SECRET_KEY ?? '')) throw new Error('Avbryter: STRIPE_SECRET_KEY är inte en testnyckel')
   process.env.DATABASE_URL = DEV_URL
 
   // eslint-disable-next-line @typescript-eslint/no-require-imports

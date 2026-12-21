@@ -1,6 +1,6 @@
 import type Stripe from 'stripe'
 import { processStripeEvent, HANDLED_EVENT_TYPES, RetryLaterError, type EventResult } from '@/lib/billing/webhook'
-import { liveModeAllowed } from '@/lib/billing/config'
+import { eventModeAllowed } from '@/lib/billing/config'
 
 // Hämtar Stripe-händelser som webhooken inte tog emot (t.ex. när `stripe listen` inte körde) och tillämpar
 // dem med SAMMA logik som webhooken. Händelserna hämtas autentiserat från Stripes API och är därför äkta.
@@ -33,8 +33,8 @@ export async function syncStripeEvents(stripe: Stripe, sinceUnix: number): Promi
   events.sort((a, b) => a.created - b.created)
   const result = { processed: 0, duplicate: 0, ignored: 0, retry_later: 0 }
   for (const event of events) {
-    // Samma regel som webhooken: livehändelser bara i produktion med ZOLTRA_STRIPE_LIVE=1
-    if (event.livemode && !liveModeAllowed()) continue
+    // Samma regel som webhooken: livehändelser bara i produktion med ZOLTRA_STRIPE_LIVE=1, testhändelser aldrig där
+    if (!eventModeAllowed(event.livemode)) continue
     try {
       result[await processStripeEvent(event)]++
     } catch (err) {

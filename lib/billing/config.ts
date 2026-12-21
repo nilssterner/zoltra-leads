@@ -2,7 +2,8 @@ import Stripe from 'stripe'
 import { PLANS, type PlanId } from '@/lib/plans'
 
 // Stripe-konfiguration (endast server). Nycklar läses från miljön och skickas aldrig till klienten.
-//   STRIPE_SECRET_KEY        sk_test_… (lokalt och i test: ENDAST testnycklar)
+//   STRIPE_SECRET_KEY        sk_test_… eller begränsad rk_test_… (lokalt, test och Preview – aldrig i Vercel Production);
+//                            sk_live_…/rk_live_… bara i Vercel Production med ZOLTRA_STRIPE_LIVE=1 (liveModeAllowed)
 //   STRIPE_WEBHOOK_SECRET    whsec_…
 //   STRIPE_PRICE_PRO         price_… för Pro (899 kr/mån exkl. moms, tax_behavior exclusive); äldre pris-id efter komma
 //   STRIPE_PRICE_PREMIUM     price_… för Premium (1 499 kr/mån exkl. moms, tax_behavior exclusive)
@@ -20,11 +21,24 @@ export function isPaidPlanId(value: unknown): value is PaidPlanId {
   return value === 'pro' || value === 'pro_max'
 }
 
-/** Hemlig nyckel om den får användas: testnycklar alltid, live-nycklar bara när liveModeAllowed() (Vercel Production). */
+// Hemliga (sk_) och begränsade (rk_) nycklar behandlas lika: läget avgörs av _test_/_live_. Andra prefix (t.ex.
+// publicerbara pk_ eller okända) används aldrig.
+const TEST_KEY = /^(sk|rk)_test_/
+const LIVE_KEY = /^(sk|rk)_live_/
+
+/** Vercel Production (oavsett ZOLTRA_STRIPE_LIVE): här används aldrig testnycklar eller testhändelser. */
+export function productionDeployment(): boolean {
+  return process.env.VERCEL_ENV === 'production'
+}
+
+/**
+ * Nyckel om den får användas: testnycklar (sk_test_/rk_test_) utom i Vercel Production, live-nycklar
+ * (sk_live_/rk_live_) bara när liveModeAllowed(). Enda stället där nyckeln väljs – alla Stripe-anrop går via getStripe().
+ */
 function secretKey(): string | null {
   const key = process.env.STRIPE_SECRET_KEY ?? ''
-  if (key.startsWith('sk_test_')) return key
-  if (key.startsWith('sk_live_') && liveModeAllowed()) return key
+  if (TEST_KEY.test(key)) return productionDeployment() ? null : key
+  if (LIVE_KEY.test(key) && liveModeAllowed()) return key
   return null
 }
 
@@ -121,6 +135,14 @@ export function logStripeError(context: string, err: unknown): void {
  * Är liveläge tillåtet (live-nyckel och livehändelser)? Bara i Vercel Production med ZOLTRA_STRIPE_LIVE=1.
  * NODE_ENV är 'production' även i Vercel Preview, därför krävs VERCEL_ENV=production: Preview avvisar alltid liveläge.
  */
+/**
+ * Får en Stripe-händelse i detta läge tillämpas (webhook och synkronisering)? Livehändelser bara när liveModeAllowed(),
+ * testhändelser aldrig i Vercel Production – även om webhookhemligheten skulle höra till en testdestination.
+ */
+export function eventModeAllowed(livemode: boolean): boolean {
+  return livemode ? liveModeAllowed() : !productionDeployment()
+}
+
 export function liveModeAllowed(): boolean {
   return process.env.NODE_ENV === 'production' && process.env.VERCEL_ENV === 'production' && process.env.ZOLTRA_STRIPE_LIVE === '1'
 }
