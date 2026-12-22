@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getUserId } from '@/lib/db/session'
 import { deleteLeadSearch, getLeadSearch } from '@/lib/leadSearches'
 import { serviceUnavailable } from '@/lib/usage'
+import { logServerError } from '@/lib/log'
 
 // En egen sökning: öppnas utan krediter och utan nya anrop till SCB eller andra tjänster, eller raderas.
 // Andras sökningar, ogiltiga id och sökningar äldre än 30 dagar ger 404.
@@ -17,7 +18,8 @@ export async function GET(req: NextRequest, ctx: Ctx) {
   try {
     const search = await getLeadSearch(userId, id)
     return search ? NextResponse.json(search) : notFound()
-  } catch {
+  } catch (err) {
+    logServerError('/api/searches/[id]', err)
     return serviceUnavailable()
   }
 }
@@ -28,7 +30,8 @@ export async function DELETE(req: NextRequest, ctx: Ctx) {
   const { id } = await ctx.params
   try {
     return (await deleteLeadSearch(userId, id)) ? NextResponse.json({ ok: true }) : notFound()
-  } catch {
+  } catch (err) {
+    logServerError('/api/searches/[id]', err)
     return serviceUnavailable()
   }
 }

@@ -4,6 +4,7 @@ import { getUserId } from '@/lib/db/session'
 import { query, queryOne } from '@/lib/db'
 import { Sequence, SequenceEnrollment } from '@/lib/db/types'
 import { followUpPlanCheck, serviceUnavailable } from '@/lib/usage'
+import { logServerError } from '@/lib/log'
 
 type Ctx = { params: Promise<{ id: string }> }
 
@@ -59,7 +60,8 @@ export async function DELETE(req: NextRequest, ctx: Ctx) {
        WHERE id=$1 AND user_id=$2`,
       [enrollmentId, userId]
     )
-  } catch {
+  } catch (err) {
+    logServerError('/api/sequences/[id]/enroll', err)
     return serviceUnavailable()
   }
   return NextResponse.json({ ok: true })

@@ -227,3 +227,63 @@ Zoltra Leads är en svensk B2B-SaaS-tjänst för att hitta potentiella kunder.
 11. Hur ska villkorsändringar kommuniceras, och när ska versionen höjas (B3)?
 12. Uppfyller dataexporten rätten till tillgång och dataportabilitet (C1)?
 13. Kan utkastmarkeringen tas bort efter eventuella ändringar?
+
+## 7. Status 22 december 2026 och checklista inför lansering
+
+### Förändringar sedan underlaget skrevs (fakta)
+
+- **Introduktionserbjudandet har upphört** (2026-12-21). Nya köp får aldrig rabatt. Abonnemangsvillkoren har version
+  2026-12-21 med avsnittet "Rabatter" och en ny `JURIST`-kommentar om meningen om tidigare tecknade rabattabonnemang.
+- **Integritetspolicyn (2026-12-05) beskriver fortfarande erbjudandet** som om det gällde nya köp (punkterna
+  "Introduktionserbjudande", "För säkerhet och för att förhindra missbruk" och raderingspunkten om erbjudandet).
+  Uppgifterna (`intro_offer_claims`) finns kvar för köp som redan gjorts, så texten får inte bara strykas.
+- **Driftloggar** (`lib/log.ts`) är strukturerade och rensas från e-postadresser, nycklar och Stripe-id. Policyns
+  punkt om felloggar hos driftleverantören stämmer fortfarande, eftersom plattformens egna loggar kan innehålla
+  uppgifter från förfrågan.
+- **Gmail och Outlook** är avstängda i koden. Exporten innehåller fortfarande eventuella äldre kopplingar.
+- **Leadkälla:** policyn säger att Google Places bara gäller äldre leads. Det stämmer bara om `ZOLTRA_LEAD_SOURCE=scb`
+  i Production. **Ska verifieras i Vercel.**
+
+### Textförslag (kräver beslut och ny version av integritetspolicyn)
+
+> **Introduktionserbjudande (upphört):** erbjudandet gäller inte längre för nya abonnemang. För kunder som tecknade
+> ett abonnemang med introduktionspris sparas ett hashvärde av e-postadressen och tidpunkten då erbjudandet
+> utnyttjades, så att erbjudandet inte kunde användas mer än en gång.
+
+Säkerhetspunkten: ersätt "…hashvärdena som hindrar att gratiskrediter eller introduktionserbjudandet tas ut flera
+gånger" med "…hashvärdet som hindrar att gratiskrediter tas ut flera gånger, och för tidigare köp hashvärdet som
+hindrade att introduktionserbjudandet användes flera gånger".
+
+Om Production saknar sådana uppgifter (skrivskyddat räkneanrop av `intro_offer_claims`, kräver godkännande) kan
+punkterna i stället strykas helt.
+
+### SCB – tillstånd som ska verifieras skriftligt
+
+Se `docs/scb-integration.md`, "Måste verifieras manuellt". Kort:
+1. Visning, lagring (sökhistorik 30 dagar, sparade leads) och export för Zoltras användare i en kommersiell SaaS.
+2. Att uppgifter om företag skickas till Anthropic för mejlförslag (koden skickar i dag inga SCB-uppgifter dit).
+3. Krav på källhänvisning (visas i dag) och licensen för API-datan.
+4. Om API-nyckeln får användas av en server som betjänar många användare.
+5. Reklamspärrens innebörd för en prospekteringstjänst.
+Det muntliga godkännandet (2026-11-05) är inte skriftligt och räcker inte som underlag.
+
+### Prioriterad checklista
+
+**Blockerar lansering – kräver beslut av jurist eller ansvarig person**
+1. Rättslig grund och lagringstider för köpkontroll, granskningsärenden, aviseringar och auditlogg (A1, A2).
+2. Biträdesavtal och överföringsmekanism för Anthropic, Stripe, Vercel, Neon och Resend (A3).
+3. SCB:s villkor och skriftligt tillstånd (A6, ovan).
+4. Kontaktpersoner: informationsskyldighet, rättslig grund, ansvarsfördelning, marknadsföringsregler (A7).
+5. Ångerrätt, återbetalning och tvist (A4, A5).
+6. Företagets adress (A8).
+7. Ny version av integritetspolicyn för introduktionserbjudandet (textförslag ovan).
+
+**Bör avgöras före lansering**
+8. Stripe-id efter kontoradering (B1), godkännande av integritetspolicyn (B2), villkorsändringar (B3).
+9. Om meningen om tidigare rabattabonnemang i abonnemangsvillkoren behövs (ny `JURIST`-kommentar).
+
+**Kan implementeras efter beslut**
+- Lagringstider: migrering 29 med rensning av granskningsärenden och auditlogg (triggern tillåter i dag ingen radering).
+- Ny version och text i integritetspolicyn, abonnemangsvillkoren och användarvillkoren, med nya hashar i testerna.
+- Nytt godkännandeflöde för befintliga användare om B3 kräver det.
+- Borttagning av `LEGAL_DRAFT` och `JURIST`-kommentarerna när granskningen är klar.

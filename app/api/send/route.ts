@@ -5,6 +5,7 @@ import { queryOne, query } from '@/lib/db'
 import { ConnectedAccount } from '@/lib/db/types'
 import { sendMail } from '@/lib/mail/sender'
 import { getUserPlan, reserveUsage, refundUsage, serviceUnavailable, UserPlan, QuotaResult } from '@/lib/usage'
+import { logServerError } from '@/lib/log'
 
 export async function POST(req: NextRequest) {
   if (!MAIL_INTEGRATIONS_ENABLED) return mailIntegrationsDisabled()
@@ -14,7 +15,8 @@ export async function POST(req: NextRequest) {
   let userPlan: UserPlan
   try {
     userPlan = await getUserPlan(userId)
-  } catch {
+  } catch (err) {
+    logServerError('/api/send', err)
     return serviceUnavailable()
   }
   const { plan } = userPlan
@@ -51,7 +53,8 @@ export async function POST(req: NextRequest) {
   let consumed: QuotaResult
   try {
     consumed = await reserveUsage(userId, 'send', userPlan)
-  } catch {
+  } catch (err) {
+    logServerError('/api/send', err)
     return serviceUnavailable()
   }
   if (!consumed.ok) return NextResponse.json({ error: consumed.error }, { status: 402 })

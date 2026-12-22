@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import AuthModal from '@/components/AuthModal'
 import AccountModal from '@/components/AccountModal'
 import CheckoutPanel from '@/components/CheckoutPanel'
+import ConfirmDeleteDialog from '@/components/ConfirmDeleteDialog'
 import LeadForm from '@/components/LeadForm'
 import ResultCards from '@/components/ResultCards'
 import { tabTarget } from '@/components/useDialogFocus'
@@ -116,5 +117,34 @@ test('kontrast: informationstext och platshållare i aktiva formulär använder 
   for (const markup of markups) assert.ok(!/text-slate-400/.test(markup))
   for (const file of ['app/page.tsx', 'app/aterstall-losenord/page.tsx']) {
     assert.ok(!/placeholder:text-slate-400/.test(readFileSync(path.join(PROJECT_ROOT, file), 'utf8')), file)
+  }
+})
+
+test('mobil: alla dialoger går att skrolla på små skärmar (innehållet klipps aldrig)', () => {
+  const dialogs = {
+    AuthModal: renderToStaticMarkup(createElement(AuthModal, { mode: 'register', onClose: noop, onSwitchMode: noop })),
+    AccountModal: renderToStaticMarkup(createElement(AccountModal, { email: 'test@example.se', onClose: noop })),
+    CheckoutPanel: renderToStaticMarkup(createElement(CheckoutPanel, { planId: 'pro', onClose: noop })),
+    ConfirmDeleteDialog: renderToStaticMarkup(createElement(ConfirmDeleteDialog, {
+      idPrefix: 'x', title: 'Radera', message: 'Säker?', confirmLabel: 'Radera', busyLabel: 'Raderar…', busy: false, error: null, onConfirm: noop, onCancel: noop,
+    })),
+  }
+  for (const [name, html] of Object.entries(dialogs)) {
+    const dialog = html.match(/<(?:div|form)[^>]*role="(?:alert)?dialog"[^>]*>/)?.[0]
+    assert.ok(dialog, `${name}: dialog saknas`)
+    assert.match(dialog!, /max-h-\[90vh\]/, `${name}: höjden är inte begränsad`)
+    assert.match(dialog!, /overflow-y-auto/, `${name}: går inte att skrolla`)
+    assert.ok(!/overflow-hidden/.test(dialog!), `${name}: innehåll kan klippas`)
+  }
+})
+
+test('mobil: knapparna i sidhuvudet är minst 44 px höga och har synlig fokusmarkering', () => {
+  const src = readFileSync(path.join(PROJECT_ROOT, 'app/page.tsx'), 'utf8')
+  const mobile = src.slice(src.indexOf('<div className="sm:hidden flex items-center gap-1">'), src.indexOf('</header>'))
+  const controls = Array.from(mobile.matchAll(/<(?:button|summary)\b[\s\S]*?className="([^"]+)"/g), m => m[1])
+  assert.ok(controls.length >= 5, 'knappar och kvotmenyn i mobilhuvudet')
+  for (const cls of controls) {
+    assert.match(cls, /min-h-\[44px\]/, cls)
+    assert.match(cls, /focus-visible:ring-2/, cls)
   }
 })

@@ -3,6 +3,7 @@ import { getUserId } from '@/lib/db/session'
 import { queryOne } from '@/lib/db'
 import { EmailSettings, TONES, LENGTHS, LANGUAGES } from '@/lib/types'
 import { serviceUnavailable } from '@/lib/usage'
+import { logServerError } from '@/lib/log'
 
 // Mejlgeneratorns inställningar (ton, längd, språk) per inloggad användare.
 
@@ -25,7 +26,8 @@ export async function GET(req: NextRequest) {
       [userId]
     )
     return NextResponse.json({ settings: row ? toSettings(row) : null })
-  } catch {
+  } catch (err) {
+    logServerError('/api/preferences', err)
     return serviceUnavailable()
   }
 }
@@ -49,7 +51,8 @@ export async function PUT(req: NextRequest) {
       [userId, body.tone, body.length, body.language]
     )
     return NextResponse.json({ settings: toSettings(row!) })
-  } catch {
+  } catch (err) {
+    logServerError('/api/preferences', err)
     return serviceUnavailable()
   }
 }

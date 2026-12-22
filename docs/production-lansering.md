@@ -50,9 +50,13 @@ Vid fel: ett stoppat bygge driftsätter inget. Migreringsblocken rullar tillbaka
 
 ## Kvar att besluta (blockerar lansering)
 
+Uppdaterat 2026-12-22. Juridiska frågor: se den prioriterade checklistan i `docs/legal-review-2026.md`, avsnitt 7.
+Drift, larm, Deployment Protection och CSP: se `docs/drift-och-overvakning.md`.
+
 - Google Places-data: Production har 0 sparade leads men 1 mejlgenerering – avgör om den ska rensas.
-- Stripe skarpt läge (`ZOLTRA_STRIPE_LIVE=1`, `sk_live_`, betalda planer `enabled: false` i `lib/plans.ts`) efter
-  beslut om ångerrätt, återbetalning och moms (`docs/stripe.md`).
-- Juristgranskning av villkor och integritetspolicy (`docs/juridisk-granskning.md`), samt om befintliga användare
-  ska godkänna integritetspolicyn 2026-11-29 på nytt (`lib/legal.ts`; i dag sparas godkännandet bara vid registrering).
-- Överföring till tredje land: Vercel- och Neon-region, och att SCB-uppgifter inte skickas till Anthropic.
+- Stripe skarpt läge (`ZOLTRA_STRIPE_LIVE=1`, begränsad `rk_live_`-nyckel, pilotlista) efter beslut om ångerrätt,
+  återbetalning och tvist. Introduktionserbjudandet har upphört (2026-12-21).
+- Juristgranskning av villkor och integritetspolicy, och om befintliga användare ska godkänna nya versioner
+  (`lib/legal.ts`; i dag sparas godkännandet bara vid registrering och köp).
+- Överföring till tredje land: Vercel- och Neon-region m.fl. SCB-uppgifter skickas inte till Anthropic.
+- Vercel Deployment Protection omfattar i dag Production (kontroll 2026-12-22).

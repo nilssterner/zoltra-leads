@@ -783,19 +783,19 @@ export default function Home() {
               <>
                 {quotaLoaded && (
                   <details className="relative">
-                    <summary className="list-none [&::-webkit-details-marker]:hidden cursor-pointer rounded-md px-2 py-1.5 text-xs text-slate-700 font-medium">Kvot</summary>
+                    <summary className="list-none [&::-webkit-details-marker]:hidden cursor-pointer inline-flex min-h-[44px] items-center rounded-md px-2 text-xs text-slate-700 font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">Kvot</summary>
                     <div className="absolute right-0 mt-3 w-60 rounded-xl border border-slate-200 bg-white shadow-elevated p-4">
                       <HeaderQuota quota={quota} stacked />
                     </div>
                   </details>
                 )}
-                <button type="button" onClick={() => setAccountOpen(true)} className="rounded-md px-2 py-1.5 text-xs text-slate-700 font-medium">Mitt konto</button>
-                <button type="button" onClick={() => { setSignOutError(null); setSignOutOpen(true) }} className="rounded-md px-2 py-1.5 text-xs text-slate-700 font-medium">Logga ut</button>
+                <button type="button" onClick={() => setAccountOpen(true)} className="inline-flex min-h-[44px] items-center rounded-md px-2 text-xs text-slate-700 font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">Mitt konto</button>
+                <button type="button" onClick={() => { setSignOutError(null); setSignOutOpen(true) }} className="inline-flex min-h-[44px] items-center rounded-md px-2 text-xs text-slate-700 font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">Logga ut</button>
               </>
             ) : (
               <>
-                <button type="button" onClick={() => setAuthModal('login')} className="rounded-md px-2 py-1.5 text-xs text-slate-700 font-medium">Logga in</button>
-                <button type="button" onClick={() => setAuthModal('register')} className="px-3 py-2 rounded-lg bg-slate-900 text-white font-semibold text-xs hover:bg-slate-800 transition-colors">Registrera</button>
+                <button type="button" onClick={() => setAuthModal('login')} className="inline-flex min-h-[44px] items-center rounded-md px-2 text-xs text-slate-700 font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">Logga in</button>
+                <button type="button" onClick={() => setAuthModal('register')} className="inline-flex min-h-[44px] items-center px-3 rounded-lg bg-slate-900 text-white font-semibold text-xs hover:bg-slate-800 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2">Registrera</button>
               </>
             )}
           </div>

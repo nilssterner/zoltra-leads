@@ -3,10 +3,13 @@ import { getStripe, logStripeError } from '@/lib/billing/config'
 import { syncStripeEvents } from '@/lib/billing/sync'
 import { pruneLeadSearches } from '@/lib/leadSearches'
 import { processReviewNotifications } from '@/lib/billing/reviewNotify'
+import { opsLog, errorCategory } from '@/lib/log'
 
 // Daglig avstämning (Vercel Cron, vercel.json): hämtar Stripe-händelser som webhooken missade – t.ex. en förnyelse
 // för en användare som inte loggar in – och tillämpar dem med webhookens logik. Idempotent (stripe_events).
 // Fönstret täcker flera dygn, så att en missad körning tas igen nästa dag.
+// Varje körning loggar exakt en JSON-rad "zoltra":"cron_run" med job "billing-sync" och ok true/false: en dag utan
+// sådan rad betyder en utebliven körning (larm i Vercel på frånvaro).
 export const dynamic = 'force-dynamic'
 export const maxDuration = 120
 const WINDOW_S = 7 * 24 * 60 * 60
@@ -18,20 +21,28 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Ej auktoriserat' }, { status: 401 })
   }
   // Sökhistorik äldre än 30 dagar raderas även för konton som inte söker igen
-  await pruneLeadSearches().catch(err => console.error('[zoltra] Gallring av sökhistorik misslyckades:', (err as Error)?.message))
+  const started = Date.now()
+  let pruned = true
+  await pruneLeadSearches().catch(err => { pruned = false; opsLog('error', 'cron_step', { job: 'billing-sync', step: 'prune_lead_searches', ...errorCategory(err) }) })
   // Granskningsärenden: aviseringar som inte gick fram och påminnelser efter 2 arbetsdagar (ingen återbetalning)
   const notified = await processReviewNotifications().catch(err => {
-    console.error('[zoltra] Aviseringar för granskningsärenden misslyckades', (err as Error)?.constructor?.name)
+    opsLog('error', 'cron_step', { job: 'billing-sync', step: 'review_notifications', ...errorCategory(err) })
     return null
   })
   const stripe = getStripe()
-  if (!stripe) return NextResponse.json({ synced: false, notified })
+  if (!stripe) {
+    opsLog(pruned && notified ? 'info' : 'error', 'cron_run', { job: 'billing-sync', ok: pruned && notified != null, stripe: 'not_configured', pruned, notified: notified ?? undefined, ms: Date.now() - started })
+    return NextResponse.json({ synced: false, notified })
+  }
   try {
     const result = await syncStripeEvents(stripe, Math.floor(Date.now() / 1000) - WINDOW_S)
-    if (result.retry_later) console.error('[zoltra] Stripe-avstämning: händelser kunde inte kopplas till konto', { antal: result.retry_later })
+    const ok = pruned && notified != null
+    // retry_later: händelser som ännu inte kunde kopplas till ett konto (varning, inte fel i körningen)
+    opsLog(!ok ? 'error' : result.retry_later ? 'warn' : 'info', 'cron_run', { job: 'billing-sync', ok, stripe: 'synced', pruned, ...result, notified: notified ?? undefined, ms: Date.now() - started })
     return NextResponse.json({ synced: true, ...result, notified })
   } catch (err) {
     logStripeError('Daglig Stripe-avstämning misslyckades', err)
+    opsLog('error', 'cron_run', { job: 'billing-sync', ok: false, stripe: 'failed', pruned, ...errorCategory(err), ms: Date.now() - started })
     return NextResponse.json({ synced: false }, { status: 503 })
   }
 }

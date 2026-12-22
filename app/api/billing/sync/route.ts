@@ -4,6 +4,7 @@ import { queryOne } from '@/lib/db'
 import { enforceRateLimit } from '@/lib/rateLimit'
 import { getStripe, logStripeError } from '@/lib/billing/config'
 import { syncStripeEvents, syncWindowStart } from '@/lib/billing/sync'
+import { opsLog, errorCategory } from '@/lib/log'
 
 // Hämtar senaste Stripe-händelser och tillämpar dem med webhookens logik (idempotent). Anropas när användaren
 // kommer tillbaka från Stripe eller öppnar abonnemangssidan, så att planen stämmer även om en webhook inte
@@ -28,9 +29,12 @@ export async function POST(req: NextRequest) {
   try {
     const since = syncWindowStart(Math.floor(Date.now() / 1000), { status: row.status, paidThrough: row.paid_through, periodEnd: row.current_period_end })
     const result = await syncStripeEvents(stripe, since)
+    // Bara när något hände (anropas ofta): tillämpade eller ännu inte kopplade händelser
+    if (result.processed || result.retry_later) opsLog(result.retry_later ? 'warn' : 'info', 'billing_sync', { trigger: 'user', ...result })
     return NextResponse.json({ synced: true, processed: result.processed })
   } catch (err) {
     logStripeError('Abonnemanget kunde inte synkroniseras', err)
+    opsLog('error', 'billing_sync', { trigger: 'user', outcome: 'error', ...errorCategory(err) })
     return NextResponse.json({ synced: false }, { status: 503 })
   }
 }

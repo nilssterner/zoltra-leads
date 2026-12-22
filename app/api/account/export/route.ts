@@ -3,6 +3,7 @@ import { getUserId } from '@/lib/db/session'
 import { verifyCurrentPassword, exportUserData } from '@/lib/account'
 import { clientIp, enforceRateLimit } from '@/lib/rateLimit'
 import { serviceUnavailable } from '@/lib/usage'
+import { logServerError } from '@/lib/log'
 
 // Export av egna uppgifter (dataportabilitet). Kräver inloggning och lösenord.
 const LIMIT = 10
@@ -29,7 +30,8 @@ export async function POST(req: NextRequest) {
         'Cache-Control': 'no-store',
       },
     })
-  } catch {
+  } catch (err) {
+    logServerError('/api/account/export', err)
     return serviceUnavailable()
   }
 }

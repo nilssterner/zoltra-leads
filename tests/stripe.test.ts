@@ -872,6 +872,38 @@ test('synkfönster: 2 timmar normalt, från periodens slut när en förnyelse ka
   assert.equal(syncWindowStart(now, { status: 'active', paidThrough: null, periodEnd: null }), now - 7200)
 })
 
+/** Fångar driftloggarna (JSON-rader "zoltra") under ett asynkront anrop */
+async function opsLines<T>(fn: () => Promise<T>): Promise<{ result: T; lines: Record<string, unknown>[] }> {
+  const lines: Record<string, unknown>[] = []
+  const orig = { info: console.info, warn: console.warn, error: console.error }
+  const grab = (...args: unknown[]) => { const t = String(args[0]); if (t.startsWith('{"zoltra"')) lines.push(JSON.parse(t)) }
+  console.info = grab; console.warn = grab; console.error = grab
+  try { return { result: await fn(), lines } } finally { Object.assign(console, orig) }
+}
+
+test('webhookloggar: utfall, händelsetyp och id per anrop – inga personuppgifter eller hemligheter', async () => {
+  await createVerifiedUser(authRoute, 'stripe-logg@example.se')
+  await subscribe('stripe-logg@example.se', 'cus_logg', 'sub_logg')
+  const paid = event('invoice.paid', invoice('sub_logg', 'cus_logg', now + 29 * DAY), now + 5)
+  const ok = await opsLines(() => send(paid))
+  assert.equal(ok.result.status, 200)
+  const line = ok.lines.find(l => l.zoltra === 'stripe_webhook')!
+  assert.deepEqual([line.level, line.outcome, line.eventType, line.eventId, line.livemode, line.status], ['info', 'processed', 'invoice.paid', paid.id, false, 200])
+  assert.equal(typeof line.ms, 'number')
+  assert.equal((await opsLines(() => send(paid))).lines.find(l => l.zoltra === 'stripe_webhook')!.outcome, 'duplicate')
+
+  // Ogiltig signatur, och en händelse som ännu inte kan kopplas till ett konto (förväntat, varning)
+  const bad = await opsLines(() => send(event('invoice.paid', invoice('sub_logg', 'cus_logg', now + 29 * DAY)), 'whsec_fel'))
+  assert.deepEqual([bad.result.status, bad.lines[0].outcome, bad.lines[0].level, bad.lines[0].eventId], [400, 'invalid_signature', 'warn', undefined])
+  const unknown = await opsLines(() => send(event('customer.subscription.created', subscription({ id: 'sub_okand_logg', customer: 'cus_okand_logg' }))))
+  const retry = unknown.lines.find(l => l.zoltra === 'stripe_webhook')!
+  assert.deepEqual([unknown.result.status, retry.outcome, retry.level, retry.reason], [500, 'retry_later', 'warn', 'RetryLaterError'])
+
+  // Ingen e-post, inga kund- eller abonnemangs-id, inga nycklar eller webhookhemligheter i loggarna
+  const all = JSON.stringify([...ok.lines, ...bad.lines, ...unknown.lines])
+  for (const secret of ['@', 'cus_', 'sub_', 'sk_test_', 'whsec_', ENV.STRIPE_WEBHOOK_SECRET]) assert.ok(!all.includes(secret), secret)
+})
+
 test('daglig Stripe-avstämning (cron): kräver CRON_SECRET och tar igen missade händelser för konton som inte loggar in', async () => {
   await createVerifiedUser(authRoute, 'stripe-cron@example.se')
   await subscribe('stripe-cron@example.se', 'cus_cron', 'sub_cron', now - 4 * DAY)
@@ -894,6 +926,18 @@ test('daglig Stripe-avstämning (cron): kräver CRON_SECRET och tar igen missade
     assert.equal((await res.json()).processed, 2)
     assert.equal((await plan('stripe-cron@example.se')).planId, 'pro_max')
     assert.equal((await (await call('Bearer cron-test-hemlighet')).json()).processed, 0, 'idempotent')
+    // Exakt en körningsrad per körning (uteblivna körningar syns som saknade rader)
+    const run = await opsLines(() => call('Bearer cron-test-hemlighet'))
+    const runs = run.lines.filter(l => l.zoltra === 'cron_run')
+    assert.equal(runs.length, 1)
+    assert.deepEqual([runs[0].job, runs[0].ok, runs[0].stripe, runs[0].processed, runs[0].level], ['billing-sync', true, 'synced', 0, 'info'])
+    assert.ok(!JSON.stringify(runs).includes('@') && !JSON.stringify(runs).includes('cron-test-hemlighet'))
+    // Utan Stripe: körningen loggas ändå
+    const key = process.env.STRIPE_SECRET_KEY
+    delete process.env.STRIPE_SECRET_KEY
+    const off = (await opsLines(() => call('Bearer cron-test-hemlighet'))).lines.filter(l => l.zoltra === 'cron_run')
+    process.env.STRIPE_SECRET_KEY = key
+    assert.deepEqual([off.length, off[0].stripe, off[0].ok], [1, 'not_configured', true])
     // Bara läsanrop mot Stripe
     assert.ok(stripeRequests.every(r => r.url.includes('/v1/events') && !r.body))
   } finally {

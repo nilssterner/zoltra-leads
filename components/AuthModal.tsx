@@ -92,7 +92,7 @@ export default function AuthModal({ mode, onClose, onSwitchMode }: AuthModalProp
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40"
       onClick={e => { if (e.target === e.currentTarget) onClose() }}
     >
-      <div ref={dialogRef} role="dialog" aria-modal="true" tabIndex={-1} aria-labelledby="auth-title" aria-describedby="auth-description" className="focus:outline-none w-full max-w-sm bg-white rounded-2xl shadow-lg overflow-hidden">
+      <div ref={dialogRef} role="dialog" aria-modal="true" tabIndex={-1} aria-labelledby="auth-title" aria-describedby="auth-description" className="focus:outline-none w-full max-w-sm max-h-[90vh] overflow-y-auto bg-white rounded-2xl shadow-lg">
         {/* Header */}
         <div className="flex items-center justify-between px-6 pt-6 pb-4 border-b border-slate-100">
           <div>

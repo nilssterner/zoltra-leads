@@ -6,6 +6,7 @@ import { LeadContact } from '@/lib/db/types'
 import { getUserPlan, serviceUnavailable } from '@/lib/usage'
 import { loadSuppressions, maskSavedLeads, SuppressionUnavailableError } from '@/lib/leads/suppression'
 import { parseSavedContactMeta } from '@/lib/leads/selection'
+import { logServerError } from '@/lib/log'
 
 // Spärrade kontaktuppgifter (invändning mot direktmarknadsföring, lib/leads/suppression.ts) döljs i alla svar och
 // sparas inte på nytt. Kundens sparade lead, övriga uppgifter och anteckningar ändras inte i databasen.
@@ -100,7 +101,8 @@ export async function POST(req: NextRequest) {
     )
     const { leads: [masked], hidden } = await maskSavedLeads(saved ? [saved] : [])
     return NextResponse.json({ lead: masked ?? null, ...(suppressed.length ? { suppressed } : {}), ...(hidden ? { contactsHidden: true } : {}) }, { status: 201 })
-  } catch {
+  } catch (err) {
+    logServerError('/api/leads', err)
     return serviceUnavailable()
   }
 }

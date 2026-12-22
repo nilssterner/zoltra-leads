@@ -8,6 +8,7 @@ import { getStripe, isPaidPlanId, paidPlanAvailable, stripeUserAllowed, priceIdF
 import { acquireInflight, releaseInflight } from '@/lib/costCaps'
 import { PLANS } from '@/lib/plans'
 import { formatSek } from '@/lib/pricing'
+import { logServerError } from '@/lib/log'
 
 // Startar Stripe Checkout (testläge) för ett personligt månadsabonnemang.
 // Planen aktiveras ALDRIG här eller via returadressen – bara av verifierade webhooks.
@@ -49,7 +50,8 @@ export async function POST(req: NextRequest) {
     if (!await acquireInflight(lockKey, 30)) {
       return NextResponse.json({ error: 'Betalningen håller redan på att öppnas. Vänta ett ögonblick.' }, { status: 409 })
     }
-  } catch {
+  } catch (err) {
+    logServerError('/api/billing/checkout', err)
     return serviceUnavailable()
   }
   try {

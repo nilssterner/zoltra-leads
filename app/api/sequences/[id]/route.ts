@@ -3,6 +3,7 @@ import { getUserId } from '@/lib/db/session'
 import { query, queryOne } from '@/lib/db'
 import { Sequence, SequenceStep } from '@/lib/db/types'
 import { serviceUnavailable } from '@/lib/usage'
+import { logServerError } from '@/lib/log'
 
 type Ctx = { params: Promise<{ id: string }> }
 
@@ -45,7 +46,8 @@ export async function DELETE(req: NextRequest, ctx: Ctx) {
   if (!UUID.test(id)) return NextResponse.json({ error: 'Ogiltigt id' }, { status: 400 })
   try {
     await query('DELETE FROM sequences WHERE id=$1 AND user_id=$2', [id, userId])
-  } catch {
+  } catch (err) {
+    logServerError('/api/sequences/[id]', err)
     return serviceUnavailable()
   }
   return NextResponse.json({ ok: true })

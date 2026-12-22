@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getUserId } from '@/lib/db/session'
 import { queryOne } from '@/lib/db'
 import { getUserPlan, serviceUnavailable } from '@/lib/usage'
+import { logServerError } from '@/lib/log'
 
 export async function GET(req: NextRequest) {
   const userId = await getUserId(req)
@@ -46,7 +47,8 @@ export async function GET(req: NextRequest) {
       leadSearches: used?.searches ?? 0,
       generations: used?.generations ?? 0,
     })
-  } catch {
+  } catch (err) {
+    logServerError('/api/stats', err)
     return serviceUnavailable()
   }
 }

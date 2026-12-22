@@ -4,6 +4,7 @@ import { queryOne } from '@/lib/db'
 import { getUserPlan } from '@/lib/usage'
 import { paidPlanAvailable, stripeUserAllowed } from '@/lib/billing/config'
 import { customerReviewStatus } from '@/lib/billing/reviews'
+import { logServerError } from '@/lib/log'
 
 // Köpbara planer och användarens abonnemangsstatus – alltid från databasen (verifierade webhooks).
 export const dynamic = 'force-dynamic'
@@ -44,7 +45,8 @@ export async function GET(req: NextRequest) {
         canManage: Boolean(row?.stripe_customer_id) && Boolean(available.pro || available.pro_max),
       },
     }, { headers: { 'Cache-Control': 'no-store' } })
-  } catch {
+  } catch (err) {
+    logServerError('/api/billing/status', err)
     return NextResponse.json({ available, subscription: null })
   }
 }

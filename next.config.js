@@ -1,3 +1,33 @@
+// Content-Security-Policy (först som Report-Only, bara i Vercel Preview). Alla resurser laddas från egen domän:
+// next/font paketerar typsnittet vid bygget, bilder optimeras inte, Stripe Checkout och kundportalen öppnas via
+// omdirigering (ingen Stripe.js), och Anthropic, Google och SCB anropas bara från servern.
+// 'unsafe-inline' för skript krävs av Next.js 14 (inbäddade RSC-/hydreringsskript) utan nonce; för stilar av
+// React-attributet style. upgrade-insecure-requests utelämnas eftersom det ignoreras i Report-Only.
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ')
+
+/** Säkerhetsheaders för alla sidor. CSP läggs till som Report-Only endast i Vercel Preview (VERCEL_ENV=preview). */
+function securityHeaders(env = process.env) {
+  const headers = [
+    { key: 'X-Frame-Options', value: 'DENY' },
+    { key: 'X-Content-Type-Options', value: 'nosniff' },
+    { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+    { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
+  ]
+  if (env.VERCEL_ENV === 'preview') headers.push({ key: 'Content-Security-Policy-Report-Only', value: CSP })
+  return headers
+}
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // Lokala byggkontroller (npm run build:check) skriver till en egen katalog så att de
@@ -8,15 +38,7 @@ const nextConfig = {
   images: { unoptimized: true },
   poweredByHeader: false,
   async headers() {
-    return [{
-      source: '/:path*',
-      headers: [
-        { key: 'X-Frame-Options', value: 'DENY' },
-        { key: 'X-Content-Type-Options', value: 'nosniff' },
-        { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
-        { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
-      ],
-    }]
+    return [{ source: '/:path*', headers: securityHeaders() }]
   },
 }
 // Tillfällig spärr (GDPR etapp 2, tests/suppression-preview.check.ts): next build på Vercel bara för Preview av
@@ -32,3 +54,5 @@ module.exports = (phase) => {
   }
   return nextConfig
 }
+module.exports.securityHeaders = securityHeaders
+module.exports.CSP = CSP

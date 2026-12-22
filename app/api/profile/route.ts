@@ -3,6 +3,7 @@ import { getUserId } from '@/lib/db/session'
 import { queryOne } from '@/lib/db'
 import { serviceUnavailable } from '@/lib/usage'
 import { CompanyProfile } from '@/lib/types'
+import { logServerError } from '@/lib/log'
 
 // Företagsprofilen (steg 1) per inloggad användare. Återanvänds vid kommande sökningar.
 
@@ -19,7 +20,8 @@ export async function GET(req: NextRequest) {
       'SELECT company_name, description, target_audience, city FROM company_profiles WHERE user_id = $1', [userId]
     )
     return NextResponse.json({ profile: row ? toProfile(row) : null })
-  } catch {
+  } catch (err) {
+    logServerError('/api/profile', err)
     return serviceUnavailable()
   }
 }
@@ -49,7 +51,8 @@ export async function PUT(req: NextRequest) {
       [userId, profile.companyName, profile.companyDescription, profile.targetAudience, profile.companyCity]
     )
     return NextResponse.json({ profile: toProfile(row!) })
-  } catch {
+  } catch (err) {
+    logServerError('/api/profile', err)
     return serviceUnavailable()
   }
 }

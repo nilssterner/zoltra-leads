@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getUserId } from '@/lib/db/session'
 import { queryOne } from '@/lib/db'
 import { serviceUnavailable } from '@/lib/usage'
+import { logServerError } from '@/lib/log'
 
 type Ctx = { params: Promise<{ id: string }> }
 
@@ -29,7 +30,8 @@ export async function PUT(req: NextRequest, ctx: Ctx) {
     )
     if (!row) return NextResponse.json({ error: 'Hittades inte' }, { status: 404 })
     return NextResponse.json({ ok: true })
-  } catch {
+  } catch (err) {
+    logServerError('/api/history/[id]', err)
     return serviceUnavailable()
   }
 }
@@ -43,7 +45,8 @@ export async function DELETE(req: NextRequest, ctx: Ctx) {
     const row = await queryOne('DELETE FROM email_generations WHERE id = $1 AND user_id = $2 RETURNING id', [id, userId])
     if (!row) return NextResponse.json({ error: 'Hittades inte' }, { status: 404 })
     return NextResponse.json({ ok: true })
-  } catch {
+  } catch (err) {
+    logServerError('/api/history/[id]', err)
     return serviceUnavailable()
   }
 }

@@ -27,7 +27,7 @@ export default function ConfirmDeleteDialog({ idPrefix, title, message, confirmL
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40" onClick={e => { if (e.target === e.currentTarget) cancel() }}>
       <div ref={dialogRef} role="alertdialog" aria-modal="true" tabIndex={-1} aria-labelledby={`${idPrefix}-title`} aria-describedby={`${idPrefix}-desc`}
-        className="focus:outline-none w-full max-w-sm bg-white rounded-2xl shadow-lg px-6 py-6 space-y-4">
+        className="focus:outline-none w-full max-w-sm max-h-[90vh] overflow-y-auto bg-white rounded-2xl shadow-lg px-6 py-6 space-y-4">
         <h2 id={`${idPrefix}-title`} className="text-lg font-bold text-slate-900">{title}</h2>
         <p id={`${idPrefix}-desc`} className="text-sm text-slate-700">{message}</p>
         {error && <p role="alert" className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>}

@@ -3,6 +3,7 @@ import { getUserId } from '@/lib/db/session'
 import { query } from '@/lib/db'
 import { listGenerations } from '@/lib/history'
 import { serviceUnavailable } from '@/lib/usage'
+import { logServerError } from '@/lib/log'
 
 /** Den inloggades senaste mejlgenereringar. */
 export async function GET(req: NextRequest) {
@@ -10,7 +11,8 @@ export async function GET(req: NextRequest) {
   if (!userId) return NextResponse.json({ error: 'Ingen session' }, { status: 401 })
   try {
     return NextResponse.json({ entries: await listGenerations(userId) })
-  } catch {
+  } catch (err) {
+    logServerError('/api/history', err)
     return serviceUnavailable()
   }
 }
@@ -22,7 +24,8 @@ export async function DELETE(req: NextRequest) {
   try {
     await query('DELETE FROM email_generations WHERE user_id = $1', [userId])
     return NextResponse.json({ ok: true })
-  } catch {
+  } catch (err) {
+    logServerError('/api/history', err)
     return serviceUnavailable()
   }
 }

@@ -1,0 +1,71 @@
+# Drift och övervakning inför lansering
+
+Gäller stripe-preview efter commit dd46f0d. Inga externa tjänster används: loggarna är JSON-rader i Vercels
+funktionsloggar (`lib/log.ts`, `opsLog`), och larm sätts upp i Vercel och Stripe. Loggarna innehåller id-nummer från
+Stripe för händelser, typer, utfall, antal och tider – aldrig e-postadresser, kund- eller abonnemangs-id, tokens,
+nycklar eller webhookhemligheter (felmeddelanden rensas med `scrubMessage`).
+
+## Logghändelser och larmnivåer
+
+| Händelse (`"zoltra":…`) | Villkor | Nivå | Åtgärd |
+|---|---|---|---|
+| `stripe_webhook` | `"outcome":"error"` | **Kritisk** – direkt | Läs `errorName`/`errorCode`; Stripe försöker igen |
+| `stripe_webhook` | `"outcome":"not_configured"` eller `"mode_rejected"` | **Kritisk** – direkt | Fel nyckel, hemlighet eller läge i miljön |
+| `stripe_webhook` | `"outcome":"invalid_signature"` > 5 per timme | Hög | Fel webhookhemlighet eller okänd avsändare |
+| `stripe_webhook` | `"outcome":"retry_later"` för samma `eventId` > 1 timme | Hög | Händelse kan inte kopplas till konto (t.ex. händelser från en annan miljö) |
+| `cron_run` | `"ok":false` | Hög | Läs `stripe`, `pruned`, `errorName` |
+| `cron_run` med `"job":"billing-sync"` | ingen rad på 26 timmar | Hög | Utebliven körning (schema 03.30 UTC, `vercel.json`) |
+| `cron_run` med `"job":"scb-recheck"` | ingen rad på 26 timmar (när aktiverad) | Medel | Utebliven körning (04.15 UTC) |
+| `cron_step` | valfri | Medel | Delsteg misslyckades (gallring, aviseringar) |
+| `server_error` | > 10 per 15 minuter, eller valfri för `/api/billing/*` och `/api/account/*` | Hög | `route` och `errorCode` |
+| `review_notifications` | valfri | Medel | Aviseringar om granskningsärenden; tas igen av cron |
+| HTTP 5xx (Vercel) | > 2 % av anropen under 5 minuter | Hög | Övergripande fel |
+
+**Uteblivna cron-körningar:** varje körning skriver exakt en `cron_run`-rad, även när Stripe inte är konfigurerat.
+Ett larm på *frånvaro* av raden under 26 timmar (schema + marginal) i Vercels loggfrågor eller logglarm upptäcker
+uteblivna körningar. Kontrollera dessutom manuellt under Vercel → Cron Jobs att senaste körningen lyckades.
+
+**Stripe:** aktivera e-postlarm för misslyckade webhookleveranser (Developers → Webhooks) i Live. Stripe försöker
+igen i upp till tre dygn; billing-sync tar dessutom igen händelser från de senaste sju dygnen.
+
+## Lanseringshinder: Vercel Deployment Protection
+
+Kontroll 2026-12-22 (skrivskyddade HEAD-anrop): `https://zoltraleads.se` och `https://www.zoltraleads.se` svarar 302
+till `vercel.com/sso-api`. Production är alltså skyddad av Vercel Authentication. Följder:
+- besökare och kunder kommer inte in,
+- Stripe-webhooks till Production blockeras (Stripe kan inte logga in),
+- länkar i bekräftelse- och återställningsmejl och returadresser från Stripe Checkout och kundportalen fungerar inte.
+
+**Säkert förfarande för att öppna Production**
+1. Kontrollera först: Stripe Live avstängt (`ZOLTRA_STRIPE_LIVE` saknas), ingen `sk_test_`/`rk_test_` i Production
+   (avvisas ändå i koden), senaste deploy av `main` lyckad, migreringar 28.
+2. Vercel → Settings → Deployment Protection: ändra Vercel Authentication från skydd av alla deployments till
+   *Standard Protection* (bara Preview och genererade deploymentadresser skyddas). Preview förblir skyddad.
+3. Kontrollera efteråt med HEAD mot båda domänerna: 200 eller 307 till `www`, ingen omdirigering till `vercel.com`,
+   och att `strict-transport-security` finns kvar.
+4. Använd inte *Protection Bypass for Automation* för Production som permanent lösning (hemligheten hamnar i
+   webhookadressen).
+
+**Måste vara publikt åtkomligt i Production**
+- Hela webbplatsen (sidor och `/_next/*`).
+- `POST /api/stripe/webhook` – Stripe-webhook (signaturverifierad).
+- `/api/auth/*` – Better Auth: inloggning, registrering, bekräftelse- och återställningslänkar.
+- Returadresser: `/?betalning=klar`, `/?betalning=avbruten`, `/abonnemang?uppdaterad=1`.
+- `GET /api/cron/billing-sync` och `GET /api/cron/scb-recheck` anropas av Vercel Cron med `CRON_SECRET`.
+  Verifiera i Vercel → Cron Jobs att körningarna lyckas efter ändringen.
+- Övriga API-routes kräver inloggning (session) och behöver bara vara nåbara för inloggade användare.
+
+## CSP (Report-Only i Preview)
+
+`Content-Security-Policy-Report-Only` sätts bara när `VERCEL_ENV=preview` (`next.config.js`). Ingen skarp CSP ännu.
+
+**Verifiering i Preview**
+1. Öppna Preview i en webbläsare med utvecklarverktyg, konsolen öppen och "Preserve log" aktiverat.
+2. Gå igenom: startsidan, sökning, mejlförslag, sparade leads, konto (export och radering avbruten), prissidan och
+   köprutan, Stripe Checkout (omdirigering) och tillbaka, `/abonnemang` och kundportalen, `/admin/granskning`,
+   samtliga juridiska sidor, inloggning, registrering och bekräftelselänk.
+3. Notera varje rapport "Content-Security-Policy-Report-Only … violates". Förväntade och ofarliga: Vercels
+   verktygsfält i Preview (`vercel.live`).
+4. Andra rapporter: utred orsaken. Lägg till en källa i policyn bara om den behövs och inte är en extern domän som
+   kan undvikas.
+5. När inga oväntade rapporter finns: beslut om skarp `Content-Security-Policy` i Production, separat ändring med test.

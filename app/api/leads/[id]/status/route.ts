@@ -4,6 +4,7 @@ import { queryOne } from '@/lib/db'
 import { LeadContact, LeadStatus, LEAD_STATUSES } from '@/lib/db/types'
 import { serviceUnavailable } from '@/lib/usage'
 import { maskSavedLeads } from '@/lib/leads/suppression'
+import { logServerError } from '@/lib/log'
 
 type Ctx = { params: Promise<{ id: string }> }
 
@@ -28,7 +29,8 @@ export async function PUT(req: NextRequest, ctx: Ctx) {
        WHERE id=$1 AND user_id=$2 RETURNING *`,
       [id, userId, body.status]
     )
-  } catch {
+  } catch (err) {
+    logServerError('/api/leads/[id]/status', err)
     return serviceUnavailable()
   }
   if (!lead) return NextResponse.json({ error: 'Lead hittades inte' }, { status: 404 })

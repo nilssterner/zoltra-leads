@@ -4,6 +4,7 @@ import { queryOne } from '@/lib/db'
 import { serviceUnavailable } from '@/lib/usage'
 import { LeadContact } from '@/lib/db/types'
 import { maskSavedLeads } from '@/lib/leads/suppression'
+import { logServerError } from '@/lib/log'
 
 type Ctx = { params: Promise<{ id: string }> }
 
@@ -36,7 +37,8 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
       'UPDATE lead_contacts SET notes = $3, next_follow_up = $4, updated_at = NOW() WHERE id = $1 AND user_id = $2 RETURNING *',
       [id, userId, notes, followUp]
     )
-  } catch {
+  } catch (err) {
+    logServerError('/api/leads/[id]', err)
     return serviceUnavailable()
   }
   if (!lead) return NextResponse.json({ error: 'Lead hittades inte' }, { status: 404 })
@@ -55,7 +57,8 @@ export async function DELETE(req: NextRequest, ctx: Ctx) {
     const row = await queryOne('DELETE FROM lead_contacts WHERE id = $1 AND user_id = $2 RETURNING id', [id, userId])
     if (!row) return NextResponse.json({ error: 'Lead hittades inte' }, { status: 404 })
     return NextResponse.json({ ok: true })
-  } catch {
+  } catch (err) {
+    logServerError('/api/leads/[id]', err)
     return serviceUnavailable()
   }
 }

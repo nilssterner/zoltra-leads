@@ -4,6 +4,7 @@ import { verifyCurrentPassword, deleteUserAccount } from '@/lib/account'
 import { clientIp, enforceRateLimit } from '@/lib/rateLimit'
 import { serviceUnavailable } from '@/lib/usage'
 import { queryOne } from '@/lib/db'
+import { logServerError } from '@/lib/log'
 
 // Radering av konto. Kräver inloggning, lösenord och att användaren skriver RADERA.
 const LIMIT = 10
@@ -37,7 +38,8 @@ export async function POST(req: NextRequest) {
 
   try {
     await deleteUserAccount(userId)
-  } catch {
+  } catch (err) {
+    logServerError('/api/account/delete', err)
     return serviceUnavailable()
   }
 
