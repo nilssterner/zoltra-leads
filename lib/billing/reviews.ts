@@ -13,8 +13,12 @@ export const HOLD_TYPES = ['billing_country', 'live_pilot_not_allowed', 'payment
 export const CUSTOMER_NOTIFY_TYPES = ['billing_country', 'live_pilot_not_allowed'] as const
 /** Ärendetyper som gäller ett köp och kan avvisas */
 export const PURCHASE_TYPES = [...HOLD_TYPES, 'duplicate_subscription', 'unlinked'] as const
-/** Kräver uppmärksamhet (aviseras, kan kvitteras men inte avvisas): återbetalning/tvist som inte kunde kopplas */
-export const ATTENTION_TYPES = ['payment_reversal_unknown'] as const
+/**
+ * Kräver uppmärksamhet (aviseras, kan kvitteras men inte avvisas, spärrar inget): återbetalning/tvist som inte kunde
+ * kopplas, och intro_offer_conflict – ett historiskt rabatterat köp av en adress som redan använt erbjudandet
+ * (utreds i Stripe; avgör där om rabatten ska tas bort eller köpet återbetalas, kvittera sedan).
+ */
+export const ATTENTION_TYPES = ['payment_reversal_unknown', 'intro_offer_conflict'] as const
 /** Informationshändelser: sparas som historik (belopp), aldrig aviserade, påminda eller beslutade */
 export const INFO_TYPES = ['charge.refunded', 'charge.dispute.created', 'charge.dispute.closed'] as const
 

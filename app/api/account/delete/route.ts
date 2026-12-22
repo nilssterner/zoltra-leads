@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getUserId } from '@/lib/db/session'
-import { verifyCurrentPassword, deleteUserAccount } from '@/lib/account'
+import { verifyCurrentPassword, deleteUserAccount, subscriptionBlocksDeletion } from '@/lib/account'
 import { clientIp, enforceRateLimit } from '@/lib/rateLimit'
 import { serviceUnavailable } from '@/lib/usage'
 import { queryOne } from '@/lib/db'
@@ -26,15 +26,22 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Fel lösenord.' }, { status: 403 })
   }
 
-  // Ett pågående betalt abonnemang måste sägas upp först, annars fortsätter Stripe att debitera
-  const active = await queryOne(
-    `SELECT 1 FROM subscriptions WHERE user_id = $1 AND stripe_subscription_id IS NOT NULL
-       AND status IN ('active', 'trialing', 'past_due', 'unpaid') AND cancel_at_period_end = false`,
-    [userId]
-  ).catch(() => null)
-  if (active) {
-    return NextResponse.json({ error: 'Säg upp ditt abonnemang under Hantera abonnemang innan du raderar kontot.' }, { status: 409 })
+  // Kontot raderas inte så länge ett Stripe-abonnemang kan ge fler betalningar eller händelser (alla statusar utom
+  // avslutade: canceled och incomplete_expired). Annars kan Stripe debitera, eller skicka händelser som inte längre
+  // kan kopplas till något konto. Kontrollen är stängd vid fel: kan databasen inte läsas raderas inget.
+  let sub: { status: string | null; cancel_at_period_end: boolean; cancel_at: Date | null; current_period_end: Date | null } | null
+  try {
+    sub = await queryOne(
+      `SELECT status, cancel_at_period_end, cancel_at, current_period_end FROM subscriptions
+       WHERE user_id = $1 AND stripe_subscription_id IS NOT NULL AND COALESCE(status, '') NOT IN ('canceled', 'incomplete_expired')`,
+      [userId]
+    )
+  } catch (err) {
+    logServerError('/api/account/delete', err)
+    return serviceUnavailable()
   }
+  const blocked = subscriptionBlocksDeletion(sub)
+  if (blocked) return NextResponse.json({ error: blocked, code: 'subscription_active' }, { status: 409 })
 
   try {
     await deleteUserAccount(userId)

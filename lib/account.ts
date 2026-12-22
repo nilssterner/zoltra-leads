@@ -116,3 +116,24 @@ export async function deleteUserAccount(userId: string): Promise<void> {
     client.release()
   }
 }
+
+const swedishDate = (d: Date | null) => d ? new Date(d).toLocaleDateString('sv-SE', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/Stockholm' }) : null
+
+/**
+ * Hindrar ett Stripe-abonnemang (som inte är avslutat) att kontot raderas? Svensk förklaring, annars null.
+ * Används av /api/account/delete.
+ */
+export function subscriptionBlocksDeletion(sub: { status: string | null; cancel_at_period_end: boolean; cancel_at: Date | null; current_period_end: Date | null } | null): string | null {
+  if (!sub) return null
+  if (sub.status === 'incomplete') {
+    return 'En betalning för ditt abonnemang håller på att genomföras. Vänta tills den är klar eller avbruten och försök igen, eller kontakta nils@zoltra.se.'
+  }
+  if (sub.cancel_at_period_end) {
+    const end = swedishDate(sub.cancel_at ?? sub.current_period_end)
+    return `Ditt abonnemang är uppsagt och avslutas${end ? ` ${end}` : ' vid periodens slut'}. Du kan radera kontot när abonnemanget har avslutats.`
+  }
+  if (sub.status === 'past_due' || sub.status === 'unpaid') {
+    return 'Ditt abonnemang har en obetald faktura. Säg upp abonnemanget under Hantera abonnemang och radera kontot när det har avslutats.'
+  }
+  return 'Säg upp ditt abonnemang under Hantera abonnemang och radera kontot när det har avslutats.'
+}

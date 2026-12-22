@@ -1667,6 +1667,76 @@ test('verify_stripe: tvister, krediteringar utanför Stripe och betalning via Pa
   }
 })
 
+test('raderat konto: senare Stripe-händelser tillämpas aldrig men registreras spårbart som unlinked efter en timme', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'stripe-raderad@example.se')
+  const uid = await subscribe('stripe-raderad@example.se', 'cus_rd', 'sub_rd')
+  await send(event('customer.subscription.deleted', subscription({ id: 'sub_rd', customer: 'cus_rd', userId: uid, status: 'canceled' }), now + 1))
+  const del = await load<typeof DeleteRoute>('@/app/api/account/delete/route').POST(
+    request('/api/account/delete', { body: { password: 'säkert-lösenord-123', confirmation: 'RADERA' }, cookie }))
+  assert.equal(del.status, 200, 'avslutat abonnemang hindrar inte radering')
+  // En sen faktura för den raderade kunden: först nytt försök (500), efter en timme registrerad för granskning
+  const late = event('invoice.paid', invoice('sub_rd', 'cus_rd', now + 29 * DAY), Math.floor(Date.now() / 1000) - 2 * 60 * 60)
+  const fresh = event('invoice.paid', invoice('sub_rd', 'cus_rd', now + 29 * DAY), Math.floor(Date.now() / 1000))
+  assert.equal((await silenced(() => send(fresh))).status, 500)
+  assert.equal((await db.query(`SELECT 1 FROM billing_reviews WHERE stripe_event_id = $1`, [fresh.id])).rows.length, 0)
+  assert.equal((await silenced(() => send(late))).status, 500)
+  const { rows } = await db.query<{ type: string; user_id: string | null }>(`SELECT type, user_id FROM billing_reviews WHERE stripe_event_id = $1`, [late.id])
+  assert.deepEqual(rows.map(r => [r.type, r.user_id]), [['unlinked', null]])
+  assert.equal((await db.query(`SELECT 1 FROM stripe_events WHERE id = $1`, [late.id])).rows.length, 0, 'inte tillämpad – Stripe kan försöka igen')
+})
+
+test('intro_offer_conflict: kräver uppmärksamhet, kan kvitteras men inte avvisas, spärrar inget och loggas i auditloggen', async () => {
+  const route = load<typeof import('@/app/api/admin/billing-reviews/route')>('@/app/api/admin/billing-reviews/route')
+  const { reviewCategory } = load<typeof import('@/lib/billing/reviews')>('@/lib/billing/reviews')
+  assert.equal(reviewCategory('intro_offer_conflict'), 'attention')
+  const adminCookie = await createVerifiedUser(authRoute, 'stripe-introkonflikt-admin@example.se')
+  const adminId = await userId('stripe-introkonflikt-admin@example.se')
+  await createVerifiedUser(authRoute, 'stripe-introkonflikt@example.se')
+  const uid = await subscribe('stripe-introkonflikt@example.se', 'cus_ik', 'sub_ik')
+  await db.query(`INSERT INTO billing_reviews (stripe_event_id, type, user_id) VALUES ('evt_ik', 'intro_offer_conflict', $1)`, [uid])
+  const id = (await db.query<{ id: string }>(`SELECT id FROM billing_reviews WHERE stripe_event_id = 'evt_ik'`)).rows[0].id
+  assert.equal((await plan('stripe-introkonflikt@example.se')).planId, 'pro', 'ärendet spärrar inte betalplanen')
+  const act = (action: string) => route.POST(request('/api/admin/billing-reviews', { body: { action, reviewId: id, password: 'säkert-lösenord-123' }, cookie: adminCookie }))
+  process.env.ZOLTRA_ADMIN_USER_IDS = adminId
+  try {
+    const list = await (await route.GET(request('/api/admin/billing-reviews', { cookie: adminCookie }))).json() as { reviews: { id: string; category: string }[] }
+    assert.equal(list.reviews.find(r => String(r.id) === String(id))?.category, 'attention')
+    const rejected = await act('reject')
+    assert.equal(rejected.status, 409)
+    assert.match((await rejected.json()).error, /kan inte avvisas/)
+    assert.equal((await act('approve')).status, 200, 'kvittering')
+    assert.equal((await act('approve')).status, 409, 'redan beslutat')
+    const audit = (await db.query<{ action: string; result: string }>('SELECT action, result FROM billing_review_audit WHERE review_id = $1 ORDER BY id', [id])).rows
+    assert.deepEqual(audit.map(a => [a.action, a.result]), [['reject', 'denied'], ['approve', 'ok'], ['approve', 'denied']])
+  } finally {
+    delete process.env.ZOLTRA_ADMIN_USER_IDS
+  }
+  assert.equal((await plan('stripe-introkonflikt@example.se')).planId, 'pro')
+})
+
+test('abonnemangsstatus: tillfälligt databasfel ger 503 med unavailable – inte samma svar som utloggad', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'stripe-statusfel@example.se')
+  const status = load<typeof StatusRoute>('@/app/api/billing/status/route').GET
+  const original = console.error
+  console.error = () => {}
+  await db.query('ALTER TABLE subscriptions RENAME TO subscriptions_tillfalligt')
+  try {
+    const res = await status(request('/api/billing/status', { cookie }))
+    assert.equal(res.status, 503)
+    const body = await res.json()
+    assert.equal(body.unavailable, true)
+    assert.equal(body.subscription, null)
+  } finally {
+    await db.query('ALTER TABLE subscriptions_tillfalligt RENAME TO subscriptions')
+    console.error = original
+  }
+  const ok = await status(request('/api/billing/status', { cookie }))
+  assert.equal(ok.status, 200)
+  assert.equal((await ok.json()).unavailable, undefined)
+  const anon = await status(request('/api/billing/status'))
+  assert.deepEqual([anon.status, (await anon.json()).subscription], [200, null], 'utloggad är fortfarande 200')
+})
+
 test('misslyckade mejl syns i administrationen och kan skickas igen med retry_notify (auditlogg)', async () => {
   const route = load<typeof import('@/app/api/admin/billing-reviews/route')>('@/app/api/admin/billing-reviews/route')
   const { processReviewNotifications } = load<typeof import('@/lib/billing/reviewNotify')>('@/lib/billing/reviewNotify')

@@ -27,7 +27,8 @@ export default function AbonnemangPage() {
       fetch('/api/quota', { cache: 'no-store' }).then(r => r.json()).catch(() => null),
     ])
     setBilling(status)
-    setLoggedIn(Boolean(status.subscription))
+    // Server- eller nätverksfel är inte samma sak som utloggad: inloggningsläget lämnas okänt
+    setLoggedIn(status.unavailable ? null : Boolean(status.subscription))
     setQuota(status.subscription && q?.quota ? q.quota : null)
     return status
   }, [])
@@ -105,6 +106,14 @@ export default function AbonnemangPage() {
 
         {billing === null ? (
           <div className="bg-white border border-slate-200 rounded-2xl p-6 animate-pulse h-48" aria-label="Laddar" />
+        ) : billing.unavailable ? (
+          <section role="alert" className="bg-white border border-amber-200 rounded-2xl p-6">
+            <p className="text-sm text-slate-700">Abonnemanget kan inte visas just nu på grund av ett tillfälligt fel. Försök igen om en stund.</p>
+            <button type="button" onClick={() => { setBilling(null); load() }}
+              className="mt-4 px-5 py-2.5 rounded-xl bg-blue-600 text-white font-semibold text-sm hover:bg-blue-700 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2">
+              Försök igen
+            </button>
+          </section>
         ) : loggedIn === false ? (
           <section className="bg-white border border-slate-200 rounded-2xl p-6">
             <p className="text-sm text-slate-700">Logga in för att se ditt abonnemang.</p>

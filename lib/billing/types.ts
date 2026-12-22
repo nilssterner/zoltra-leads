@@ -1,6 +1,8 @@
 // Delade typer för abonnemangsstatus (klientsäkra – ingen Stripe-kod här).
 export interface BillingStatus {
   available: { pro: boolean; pro_max: boolean }
+  /** Statusen kunde inte hämtas (server- eller nätverksfel) – inte samma sak som utloggad */
+  unavailable?: boolean
   /** Introduktionserbjudandet har upphört: alltid { active: false, eligible: false } */
   introOffer?: { active: boolean; eligible: boolean }
   subscription: {
@@ -24,5 +26,7 @@ export const EMPTY_BILLING: BillingStatus = { available: { pro: false, pro_max: 
 
 export async function fetchBillingStatus(): Promise<BillingStatus> {
   const res = await fetch('/api/billing/status', { cache: 'no-store' }).catch(() => null)
-  return res?.ok ? res.json() : EMPTY_BILLING
+  if (!res || res.status >= 500) return { ...EMPTY_BILLING, unavailable: true }
+  if (!res.ok) return EMPTY_BILLING
+  return res.json().catch(() => ({ ...EMPTY_BILLING, unavailable: true }))
 }

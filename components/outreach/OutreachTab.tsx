@@ -11,6 +11,7 @@ import SequenceBuilder from './SequenceBuilder'
 import OutboxView from './OutboxView'
 import PipelineView from './PipelineView'
 import StatsView from './StatsView'
+import { MAIL_INTEGRATIONS_ENABLED } from '@/lib/featureFlags'
 
 interface OutreachTabProps {
   quota: UserQuota
@@ -48,8 +49,9 @@ export default function OutreachTab({ quota, result, prospectName, prospectEmail
   const [subTab, setSubTab] = useState<SubTab>('skicka')
   const plan = PLANS[quota.planId]
 
-  // Planer utan utskick: pipeline och statistik är aktiva, utskick och uppföljning är kommande
-  if (!plan.canSendEmail) {
+  // Planer utan utskick, och alltid medan e-postintegrationerna är avstängda (lib/features.ts): bara sparade leads
+  // och statistik – inga Gmail/Outlook-kopplingar, utskick, sekvenser eller utskickslogg
+  if (!plan.canSendEmail || !MAIL_INTEGRATIONS_ENABLED) {
     const activeTab = subTab === 'statistik' ? 'statistik' : 'pipeline'
     return (
       <div className="space-y-4">

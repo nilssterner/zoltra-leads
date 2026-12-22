@@ -60,3 +60,29 @@ Drift, larm, Deployment Protection och CSP: se `docs/drift-och-overvakning.md`.
   (`lib/legal.ts`; i dag sparas godkännandet bara vid registrering och köp).
 - Överföring till tredje land: Vercel- och Neon-region m.fl. SCB-uppgifter skickas inte till Anthropic.
 - Vercel Deployment Protection omfattar i dag Production (kontroll 2026-12-22).
+
+## Korrigeringar 2026-12-22 (kontoradering, abonnemangssidan, administration)
+
+- **Kontoradering** (`app/api/account/delete/route.ts`, `subscriptionBlocksDeletion` i `lib/account.ts`): spärras för
+  alla Stripe-statusar utom `canceled` och `incomplete_expired` – även `incomplete`, `past_due`, `unpaid`, `paused`
+  och uppsagda abonnemang som inte har avslutats. Kan abonnemanget inte kontrolleras (databasfel) svarar routen 503
+  och inget raderas.
+- **Händelser för raderade konton**: tillämpas aldrig. Webhooken svarar 500 (Stripe försöker igen) och efter en
+  timme registreras händelsen som granskningsärende `unlinked` (oförändrad logik, nu med regressionstest).
+- **Abonnemangssidan**: `/api/billing/status` svarar 503 med `unavailable` vid serverfel; sidan visar "tillfälligt
+  fel" med Försök igen i stället för att be användaren logga in.
+- **`intro_offer_conflict`** kräver uppmärksamhet: kan kvitteras (auditlogg) men inte avvisas, och spärrar inget.
+- **`/testmejl`** ger 404 i alla byggen (Production och Preview); testinkorgen finns kvar i `next dev`.
+- **E-postfunktionerna** visas inte: utskicksfliken visar bara sparade leads och statistik medan
+  `MAIL_INTEGRATIONS_ENABLED` (`lib/featureFlags.ts`) är `false`.
+
+**Kvarstående beslut:** om radering får vänta tills ett uppsagt abonnemang har avslutats (upp till en betalperiod),
+och rutin för `unlinked`-ärenden efter raderade konton (återbetalning eller kvittering). Se även
+`docs/legal-review-2026.md`, avsnitt 7.
+
+**Manuella tester som återstår** (Preview, mobil och dator):
+1. Radering med aktivt, uppsagt och avslutat abonnemang: rätt meddelande, och radering först när det är avslutat.
+2. Abonnemangssidan vid tillfälligt fel: felrutan och Försök igen.
+3. `/admin/granskning`: ett `intro_offer_conflict`-ärende visar bara Kvittera.
+4. `/testmejl` ger 404 i Preview.
+5. Utskicksfliken för Pro och Premium visar bara Sparade leads och Statistik.

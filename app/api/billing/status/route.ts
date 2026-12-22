@@ -46,7 +46,8 @@ export async function GET(req: NextRequest) {
       },
     }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (err) {
+    // Tillfälligt fel (t.ex. databasen): 503 med unavailable, så att klienten inte tolkar det som utloggad
     logServerError('/api/billing/status', err)
-    return NextResponse.json({ available, subscription: null })
+    return NextResponse.json({ available, introOffer, subscription: null, unavailable: true }, { status: 503, headers: { 'Cache-Control': 'no-store' } })
   }
 }

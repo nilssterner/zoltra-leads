@@ -182,3 +182,56 @@ test('upprepade försök med fel lösenord begränsas', async () => {
   for (let i = 0; i < 12; i++) statuses.push((await exportAs(bertil, 'gissning')).status)
   assert.ok(statuses.includes(429), statuses.join(','))
 })
+
+test('radering spärras så länge ett Stripe-abonnemang inte är avslutat – oavsett status eller uppsägning', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'konto-abonnemang@example.se', PASSWORD)
+  const uid = (await idOf('konto-abonnemang@example.se'))!
+  const del = () => deleteRoute.POST(request('/api/account/delete', { body: { password: PASSWORD, confirmation: 'RADERA' }, cookie }))
+  const set = (status: string, cancel = false) => db.query(
+    `UPDATE subscriptions SET stripe_customer_id = 'cus_radera', stripe_subscription_id = 'sub_radera', status = $2, cancel_at_period_end = $3,
+       cancel_at = NULL, current_period_end = '2027-01-15T12:00:00Z' WHERE user_id = $1`, [uid, status, cancel])
+  for (const [status, cancel, text] of [
+    ['incomplete', false, /En betalning för ditt abonnemang håller på att genomföras/],
+    ['active', false, /Säg upp ditt abonnemang/],
+    ['trialing', false, /Säg upp ditt abonnemang/],
+    ['past_due', false, /obetald faktura/],
+    ['unpaid', false, /obetald faktura/],
+    ['paused', false, /Säg upp ditt abonnemang/],
+    ['active', true, /uppsagt och avslutas 15 januari 2027/],
+    ['past_due', true, /uppsagt och avslutas/],
+  ] as const) {
+    await set(status, cancel)
+    const res = await del()
+    assert.equal(res.status, 409, `${status} uppsagt=${cancel}`)
+    const body = await res.json()
+    assert.equal(body.code, 'subscription_active')
+    assert.match(body.error, text, `${status} uppsagt=${cancel}`)
+    assert.ok(await idOf('konto-abonnemang@example.se'), 'kontot finns kvar')
+  }
+  // Avslutade abonnemang hindrar inte radering
+  for (const status of ['incomplete_expired', 'canceled']) {
+    await set(status)
+    assert.equal(subscriptionBlocksDeletionFor(status), null)
+  }
+  assert.equal((await del()).status, 200)
+  assert.equal(await idOf('konto-abonnemang@example.se'), undefined)
+})
+
+const subscriptionBlocksDeletionFor = (status: string) =>
+  (require('@/lib/account') as typeof import('@/lib/account')).subscriptionBlocksDeletion(
+    ['canceled', 'incomplete_expired'].includes(status) ? null : { status, cancel_at_period_end: false, cancel_at: null, current_period_end: null })
+
+test('radering är stängd vid databasfel: inget raderas om abonnemanget inte kan kontrolleras', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'konto-dbfel@example.se', PASSWORD)
+  const original = console.error
+  console.error = () => {}
+  await db.query('ALTER TABLE subscriptions RENAME TO subscriptions_tillfalligt')
+  try {
+    const res = await deleteRoute.POST(request('/api/account/delete', { body: { password: PASSWORD, confirmation: 'RADERA' }, cookie }))
+    assert.equal(res.status, 503)
+  } finally {
+    await db.query('ALTER TABLE subscriptions_tillfalligt RENAME TO subscriptions')
+    console.error = original
+  }
+  assert.ok(await idOf('konto-dbfel@example.se'), 'kontot finns kvar')
+})
