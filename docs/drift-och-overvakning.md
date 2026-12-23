@@ -5,6 +5,37 @@ funktionsloggar (`lib/log.ts`, `opsLog`), och larm sätts upp i Vercel och Strip
 Stripe för händelser, typer, utfall, antal och tider – aldrig e-postadresser, kund- eller abonnemangs-id, tokens,
 nycklar eller webhookhemligheter (felmeddelanden rensas med `scrubMessage`).
 
+> **Vercel Hobby (2026-12-23):** larm finns bara i Pro/Enterprise (Observability Plus) och runtime-loggar sparas
+> 1 timme. Tabellen nedan förutsätter Pro. Se B11 och A4 i `docs/production-lansering.md`.
+
+## Driftavisering via e-post (A4, implementerad 2026-12-23)
+
+`lib/opsAlert.ts` skickar ett mejl till administratören (`ADMIN_EMAIL`, i dag nils@zoltra.se, i
+`lib/billing/reviewNotify.ts`) via samma Resend-utskick som systemmejlen.
+
+| Källa | När | Kategori |
+|---|---|---|
+| `/api/cron/billing-sync` | gallringen, aviseringarna för granskningsärenden eller Stripe-avstämningen misslyckas | `prune_lead_searches:…`, `review_notifications:…`, `stripe_sync:…` |
+| `/api/cron/scb-recheck` | misslyckade kontroller, spärrar äldre än 10 dagar, eller körningen kan inte göras | `checks_failed`, `stale_over_10_days`, felklass |
+| `/api/stripe/webhook` | oväntat fel (inte `retry_later`) eller Stripe inte konfigurerat | felklass, `not_configured` |
+
+- **Innehåll:** jobb, tidpunkt i UTC, miljö (Production, Preview eller lokal), felkategori (klassnamn och felkod)
+  och en kort fast beskrivning, som rensas med `scrubMessage`. Aldrig felmeddelanden, personuppgifter, nycklar,
+  tokens eller anslutningssträngar.
+- **Upprepning:** högst ett mejl per jobb, kategori och dygn (UTC), även mellan serverinstanser och efter omstarter.
+  Nyckeln `zoltra-ops-Production-<jobb>-<kategori>-<YYYY-MM-DD>` skickas som Resends idempotensnyckel (Resend lagrar
+  den i 24 timmar); ett 409-svar från Resend räknas som dubblett. Samma instans hoppar dessutom över anropet.
+  Ingen databas behövs.
+- **Miljö:** bara Vercel Production skickar mejl. Preview och lokalt loggas aviseringen som
+  `"zoltra":"ops_alert"` med `"outcome":"skipped"`, så att testhändelser i Preview aldrig ger mejl.
+- **Tillförlitlighet:** aviseringen kastar aldrig och ändrar inte jobbets svar. Ett misslyckat utskick loggas som
+  `"zoltra":"ops_alert"` med `"outcome":"failed"`. Lyckade körningar ger inget mejl.
+
+**Aktivering inför lansering:** kräver bara att `RESEND_API_KEY` och `AUTH_EMAIL_FROM` finns i miljön (redan krav för
+systemmejlen) och att avsändardomänen är verifierad i Resend. Kontrollera efter Production-deploy att mejl kan tas
+emot på administratörsadressen. **Inte täckt:** uteblivna körningar (jobbet körs inte alls) – kräver larm i Vercel
+Pro (B11) eller daglig kontroll under Vercel → Cron Jobs.
+
 ## Logghändelser och larmnivåer
 
 | Händelse (`"zoltra":…`) | Villkor | Nivå | Åtgärd |

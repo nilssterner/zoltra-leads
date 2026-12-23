@@ -4,6 +4,7 @@ import { syncStripeEvents } from '@/lib/billing/sync'
 import { pruneLeadSearches } from '@/lib/leadSearches'
 import { processReviewNotifications } from '@/lib/billing/reviewNotify'
 import { opsLog, errorCategory } from '@/lib/log'
+import { alertAdmin, alertCategory } from '@/lib/opsAlert'
 
 // Daglig avstämning (Vercel Cron, vercel.json): hämtar Stripe-händelser som webhooken missade – t.ex. en förnyelse
 // för en användare som inte loggar in – och tillämpar dem med webhookens logik. Idempotent (stripe_events).
@@ -23,15 +24,24 @@ export async function GET(req: NextRequest) {
   // Sökhistorik äldre än 30 dagar raderas även för konton som inte söker igen
   const started = Date.now()
   let pruned = true
-  await pruneLeadSearches().catch(err => { pruned = false; opsLog('error', 'cron_step', { job: 'billing-sync', step: 'prune_lead_searches', ...errorCategory(err) }) })
+  // Misslyckade delsteg: aviseras till administratören efter körningen (påverkar inte svaret)
+  const failures: { category: string; description: string }[] = []
+  await pruneLeadSearches().catch(err => {
+    pruned = false
+    opsLog('error', 'cron_step', { job: 'billing-sync', step: 'prune_lead_searches', ...errorCategory(err) })
+    failures.push({ category: `prune_lead_searches:${alertCategory(err)}`, description: 'Gallringen av sökhistorik äldre än 30 dagar misslyckades.' })
+  })
   // Granskningsärenden: aviseringar som inte gick fram och påminnelser efter 2 arbetsdagar (ingen återbetalning)
   const notified = await processReviewNotifications().catch(err => {
     opsLog('error', 'cron_step', { job: 'billing-sync', step: 'review_notifications', ...errorCategory(err) })
+    failures.push({ category: `review_notifications:${alertCategory(err)}`, description: 'Aviseringar och påminnelser för granskningsärenden kunde inte behandlas.' })
     return null
   })
+  const alert = async () => { for (const f of failures) await alertAdmin('billing-sync', f.category, f.description) }
   const stripe = getStripe()
   if (!stripe) {
     opsLog(pruned && notified ? 'info' : 'error', 'cron_run', { job: 'billing-sync', ok: pruned && notified != null, stripe: 'not_configured', pruned, notified: notified ?? undefined, ms: Date.now() - started })
+    await alert()
     return NextResponse.json({ synced: false, notified })
   }
   try {
@@ -39,10 +49,13 @@ export async function GET(req: NextRequest) {
     const ok = pruned && notified != null
     // retry_later: händelser som ännu inte kunde kopplas till ett konto (varning, inte fel i körningen)
     opsLog(!ok ? 'error' : result.retry_later ? 'warn' : 'info', 'cron_run', { job: 'billing-sync', ok, stripe: 'synced', pruned, ...result, notified: notified ?? undefined, ms: Date.now() - started })
+    await alert()
     return NextResponse.json({ synced: true, ...result, notified })
   } catch (err) {
     logStripeError('Daglig Stripe-avstämning misslyckades', err)
     opsLog('error', 'cron_run', { job: 'billing-sync', ok: false, stripe: 'failed', pruned, ...errorCategory(err), ms: Date.now() - started })
+    failures.push({ category: `stripe_sync:${alertCategory(err)}`, description: 'Den dagliga avstämningen mot Stripe misslyckades. Missade händelser tas igen vid nästa körning (7 dygns fönster).' })
+    await alert()
     return NextResponse.json({ synced: false }, { status: 503 })
   }
 }

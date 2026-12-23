@@ -33,14 +33,24 @@ export function mockFetch(handler: FetchHandler | null) { fetchHandler = handler
 
 export const fetchCalls: string[] = []
 export const sentEmails: { to: string; subject: string; text: string; key?: string | null }[] = []
-/** failNext: nästa mejl till Resend misslyckas (status 500) */
-export const emailControl = { failNext: false }
+/**
+ * failNext: nästa mejl till Resend misslyckas (status 500).
+ * idempotency: som Resend – en idempotensnyckel som redan tagits emot ger 409 och inget nytt mejl
+ * (avstängt som standard; resendKeys är nycklarna som "Resend" har sett, även efter en "omstart" av appen).
+ */
+export const emailControl = { failNext: false, idempotency: false }
+export const resendKeys = new Set<string>()
 export function resetFetchCalls() { fetchCalls.length = 0 }
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = input instanceof Request ? input.url : String(input)
   if (url === 'https://api.resend.com/emails') {
     if (emailControl.failNext) { emailControl.failNext = false; return new Response('{}', { status: 500 }) }
-    sentEmails.push({ ...JSON.parse(String(init?.body)), key: new Headers(init?.headers).get('idempotency-key') })
+    const key = new Headers(init?.headers).get('idempotency-key')
+    if (emailControl.idempotency && key) {
+      if (resendKeys.has(key)) return new Response(JSON.stringify({ name: 'invalid_idempotent_request' }), { status: 409 })
+      resendKeys.add(key)
+    }
+    sentEmails.push({ ...JSON.parse(String(init?.body)), key })
     return new Response(JSON.stringify({ id: 'stub' }), { status: 200 })
   }
   fetchCalls.push(url)

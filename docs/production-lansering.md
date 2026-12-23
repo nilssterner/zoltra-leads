@@ -62,6 +62,13 @@ Juridiska frågor i detalj: `docs/legal-review-2026.md` (avsnitt 3 och 7). Drift
       skärmläsare), markeringen "Anteckning" när ett lead har anteckningar och fokus tillbaka till knappen när
       detaljvyn stängs. Anteckningar, uppföljning och status fungerar som tidigare (test i `tests/launch-fixes.test.ts`).
       CSV-export av Pipeline är inte implementerad (kräver SCB:s villkor, C2).
+- [x] A4. Driftavisering via Resend (`lib/opsAlert.ts`) till administratören (`ADMIN_EMAIL` i
+      `lib/billing/reviewNotify.ts`) när billing-sync eller ett av dess delsteg misslyckas, när scb-recheck har
+      misslyckade eller för gamla kontroller eller inte kan köras, och vid fel eller saknad konfiguration i
+      Stripe-webhooken. Bara Production skickar; högst ett mejl per jobb, kategori och dygn även mellan instanser (Resends
+      idempotensnyckel); påverkar aldrig jobbets svar; misslyckat
+      utskick loggas som `ops_alert`. Testat med mockad Resend (`tests/stripe.test.ts`). Uteblivna körningar
+      upptäcks fortfarande bara med larm i Vercel Pro (B11) eller manuell kontroll.
 
 ### B. Kräver ditt beslut
 - [ ] B1. Pusha stripe-preview (0b2969e, 7aaf5ef) och granska Preview-deployen. **[BLOCKERAR]**
@@ -75,6 +82,9 @@ Juridiska frågor i detalj: `docs/legal-review-2026.md` (avsnitt 3 och 7). Drift
 - [ ] B8. Stripe Live: begränsad `rk_live_`-nyckel, live-webhook, portalinställningar, pilotlista. **[BLOCKERAR betalningar]**
 - [ ] B9. Skarp CSP i Production efter granskningen i D2.
 - [ ] B10. Merge till `main` och Production-deploy efter D1–D2.
+- [ ] B11. Vercel-plan: Hobby får enligt Vercels villkor bara användas för personligt, icke-kommersiellt bruk.
+      En betald SaaS kräver Pro. Pro ger också larm (Observability Plus) och 1 dygns loggar i stället för 1 timme.
+      **[BLOCKERAR]** (beslut och kostnad hos dig; verifiera aktuell plan i Vercel)
 
 ### C. Kräver jurist eller extern part
 - [ ] C1. Juristfrågorna A1–A8: rättslig grund och lagringstider, biträdesavtal och tredjelandsöverföring, ångerrätt,
@@ -119,12 +129,11 @@ Godkänt:
 - AI-mejl: generering, redigering och kopiering.
 - Sökhistorik: öppnas utan nytt kreditavdrag.
 - Pipeline: ändring av status och anteckningar.
+- Pipeline på mobil: kortvyn under 640 px (verifierad efter deploy av daa735c).
 - CSP (Report-Only): bara förväntade varningar i Preview från `vercel.live`, samt att `report-to` saknas
   (policyn har avsiktligt ingen rapportadress).
 
 Kvarstår (D1 och D2 är inte klara):
-- Pipeline på mobil med den nya kortvyn (efter nästa Preview-deploy): kort i stället för tabell under 640 px,
-  Detaljer / anteckningar, status, Ta bort och ingen horisontell skrollning.
 - Glömt lösenord, bekräftelselänk och utloggning; Mitt konto (export och radering – med och utan abonnemang).
 - Sparade leads från sökresultat, uppföljningsdatum och filter i Pipeline; statistik.
 - `/abonnemang`: felrutan vid tillfälligt fel, och köpruta och Stripe Checkout (betalningstester är pausade).
@@ -132,6 +141,64 @@ Kvarstår (D1 och D2 är inte klara):
 - `/testmejl` ger 404 och utskicksfliken visar bara Sparade leads och Statistik.
 - Tangentbordsnavigation (Tab, Enter, Esc i dialoger) och skärmläsare på de viktigaste flödena.
 - CSP på återstående sidor: konto, admin, abonnemang, köpflödet och felsidan.
+
+### Drift och Production: kontrollerat läge och åtgärdsplan (2026-12-23)
+
+**Kontrollerat i repot (fakta):**
+- Cron (`vercel.json`): `/api/cron/billing-sync` 03.30 UTC och `/api/cron/scb-recheck` 04.15 UTC, båda kräver
+  `CRON_SECRET`. Vercel Cron körs bara mot Production; i Preview anropas de manuellt.
+- Bygget på Vercel stoppas utom för Preview av stripe-preview och Production av `main` med aktiverad
+  `lib/launch-gate.json` (`next.config.js`), och kräver `verify ok` mot miljöns Neon-gren och Blob-lager.
+- Deployment Protection omfattar Production (kontroll 2026-12-22, se drift-dokumentet). Ingen ny kontroll gjord.
+- Vercel-inställningar och värden kan inte läsas härifrån (ingen Vercel CLI). Allt nedan under "Vercel" kontrolleras manuellt.
+
+**Miljövariabler som koden läser (bara namn; status kontrolleras i Vercel per miljö):**
+- Krävs i Production: `DATABASE_URL`, `DATABASE_CA_CERT` (om TLS-certifikat används), `BETTER_AUTH_SECRET`,
+  `BETTER_AUTH_URL`, `NEXT_PUBLIC_BASE_URL`, `CRON_SECRET`, `ZOLTRA_EMAIL_HASH_KEY`, `ZOLTRA_LEAD_SOURCE` (= `scb`),
+  `SCB_API_KEY`, `ANTHROPIC_API_KEY`, `RESEND_API_KEY`, `AUTH_EMAIL_FROM`, `BLOB_READ_WRITE_TOKEN`, `BLOB_STORE_ID`,
+  `ZOLTRA_SUPPRESSION_KEY`, `ZOLTRA_ADMIN_USER_IDS`, `ZOLTRA_SUPPRESSION_ADMIN`.
+- Stripe (först vid betalningspiloten): `STRIPE_SECRET_KEY` (`rk_live_`), `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO`,
+  `STRIPE_PRICE_PREMIUM`, `STRIPE_TAX_RATE_SE`, `ZOLTRA_STRIPE_LIVE`, `ZOLTRA_STRIPE_LIVE_ALLOWLIST`.
+- Ska **saknas** i Production: `STRIPE_AUTOMATIC_TAX`, `STRIPE_INTRO_COUPON`, `ZOLTRA_LIVE_TEST`, `ZOLTRA_MOCK_EXTERNAL`,
+  `ZOLTRA_SCB_MOCK`, `ZOLTRA_SEARCH_HISTORY_UNVERIFIED` (om inte uttryckligen beslutat), testnycklar (`sk_test_`/`rk_test_`).
+- Används inte vid lansering (e-postintegrationerna avstängda): `GOOGLE_CLIENT_*`, `MICROSOFT_CLIENT_*`, `GOOGLE_PLACES_API_KEY`.
+
+**Stripe-webhookens åtkomstkrav:** `POST https://zoltraleads.se/api/stripe/webhook` måste nås utan Vercel-inloggning
+(kräver B2) och signeras med `STRIPE_WEBHOOK_SECRET` från live-destinationen. Händelser: de 12 i `docs/stripe.md`.
+
+**Vercel Hobby, begränsningar (Vercels dokumentation, 2026-12-23):**
+- Cron: högst en körning per dygn och jobb, och körningen kan ske när som helst under den angivna timmen.
+  Zoltras två dagliga jobb ryms; larmgränsen för uteblivna körningar ska vara minst 26 timmar.
+- Runtime-loggar sparas bara 1 timme (Pro: 1 dygn). Larm som bygger på loggarna fungerar inte i efterhand.
+- Larm (Observability Plus, inklusive anomalilarm för fel) finns bara i Pro och Enterprise.
+- Vercel anger Cron Jobs som äldre funktion som ersätts av Vercel Schedules; befintliga jobb fortsätter fungera.
+- Villkor: Hobby är för personligt, icke-kommersiellt bruk (se B11).
+
+**Larm som återstår (inget är uppsatt):**
+1. Fel i webhooken (`stripe_webhook` med `error`, `not_configured`, `mode_rejected`) – kritiskt, direkt.
+2. `cron_run` med `"ok":false`, och ingen `cron_run` för `billing-sync` på 26 timmar – hög.
+3. `server_error` som ökar, och alla fel i `/api/billing/*` och `/api/account/*` – hög.
+4. 5xx över 2 % under 5 minuter – hög.
+5. Stripe Live: e-postlarm för misslyckade webhookleveranser – hög, vid betalningspiloten.
+6. `cron_step`, `review_notifications`, `retry_later` > 1 timme för samma händelse – medel.
+
+**Enklaste säkra lösning:** Vercel Pro (B11) med Observability Plus: anomalilarm för fel per route (täcker 1, 3, 4)
+och larm på loggfrågor för 1, 2 och 6. Stripes kostnadsfria e-postlarm för 5. Utan Pro: Stripes larm, daglig manuell
+kontroll under Vercel → Cron Jobs, och A4 för misslyckade körningar.
+
+**Verifierat i koden (2026-12-23):** testnycklar och testhändelser avvisas i Vercel Production
+(`productionDeployment()`), mockläge och `ZOLTRA_LIVE_TEST`/`ZOLTRA_SCB_MOCK` gäller bara i `next dev` utan
+`VERCEL`, och ingen logg skriver ut miljövariabler. `ZOLTRA_SEARCH_HISTORY_UNVERIFIED` slår på sökhistorik utan
+skriftlig SCB-licens och ska bara sättas efter beslut (C2).
+
+**Kan göras säkert nu (utan att öppna Production):**
+- B4: kontrollera variablernas namn och prefix i Vercel för Preview och Production enligt listan ovan.
+- Sätt upp larm 1–4 och 6 i Vercel (de utlöses först när trafik finns; ingen påverkan på Production).
+- Kontrollera i Vercel → Cron Jobs att båda jobben är registrerade för Production.
+
+**Måste vänta till lanseringen:**
+- B2 (öppna Production), därefter D4: HEAD-kontroll, cron-körningar och webbplatsen utan inloggning.
+- Larm 5, live-webhooken och Stripe-variablerna vid betalningspiloten (B8, D5).
 
 ### Beroenden och arbetsordning
 1. **Parallellt direkt:** C1–C5 till juristen och SCB · B1 → D1, D2 · B5 → A1 → D3 · A2.

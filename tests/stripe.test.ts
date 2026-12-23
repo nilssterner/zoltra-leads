@@ -1,4 +1,4 @@
-import { fetchCalls, mockFetch, resetFetchCalls, sentEmails, emailControl } from './setup'
+import { fetchCalls, mockFetch, resetFetchCalls, sentEmails, emailControl, resendKeys } from './setup'
 import Stripe from 'stripe'
 import { test, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
@@ -902,6 +902,133 @@ test('webhookloggar: utfall, händelsetyp och id per anrop – inga personuppgif
   // Ingen e-post, inga kund- eller abonnemangs-id, inga nycklar eller webhookhemligheter i loggarna
   const all = JSON.stringify([...ok.lines, ...bad.lines, ...unknown.lines])
   for (const secret of ['@', 'cus_', 'sub_', 'sk_test_', 'whsec_', ENV.STRIPE_WEBHOOK_SECRET]) assert.ok(!all.includes(secret), secret)
+})
+
+test('driftavisering (cron): mejl till administratören vid fel, aldrig vid lyckad körning, högst en gång per dygn, utan känsliga uppgifter', async () => {
+  const { resetOpsAlertsForTests } = load<typeof import('@/lib/opsAlert')>('@/lib/opsAlert')
+  const cron = load<typeof import('@/app/api/cron/billing-sync/route')>('@/app/api/cron/billing-sync/route').GET
+  const call = () => cron(new NextRequest(`${BASE}/api/cron/billing-sync`, { headers: { authorization: 'Bearer cron-avisering-hemlighet' } }))
+  const alerts = () => sentEmails.filter(m => /misslyckades$/.test(m.subject))
+  const env = process.env as Record<string, string | undefined>
+  const savedEnv = { VERCEL: env.VERCEL, VERCEL_ENV: env.VERCEL_ENV }
+  process.env.CRON_SECRET = 'cron-avisering-hemlighet'
+  // Bara Vercel Production skickar aviseringar
+  Object.assign(env, { VERCEL: '1', VERCEL_ENV: 'production' })
+  STRIPE_EVENTS.length = 0
+  resetOpsAlertsForTests()
+  sentEmails.length = 0
+  emailControl.idempotency = true
+  const quiet = console.error
+  try {
+    // Lyckad körning: ingen avisering
+    const ok = await call()
+    assert.equal(ok.status, 200)
+    const okBody = await ok.json()
+    assert.equal(alerts().length, 0)
+
+    // Ett delsteg misslyckas (sökhistoriken kan inte gallras): svaret är detsamma, en avisering skickas
+    console.error = () => {}
+    await db.query('ALTER TABLE lead_searches RENAME TO lead_searches_tillfalligt')
+    let failed: Response
+    try {
+      failed = await call()
+      assert.equal((await call()).status, 200, 'andra körningen samma dygn')
+    } finally {
+      await db.query('ALTER TABLE lead_searches_tillfalligt RENAME TO lead_searches')
+    }
+    assert.equal(failed.status, 200)
+    assert.deepEqual(Object.keys(await failed.json()).sort(), Object.keys(okBody).sort(), 'avisering ändrar inte svaret')
+    assert.equal(alerts().length, 1, 'högst en avisering per jobb, kategori och dygn')
+    const mail = alerts()[0]
+    assert.equal(mail.to, 'nils@zoltra.se')
+    assert.match(mail.subject, /^Zoltra \(Production\): billing-sync misslyckades$/)
+    assert.match(mail.text, /Jobb: billing-sync/)
+    assert.match(mail.text, /Tidpunkt \(UTC\): \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/)
+    assert.match(mail.text, /Miljö: Production/)
+    assert.match(mail.text, /Felkategori: prune_lead_searches:[A-Za-z]+/)
+    assert.match(mail.text, /Gallringen av sökhistorik/)
+    assert.match(String(mail.key), /^zoltra-ops-Production-billing-sync-prune_lead_searches/)
+
+    // Ny serverinstans eller omstart (minnet tomt): Resend känner igen nyckeln, inget nytt mejl
+    resetOpsAlertsForTests()
+    await db.query('ALTER TABLE lead_searches RENAME TO lead_searches_tillfalligt')
+    try {
+      assert.equal((await call()).status, 200)
+    } finally {
+      await db.query('ALTER TABLE lead_searches_tillfalligt RENAME TO lead_searches')
+    }
+    assert.equal(alerts().length, 1, 'dubblettskyddet gäller mellan instanser (Resends idempotensnyckel)')
+    for (const secret of ['cron-avisering-hemlighet', 'lead_searches_tillfalligt', 'relation', 'postgres', ENV.STRIPE_SECRET_KEY]) {
+      assert.ok(!mail.text.includes(secret) && !mail.subject.includes(secret), secret)
+    }
+
+    // Resend fungerar inte: felet loggas, körningen påverkas inte
+    resetOpsAlertsForTests()
+    resendKeys.clear()
+    const logs: string[] = []
+    console.error = (...a: unknown[]) => { logs.push(String(a[0])) }
+    await db.query('ALTER TABLE lead_searches RENAME TO lead_searches_tillfalligt')
+    emailControl.failNext = true
+    try {
+      assert.equal((await call()).status, 200)
+    } finally {
+      await db.query('ALTER TABLE lead_searches_tillfalligt RENAME TO lead_searches')
+    }
+    assert.ok(logs.some(l => l.includes('"zoltra":"ops_alert"') && l.includes('"outcome":"failed"')), 'misslyckat utskick loggas')
+  } finally {
+    console.error = quiet
+    emailControl.failNext = false
+    emailControl.idempotency = false
+    resendKeys.clear()
+    delete process.env.CRON_SECRET
+    if (savedEnv.VERCEL === undefined) delete env.VERCEL; else env.VERCEL = savedEnv.VERCEL
+    if (savedEnv.VERCEL_ENV === undefined) delete env.VERCEL_ENV; else env.VERCEL_ENV = savedEnv.VERCEL_ENV
+    resetOpsAlertsForTests()
+  }
+})
+
+test('driftavisering: bara Production skickar, rensad beskrivning, säkra kategorier, idempotensnyckel per dygn och 409 som dubblett', async () => {
+  const { alertAdmin, resetOpsAlertsForTests } = load<typeof import('@/lib/opsAlert')>('@/lib/opsAlert')
+  const env = process.env as Record<string, string | undefined>
+  resetOpsAlertsForTests()
+  sentEmails.length = 0
+  const saved = { VERCEL: env.VERCEL, VERCEL_ENV: env.VERCEL_ENV }
+  try {
+    env.VERCEL = '1'
+    const day = Date.parse('2026-12-23T03:31:00Z')
+    // Fel miljö: Preview och lokalt skickar aldrig mejl
+    for (const [vercel, vercelEnv] of [['1', 'preview'], ['1', 'development'], [undefined, 'production'], [undefined, undefined]] as const) {
+      if (vercel) env.VERCEL = vercel; else delete env.VERCEL
+      if (vercelEnv) env.VERCEL_ENV = vercelEnv; else delete env.VERCEL_ENV
+      assert.equal(await alertAdmin('scb-recheck', 'checks_failed', 'x', day), 'skipped', `${vercel}/${vercelEnv}`)
+    }
+    assert.equal(sentEmails.length, 0)
+    env.VERCEL = '1'
+    env.VERCEL_ENV = 'production'
+    assert.equal(await alertAdmin('scb-recheck', 'checks_failed', 'fel för anna@example.se med sk_live_abc postgres://u:p@h/db cus_Q1', day), 'sent')
+    assert.equal(await alertAdmin('scb-recheck', 'checks_failed', 'igen', day + 60_000), 'duplicate')
+    assert.equal(await alertAdmin('scb-recheck', 'checks_failed', 'nästa dygn', day + 24 * 3600_000), 'sent')
+    assert.equal(await alertAdmin('ogiltigt jobb med mellanslag', 'kategori med <html>', 'x', day), 'sent')
+    const [first, , odd] = sentEmails
+    assert.match(first.subject, /^Zoltra \(Production\): scb-recheck misslyckades$/)
+    assert.match(first.text, /Tidpunkt \(UTC\): 2026-12-23T03:31:00\.000Z/)
+    for (const leak of ['anna@example.se', 'sk_live_abc', 'postgres://', 'cus_Q1']) assert.ok(!first.text.includes(leak), leak)
+    assert.equal(first.key, 'zoltra-ops-Production-scb-recheck-checks_failed-2026-12-23')
+    assert.equal(sentEmails[1].key, 'zoltra-ops-Production-scb-recheck-checks_failed-2026-12-24')
+    // 409 från Resend (nyckeln redan använd av en annan instans): dubblett, inte fel
+    emailControl.idempotency = true
+    resendKeys.add('zoltra-ops-Production-stripe-webhook-not_configured-2026-12-23')
+    assert.equal(await alertAdmin('stripe-webhook', 'not_configured', 'x', day), 'duplicate')
+    assert.equal(sentEmails.length, 3)
+    assert.match(odd.text, /Jobb: okänt-jobb/)
+    assert.match(odd.text, /Felkategori: okänd/)
+  } finally {
+    emailControl.idempotency = false
+    resendKeys.clear()
+    if (saved.VERCEL === undefined) delete env.VERCEL; else env.VERCEL = saved.VERCEL
+    if (saved.VERCEL_ENV === undefined) delete env.VERCEL_ENV; else env.VERCEL_ENV = saved.VERCEL_ENV
+    resetOpsAlertsForTests()
+  }
 })
 
 test('daglig Stripe-avstämning (cron): kräver CRON_SECRET och tar igen missade händelser för konton som inte loggar in', async () => {

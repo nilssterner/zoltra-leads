@@ -4,6 +4,7 @@ import { getStripe, eventModeAllowed } from '@/lib/billing/config'
 import { processStripeEvent, RetryLaterError } from '@/lib/billing/webhook'
 import { processReviewNotifications } from '@/lib/billing/reviewNotify'
 import { opsLog, errorCategory } from '@/lib/log'
+import { alertAdmin, alertCategory } from '@/lib/opsAlert'
 
 // Stripe-webhook. Endast signaturverifierade händelser tillämpas (STRIPE_WEBHOOK_SECRET).
 // Varje anrop loggas som en JSON-rad ("zoltra":"stripe_webhook") med utfall, händelsetyp, händelsens id hos Stripe,
@@ -16,6 +17,7 @@ export async function POST(req: NextRequest) {
   const started = Date.now()
   if (!secret || !stripe) {
     opsLog('error', 'stripe_webhook', { outcome: 'not_configured', status: 503 })
+    waitUntil(alertAdmin('stripe-webhook', 'not_configured', 'Stripe-webhooken tog emot en händelse men Stripe är inte konfigurerat (nyckel eller webhookhemlighet saknas).').then(() => undefined))
     return NextResponse.json({ error: 'Betalningar är inte konfigurerade.' }, { status: 503 })
   }
 
@@ -56,6 +58,7 @@ export async function POST(req: NextRequest) {
       opsLog('warn', 'stripe_webhook', { ...base, outcome: 'retry_later', reason: err.constructor.name, status: 500, ms: Date.now() - started })
     } else {
       opsLog('error', 'stripe_webhook', { ...base, outcome: 'error', ...errorCategory(err), status: 500, ms: Date.now() - started })
+      waitUntil(alertAdmin('stripe-webhook', alertCategory(err), `En Stripe-händelse (${event.type}) kunde inte behandlas. Stripe försöker igen.`).then(() => undefined))
     }
     return NextResponse.json({ error: 'Försök igen.' }, { status: 500 })
   }

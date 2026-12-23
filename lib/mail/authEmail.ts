@@ -49,7 +49,8 @@ export async function sendAuthEmail({ to, subject, text }: AuthEmail, idempotenc
     headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}) },
     body: JSON.stringify({ from, to, subject, text }),
   })
-  if (!res.ok) throw new Error(`E-postutskick misslyckades: ${res.status}`)
+  // status följer med felet (t.ex. 409 när Resend redan har tagit emot samma idempotensnyckel)
+  if (!res.ok) throw Object.assign(new Error(`E-postutskick misslyckades: ${res.status}`), { status: res.status })
 }
 
 export function resetPasswordEmail(to: string, url: string): AuthEmail {
