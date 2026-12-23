@@ -100,7 +100,8 @@ export default function SavedLeadDetails({ lead, statusControl, onClose, onRemov
 
   return (
     <section aria-labelledby="saved-lead-name" className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
-      <button type="button" onClick={onClose} className="mb-4 text-xs font-medium text-blue-600 hover:underline">
+      <button type="button" onClick={onClose}
+        className="mb-4 inline-flex min-h-[44px] items-center rounded-md text-xs font-medium text-blue-600 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
         ← Tillbaka till Pipeline
       </button>
       <h3 id="saved-lead-name" ref={heading} tabIndex={-1} className="text-lg font-semibold text-slate-900 focus:outline-none">

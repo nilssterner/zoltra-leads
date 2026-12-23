@@ -58,6 +58,10 @@ Juridiska frågor i detalj: `docs/legal-review-2026.md` (avsnitt 3 och 7). Drift
       "Zoltra lokal" – kräver B5.
 - [x] A2. `app/global-error.tsx`: allmän svensk felsida vid oväntade renderingsfel med Försök igen och Till
       startsidan, tillgänglig och utan tekniska detaljer (test i `tests/launch-fixes.test.ts`).
+- [x] A3. Pipeline: synlig knapp "Detaljer / anteckningar" per lead (minst 44 px, fokusring, namngiven för
+      skärmläsare), markeringen "Anteckning" när ett lead har anteckningar och fokus tillbaka till knappen när
+      detaljvyn stängs. Anteckningar, uppföljning och status fungerar som tidigare (test i `tests/launch-fixes.test.ts`).
+      CSV-export av Pipeline är inte implementerad (kräver SCB:s villkor, C2).
 
 ### B. Kräver ditt beslut
 - [ ] B1. Pusha stripe-preview (0b2969e, 7aaf5ef) och granska Preview-deployen. **[BLOCKERAR]**
@@ -101,6 +105,8 @@ Förutsättning: B1 (Preview-deploy av stripe-preview). Preview sätter `Content
    Mitt konto (export, radering avbruten), `/abonnemang`, prissidan och köprutan, juridiska sidor, `/admin/granskning`.
    Ingen horisontell scroll, dialoger går att skrolla, knappar fungerar med tangentbord (Tab, Enter, Esc).
 3. **Felvägar:** `/testmejl` ger 404; utskicksfliken visar bara Sparade leads och Statistik.
+   **Pipeline:** öppna och stäng "Detaljer / anteckningar" med mus och tangentbord, spara en anteckning och se
+   markeringen "Anteckning" i listan; kontrollera raderna på mobil (horisontell scroll bara i tabellen).
 4. **CSP:** konsolen öppen med "Preserve log" på varje sida ovan; notera varje Report-Only-rapport. Vercels
    verktygsfält (`vercel.live`) är förväntat. Övriga rapporter utreds innan B9.
 

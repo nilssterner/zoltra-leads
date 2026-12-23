@@ -13,6 +13,7 @@ import OutreachTab from '@/components/outreach/OutreachTab'
 import TestmejlPage from '@/app/testmejl/page'
 import { fetchBillingStatus, EMPTY_BILLING } from '@/lib/billing/types'
 import GlobalError from '@/app/global-error'
+import { hasNotes } from '@/components/outreach/PipelineView'
 
 // Regressionstester inför lansering: avstängda e-postfunktioner, testinkorgen och statushämtningen.
 
@@ -91,4 +92,29 @@ test('global-error: svensk felsida med Försök igen och Till startsidan, tillg�
   assert.match(src, /^'use client'/, 'klientkomponent (krav i Next.js)')
   assert.match(src, /onClick=\{\(\) => reset\(\)\}/)
   assert.ok(!/error\.(message|stack|digest)|\{error\}/.test(src), 'felets innehåll visas aldrig')
+})
+
+test('pipeline: synlig knapp Detaljer / anteckningar per lead, markering för anteckningar och fokus tillbaka vid stängning', () => {
+  assert.equal(hasNotes({ notes: 'Ring på tisdag' }), true)
+  for (const notes of [null, '', '   \n ']) assert.equal(hasNotes({ notes } as never), false, JSON.stringify(notes))
+
+  const view = readFileSync(path.join(PROJECT_ROOT, 'components/outreach/PipelineView.tsx'), 'utf8')
+  // Knappen: på varje rad, namngiven för skärmläsare, minst 44 px, synlig fokusring och samma öppning som namnet
+  assert.match(view, /data-details-for=\{lead\.id\}\s+aria-label=\{`Detaljer och anteckningar för \$\{lead\.name\}`\}/)
+  const button = view.slice(view.indexOf('data-details-for={lead.id}'), view.indexOf('Detaljer / anteckningar'))
+  assert.match(button, /min-h-\[44px\]/)
+  assert.match(button, /focus-visible:ring-2/)
+  assert.equal((view.match(/onClick=\{\(\) => openDetails\(lead\.id\)\}/g) ?? []).length, 2, 'namnet och knappen öppnar samma detaljvy')
+  // Markeringen visas bara när det finns anteckningar och har synlig text
+  assert.match(view, /\{hasNotes\(lead\) && \(\s*<span[^>]*title="Leadet har anteckningar">Anteckning<\/span>/)
+  // Fokus återgår till knappen för samma lead när detaljvyn stängs
+  assert.match(view, /document\.querySelector<HTMLButtonElement>\(`\[data-details-for="\$\{CSS\.escape\(id\)\}"\]`\)\?\.focus\(\)/)
+  // Ta bort finns kvar med samma bekräftelse
+  assert.match(view, /aria-label=\{`Ta bort \$\{lead\.name\}`\}/)
+
+  // Detaljvyn: Tillbaka-knapp med fokusring, fältet för anteckningar och uppföljning som tidigare
+  const details = readFileSync(path.join(PROJECT_ROOT, 'components/outreach/SavedLeadDetails.tsx'), 'utf8')
+  assert.match(details, /onClick=\{onClose\}[\s\S]{0,200}min-h-\[44px\][\s\S]{0,200}focus-visible:ring-2[\s\S]{0,100}Tillbaka till Pipeline/)
+  assert.match(details, /<textarea id="saved-lead-notes"/)
+  assert.match(details, /body: JSON\.stringify\(\{ notes, nextFollowUp: followUp \|\| null \}\)/)
 })

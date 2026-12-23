@@ -27,6 +27,11 @@ interface PipelineViewProps {
   onCreateEmail?: (lead: LeadContact) => void
 }
 
+/** Har leadet sparade anteckningar (inte bara blanksteg)? */
+export function hasNotes(lead: Pick<LeadContact, 'notes'>): boolean {
+  return Boolean(lead.notes && lead.notes.trim())
+}
+
 export default function PipelineView({ onRemoved, onCreateEmail }: PipelineViewProps = {}) {
   const [leads, setLeads] = useState<LeadContact[]>([])
   const [loading, setLoading] = useState(true)
@@ -40,6 +45,15 @@ export default function PipelineView({ onRemoved, onCreateEmail }: PipelineViewP
   const [removeError, setRemoveError] = useState<string | null>(null)
   // Sparat lead som visas i detaljvyn (stängs automatiskt om leadet tas bort)
   const [openId, setOpenId] = useState<string | null>(null)
+  // När detaljvyn stängs flyttas fokus tillbaka till knappen som öppnade den (tangentbord och skärmläsare)
+  const returnFocusTo = useRef<string | null>(null)
+  const openDetails = (id: string) => { returnFocusTo.current = id; setOpenId(id) }
+  useEffect(() => {
+    if (openId !== null || !returnFocusTo.current) return
+    const id = returnFocusTo.current
+    returnFocusTo.current = null
+    document.querySelector<HTMLButtonElement>(`[data-details-for="${CSS.escape(id)}"]`)?.focus()
+  }, [openId])
   // Filter och sortering i listan (påverkar inte vad som sparas)
   const [statusFilter, setStatusFilter] = useState<LeadStatus | 'alla'>('alla')
   const [followUpFilter, setFollowUpFilter] = useState<FollowUpFilter>('alla')
@@ -207,10 +221,14 @@ export default function PipelineView({ onRemoved, onCreateEmail }: PipelineViewP
           {visible.map(lead => (
             <tr key={lead.id} className="hover:bg-slate-50">
               <td className="px-4 py-3">
-                <button type="button" onClick={() => setOpenId(lead.id)} aria-label={`Visa detaljer för ${lead.name}`}
+                <button type="button" onClick={() => openDetails(lead.id)} aria-label={`Visa detaljer för ${lead.name}`}
                   className="text-left font-medium text-slate-900 hover:text-blue-600 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded">
                   {lead.name}
                 </button>
+                {hasNotes(lead) && (
+                  <span className="ml-2 inline-flex items-center rounded bg-amber-50 px-1.5 py-0.5 align-middle text-[10px] font-medium text-amber-800"
+                    title="Leadet har anteckningar">Anteckning</span>
+                )}
                 <p className="text-xs text-slate-500">{lead.email || (lead.suppressed?.includes('email') ? <span className="italic">E-postadressen visas inte efter en invändning</span> : 'Ingen e-post hittad')}</p>
               </td>
               <td className="px-4 py-3 text-xs text-slate-500">
@@ -233,10 +251,17 @@ export default function PipelineView({ onRemoved, onCreateEmail }: PipelineViewP
                 {new Date(lead.updated_at).toLocaleDateString('sv-SE')}
               </td>
               <td className="px-4 py-3 text-right">
-                <button type="button" onClick={() => { setRemoveError(null); setPendingRemove(lead) }} aria-label={`Ta bort ${lead.name}`}
-                  className="rounded-lg border border-red-200 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 whitespace-nowrap">
-                  Ta bort
-                </button>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button type="button" onClick={() => openDetails(lead.id)} data-details-for={lead.id}
+                    aria-label={`Detaljer och anteckningar för ${lead.name}`}
+                    className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-300 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+                    Detaljer / anteckningar
+                  </button>
+                  <button type="button" onClick={() => { setRemoveError(null); setPendingRemove(lead) }} aria-label={`Ta bort ${lead.name}`}
+                    className="inline-flex min-h-[44px] items-center rounded-lg border border-red-200 px-2.5 text-xs font-medium text-red-700 hover:bg-red-50 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500">
+                    Ta bort
+                  </button>
+                </div>
               </td>
             </tr>
           ))}
