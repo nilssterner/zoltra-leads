@@ -48,18 +48,67 @@ mejlhistorik ändras inte.
 Vid fel: ett stoppat bygge driftsätter inget. Migreringsblocken rullar tillbaka sig själva. Kod återställs med
 `git revert`; databasen från backupgrenen.
 
-## Kvar att besluta (blockerar lansering)
+## Lanseringsplan och checklista (utgångspunkt 7aaf5ef, 2026-12-22)
 
-Uppdaterat 2026-12-22. Juridiska frågor: se den prioriterade checklistan i `docs/legal-review-2026.md`, avsnitt 7.
-Drift, larm, Deployment Protection och CSP: se `docs/drift-och-overvakning.md`.
+Ersätter tidigare listor under "Kvar att besluta". **[BLOCKERAR]** = måste vara klart före öppen lansering.
+Juridiska frågor i detalj: `docs/legal-review-2026.md` (avsnitt 3 och 7). Drift och larm: `docs/drift-och-overvakning.md`.
 
-- Google Places-data: Production har 0 sparade leads men 1 mejlgenerering – avgör om den ska rensas.
-- Stripe skarpt läge (`ZOLTRA_STRIPE_LIVE=1`, begränsad `rk_live_`-nyckel, pilotlista) efter beslut om ångerrätt,
-  återbetalning och tvist. Introduktionserbjudandet har upphört (2026-12-21).
-- Juristgranskning av villkor och integritetspolicy, och om befintliga användare ska godkänna nya versioner
-  (`lib/legal.ts`; i dag sparas godkännandet bara vid registrering och köp).
-- Överföring till tredje land: Vercel- och Neon-region m.fl. SCB-uppgifter skickas inte till Anthropic.
-- Vercel Deployment Protection omfattar i dag Production (kontroll 2026-12-22).
+### A. Kan implementeras nu
+- [ ] A1. Uppdatera skripten för lokala Stripe-tester (`run-rk-dev.js` m.fl., utanför repot) mot Sandboxen
+      "Zoltra lokal" – kräver B5.
+- [x] A2. `app/global-error.tsx`: allmän svensk felsida vid oväntade renderingsfel med Försök igen och Till
+      startsidan, tillgänglig och utan tekniska detaljer (test i `tests/launch-fixes.test.ts`).
+
+### B. Kräver ditt beslut
+- [ ] B1. Pusha stripe-preview (0b2969e, 7aaf5ef) och granska Preview-deployen. **[BLOCKERAR]**
+- [ ] B2. Vercel Deployment Protection: Production till *Standard Protection* (se drift-dokumentet). **[BLOCKERAR]**
+- [ ] B3. Larm i Vercel (logghändelser, uteblivna `cron_run`, 5xx) och Stripes webhooklarm. **[BLOCKERAR]**
+- [ ] B4. Verifiera Production-variabler (bara namn/prefix): `ZOLTRA_LEAD_SOURCE=scb`, inga testnycklar,
+      `ZOLTRA_STRIPE_LIVE` avstängt tills piloten, `CRON_SECRET`, Resend, `ZOLTRA_ADMIN_USER_IDS`. **[BLOCKERAR]**
+- [ ] B5. Skapa Sandboxen "Zoltra lokal" (priser, moms, portal, begränsad nyckel).
+- [ ] B6. Google Places-data i Production (1 mejlgenerering): rensa eller behåll.
+- [ ] B7. Skrivskyddat räkneanrop av `intro_offer_claims` i Production (avgör integritetstexten, C3).
+- [ ] B8. Stripe Live: begränsad `rk_live_`-nyckel, live-webhook, portalinställningar, pilotlista. **[BLOCKERAR betalningar]**
+- [ ] B9. Skarp CSP i Production efter granskningen i D2.
+- [ ] B10. Merge till `main` och Production-deploy efter D1–D2.
+
+### C. Kräver jurist eller extern part
+- [ ] C1. Juristfrågorna A1–A8: rättslig grund och lagringstider, biträdesavtal och tredjelandsöverföring, ångerrätt,
+      återbetalning och tvist, kontaktpersoner och marknadsföringsregler, företagets adress. **[BLOCKERAR]**
+- [ ] C2. SCB: skriftligt tillstånd för visning, lagring, export, kommersiell SaaS och nyckelanvändning. **[BLOCKERAR]**
+- [ ] C3. Ny version av integritetspolicyn (introduktionserbjudandet, beslut från C1). **[BLOCKERAR]**
+- [ ] C4. B1–B3 och C1 i juristunderlaget: Stripe-id efter radering, godkännande av policy, villkorsändringar, export.
+- [ ] C5. Om radering får vänta tills ett uppsagt abonnemang har avslutats, och rutin för `unlinked`-ärenden.
+- [ ] C6. Efter C1: migrering 29 med lagringstider och rensning (granskningsärenden, auditlogg). **[BLOCKERAR om C1 kräver]**
+- [ ] C7. Efter C1–C4: nya versioner och hashar, borttagning av `LEGAL_DRAFT` och `JURIST`-kommentarer. **[BLOCKERAR]**
+
+### D. Sluttest och lansering
+- [ ] D1. Manuella tester i Preview på mobil och dator (listan under "Korrigeringar 2026-12-22" och hela flödet:
+      registrering, sökning, mejlförslag, sparade leads, export, radering, `/admin/granskning`). **[BLOCKERAR]**
+- [ ] D2. Granskning av CSP Report-Only i Preview (sida för sida). **[BLOCKERAR B9]**
+- [ ] D3. Stripe del C i "Zoltra lokal": köp, planbyte, uppsägning, återbetalning, tvist. **[BLOCKERAR B8]**
+- [ ] D4. Efter B2 och B10: HEAD-kontroll av domänerna, cron-körningar och webhook-svar 200 i Production.
+- [ ] D5. Pilotköp i Live med en tillåten användare, återbetalning och uppsägning. **[BLOCKERAR betalningar]**
+
+### Manuell testchecklista för Preview (D1, D2)
+
+Förutsättning: B1 (Preview-deploy av stripe-preview). Preview sätter `Content-Security-Policy-Report-Only`
+(`VERCEL_ENV=preview`); Production och lokala byggen får ingen CSP (tester i `tests/security-headers.test.ts`).
+1. **Headers:** kontrollera i nätverksfliken att Preview har `Content-Security-Policy-Report-Only` men ingen skarp
+   `Content-Security-Policy`, samt `X-Frame-Options: DENY` och `nosniff`.
+2. **Mobil (cirka 360 px) och dator:** startsidan och sidhuvudet, registrering, bekräftelse, inloggning, glömt
+   lösenord, sökning med resultat och kontaktuppgifter, mejlförslag, sparade leads och pipeline, sökhistorik,
+   Mitt konto (export, radering avbruten), `/abonnemang`, prissidan och köprutan, juridiska sidor, `/admin/granskning`.
+   Ingen horisontell scroll, dialoger går att skrolla, knappar fungerar med tangentbord (Tab, Enter, Esc).
+3. **Felvägar:** `/testmejl` ger 404; utskicksfliken visar bara Sparade leads och Statistik.
+4. **CSP:** konsolen öppen med "Preserve log" på varje sida ovan; notera varje Report-Only-rapport. Vercels
+   verktygsfält (`vercel.live`) är förväntat. Övriga rapporter utreds innan B9.
+
+### Beroenden och arbetsordning
+1. **Parallellt direkt:** C1–C5 till juristen och SCB · B1 → D1, D2 · B5 → A1 → D3 · A2.
+2. **Driftpaketet:** B4, B3 och B2 tillsammans, följt av B10 och D4 (gratisversionen kan lanseras utan betalningar).
+3. **Juridikpaketet:** C1 → C3, C6 och C7 i en ändring, med tester.
+4. **Betalningspaketet:** D3 → B8 → D5, därefter öppnas betalplanerna (`ZOLTRA_STRIPE_LIVE=1` och pilotlistan).
 
 ## Korrigeringar 2026-12-22 (kontoradering, abonnemangssidan, administration)
 

@@ -53,8 +53,12 @@ const root = path.resolve(__dirname, '..')
 const loader = Module as unknown as { _resolveFilename: (request: string, ...rest: unknown[]) => string }
 const resolve = loader._resolveFilename
 loader._resolveFilename = function (this: unknown, request: string, ...rest: unknown[]) {
+  // CSS-importer i komponenter (t.ex. app/global-error.tsx) laddas inte i Node-testerna: en tom modul
+  if (request.endsWith('.css')) return CSS_STUB
   return resolve.call(this, request.startsWith('@/') ? path.join(root, request.slice(2)) : request, ...rest)
 }
+const CSS_STUB = path.join(__dirname, '__css-stub__.js')
+;(Module as unknown as { _cache: Record<string, unknown> })._cache[CSS_STUB] = { id: CSS_STUB, filename: CSS_STUB, loaded: true, exports: {} }
 
 // DNS-uppslag i testerna görs aldrig på riktigt: "intern" i värdnamnet pekar på ett privat nät, allt annat på en publik adress
 // eslint-disable-next-line @typescript-eslint/no-require-imports

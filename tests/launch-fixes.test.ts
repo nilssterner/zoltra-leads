@@ -12,6 +12,7 @@ import * as features from '@/lib/features'
 import OutreachTab from '@/components/outreach/OutreachTab'
 import TestmejlPage from '@/app/testmejl/page'
 import { fetchBillingStatus, EMPTY_BILLING } from '@/lib/billing/types'
+import GlobalError from '@/app/global-error'
 
 // Regressionstester inför lansering: avstängda e-postfunktioner, testinkorgen och statushämtningen.
 
@@ -71,4 +72,23 @@ test('statushämtningen skiljer på utloggad och tillfälligt fel', async () => 
   assert.match(page, /setLoggedIn\(status\.unavailable \? null : Boolean\(status\.subscription\)\)/)
   assert.match(page, /billing\.unavailable \? \(/)
   assert.match(page, /tillfälligt fel[\s\S]{0,400}Försök igen/)
+})
+
+test('global-error: svensk felsida med Försök igen och Till startsidan, tillgänglig, utan tekniska detaljer', async () => {
+  let resets = 0
+  const error = Object.assign(new Error('relation "users" does not exist sk_live_hemlig anna@example.se'), { digest: 'abc123digest' })
+  const html = renderToStaticMarkup(createElement(GlobalError, { error, reset: () => { resets++ } }))
+  assert.match(html, /<html lang="sv">/)
+  assert.match(html, /role="alert"/)
+  assert.match(html, /aria-labelledby="global-error-title"/)
+  assert.match(html, /<h1 id="global-error-title"[^>]*tabindex="-1"[^>]*>\s*Något gick fel/)
+  assert.match(html, /<button type="button"[^>]*>Försök igen<\/button>/)
+  assert.match(html, /<a href="\/"[^>]*>Till startsidan<\/a>/)
+  assert.match(html, /focus-visible:ring-2/)
+  for (const leak of ['relation', 'users', 'sk_live_', 'anna@example.se', 'abc123digest', 'Error']) assert.ok(!html.includes(leak), leak)
+  assert.equal(resets, 0)
+  const src = readFileSync(path.join(PROJECT_ROOT, 'app/global-error.tsx'), 'utf8')
+  assert.match(src, /^'use client'/, 'klientkomponent (krav i Next.js)')
+  assert.match(src, /onClick=\{\(\) => reset\(\)\}/)
+  assert.ok(!/error\.(message|stack|digest)|\{error\}/.test(src), 'felets innehåll visas aldrig')
 })
