@@ -52,7 +52,9 @@ export default function PipelineView({ onRemoved, onCreateEmail }: PipelineViewP
     if (openId !== null || !returnFocusTo.current) return
     const id = returnFocusTo.current
     returnFocusTo.current = null
-    document.querySelector<HTMLButtonElement>(`[data-details-for="${CSS.escape(id)}"]`)?.focus()
+    // Tabellen (dator) och korten (mobil) har var sin knapp: fokusera den som syns
+    const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>(`[data-details-for="${CSS.escape(id)}"]`))
+    ;(buttons.find(b => b.offsetParent !== null) ?? buttons[0])?.focus()
   }, [openId])
   // Filter och sortering i listan (påverkar inte vad som sparas)
   const [statusFilter, setStatusFilter] = useState<LeadStatus | 'alla'>('alla')
@@ -134,6 +136,7 @@ export default function PipelineView({ onRemoved, onCreateEmail }: PipelineViewP
     <div className="flex items-center gap-2">
       <select
         value={lead.status}
+        aria-label={`Status för ${lead.name}`}
         onChange={e => updateStatus(lead.id, e.target.value as LeadStatus)}
         className={`text-xs font-medium px-2 py-1 rounded-full border-0 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500 ${statusColor[lead.status]}`}
       >
@@ -175,6 +178,29 @@ export default function PipelineView({ onRemoved, onCreateEmail }: PipelineViewP
   }
 
   const today = localToday()
+  const followUp = (lead: LeadContact) => !lead.next_follow_up ? <span className="text-slate-500">–</span>
+    : followUpState(lead.next_follow_up, today) === 'forsenade'
+      ? <span className="font-medium text-red-700">{lead.next_follow_up} <span className="rounded bg-red-50 px-1.5 py-0.5 text-[10px]">Försenad</span></span>
+      : <span className="text-slate-700">{lead.next_follow_up}</span>
+  const notesBadge = (lead: LeadContact) => hasNotes(lead) && (
+    <span className="ml-2 inline-flex items-center rounded bg-amber-50 px-1.5 py-0.5 align-middle text-[10px] font-medium text-amber-800"
+      title="Leadet har anteckningar">Anteckning</span>
+  )
+  const emailText = (lead: LeadContact) => lead.email
+    || (lead.suppressed?.includes('email') ? <span className="italic">E-postadressen visas inte efter en invändning</span> : 'Ingen e-post hittad')
+  const actions = (lead: LeadContact) => (
+    <>
+      <button type="button" onClick={() => openDetails(lead.id)} data-details-for={lead.id}
+        aria-label={`Detaljer och anteckningar för ${lead.name}`}
+        className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-300 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+        Detaljer / anteckningar
+      </button>
+      <button type="button" onClick={() => { setRemoveError(null); setPendingRemove(lead) }} aria-label={`Ta bort ${lead.name}`}
+        className="inline-flex min-h-[44px] items-center rounded-lg border border-red-200 px-2.5 text-xs font-medium text-red-700 hover:bg-red-50 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500">
+        Ta bort
+      </button>
+    </>
+  )
   const visible = filterPipeline(leads, { status: statusFilter, followUp: followUpFilter, sort }, today)
   const selectClass = 'rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500'
 
@@ -202,7 +228,34 @@ export default function PipelineView({ onRemoved, onCreateEmail }: PipelineViewP
       </div>
       <p className="text-xs text-slate-500 pb-1.5" role="status">{visible.length} av {leads.length} leads</p>
     </div>
-    <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+    {/* Mobil (<640 px): ett kort per lead, ingen horisontell skrollning */}
+    <ul className="sm:hidden space-y-3" aria-label="Sparade leads">
+      {!visible.length && <li className="rounded-xl border border-slate-200 bg-white px-4 py-6 text-center text-sm text-slate-500">Inga leads matchar filtren.</li>}
+      {visible.map(lead => (
+        <li key={lead.id} className="rounded-xl border border-slate-200 bg-white p-4">
+          <h4 className="min-w-0 break-words text-sm font-medium text-slate-900">
+            <button type="button" onClick={() => openDetails(lead.id)} aria-label={`Visa detaljer för ${lead.name}`}
+              className="text-left hover:text-blue-600 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded">
+              {lead.name}
+            </button>
+            {notesBadge(lead)}
+          </h4>
+          <div className="mt-1 min-w-0 break-words text-xs text-slate-500 space-y-0.5">
+            <p>{emailText(lead)}</p>
+            {(lead.address || lead.phone || lead.company) && <p>{[lead.address, lead.phone].filter(Boolean).join(' · ') || lead.company}</p>}
+            {lead.suppressed?.includes('phone') && <p className="italic">Telefonnumret visas inte efter en invändning</p>}
+            {lead.website && <a href={lead.website} target="_blank" rel="noreferrer" className="inline-block text-blue-600 hover:underline">Hemsida ↗</a>}
+          </div>
+          <dl className="mt-3 grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2 text-xs">
+            <dt className="text-slate-500">Status</dt><dd className="min-w-0">{statusControl(lead)}</dd>
+            <dt className="text-slate-500">Uppföljning</dt><dd>{followUp(lead)}</dd>
+            <dt className="text-slate-500">Uppdaterad</dt><dd className="text-slate-500">{new Date(lead.updated_at).toLocaleDateString('sv-SE')}</dd>
+          </dl>
+          <div className="mt-3 flex flex-wrap gap-2">{actions(lead)}</div>
+        </li>
+      ))}
+    </ul>
+    <div className="hidden sm:block overflow-x-auto rounded-xl border border-slate-200 bg-white">
       <table className="min-w-full text-sm">
         <thead className="bg-slate-50 border-b border-slate-100">
           <tr>
@@ -225,11 +278,8 @@ export default function PipelineView({ onRemoved, onCreateEmail }: PipelineViewP
                   className="text-left font-medium text-slate-900 hover:text-blue-600 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded">
                   {lead.name}
                 </button>
-                {hasNotes(lead) && (
-                  <span className="ml-2 inline-flex items-center rounded bg-amber-50 px-1.5 py-0.5 align-middle text-[10px] font-medium text-amber-800"
-                    title="Leadet har anteckningar">Anteckning</span>
-                )}
-                <p className="text-xs text-slate-500">{lead.email || (lead.suppressed?.includes('email') ? <span className="italic">E-postadressen visas inte efter en invändning</span> : 'Ingen e-post hittad')}</p>
+                {notesBadge(lead)}
+                <p className="text-xs text-slate-500">{emailText(lead)}</p>
               </td>
               <td className="px-4 py-3 text-xs text-slate-500">
                 {[lead.address, lead.phone].filter(Boolean).join(' · ') || lead.company || '—'}
@@ -242,26 +292,13 @@ export default function PipelineView({ onRemoved, onCreateEmail }: PipelineViewP
                 {statusControl(lead)}
               </td>
               <td className="px-4 py-3 text-xs whitespace-nowrap">
-                {!lead.next_follow_up ? <span className="text-slate-500">–</span>
-                  : followUpState(lead.next_follow_up, today) === 'forsenade'
-                    ? <span className="font-medium text-red-700">{lead.next_follow_up} <span className="rounded bg-red-50 px-1.5 py-0.5 text-[10px]">Försenad</span></span>
-                    : <span className="text-slate-700">{lead.next_follow_up}</span>}
+                {followUp(lead)}
               </td>
               <td className="px-4 py-3 text-xs text-slate-500">
                 {new Date(lead.updated_at).toLocaleDateString('sv-SE')}
               </td>
               <td className="px-4 py-3 text-right">
-                <div className="flex flex-wrap justify-end gap-2">
-                  <button type="button" onClick={() => openDetails(lead.id)} data-details-for={lead.id}
-                    aria-label={`Detaljer och anteckningar för ${lead.name}`}
-                    className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-300 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
-                    Detaljer / anteckningar
-                  </button>
-                  <button type="button" onClick={() => { setRemoveError(null); setPendingRemove(lead) }} aria-label={`Ta bort ${lead.name}`}
-                    className="inline-flex min-h-[44px] items-center rounded-lg border border-red-200 px-2.5 text-xs font-medium text-red-700 hover:bg-red-50 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500">
-                    Ta bort
-                  </button>
-                </div>
+                <div className="flex flex-wrap justify-end gap-2">{actions(lead)}</div>
               </td>
             </tr>
           ))}

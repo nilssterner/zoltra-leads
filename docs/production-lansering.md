@@ -105,10 +105,33 @@ Förutsättning: B1 (Preview-deploy av stripe-preview). Preview sätter `Content
    Mitt konto (export, radering avbruten), `/abonnemang`, prissidan och köprutan, juridiska sidor, `/admin/granskning`.
    Ingen horisontell scroll, dialoger går att skrolla, knappar fungerar med tangentbord (Tab, Enter, Esc).
 3. **Felvägar:** `/testmejl` ger 404; utskicksfliken visar bara Sparade leads och Statistik.
-   **Pipeline:** öppna och stäng "Detaljer / anteckningar" med mus och tangentbord, spara en anteckning och se
+   **Pipeline (mobil: kort under 640 px, dator: tabell):** öppna och stäng "Detaljer / anteckningar" med mus och tangentbord, spara en anteckning och se
    markeringen "Anteckning" i listan; kontrollera raderna på mobil (horisontell scroll bara i tabellen).
 4. **CSP:** konsolen öppen med "Preserve log" på varje sida ovan; notera varje Report-Only-rapport. Vercels
    verktygsfält (`vercel.live`) är förväntat. Övriga rapporter utreds innan B9.
+
+### Resultat av manuella Preview-tester (2026-12-23, utförda av ägaren)
+
+Godkänt:
+- Startsida, registrering och inloggning.
+- Prissida och juridiska sidor på mobil.
+- SCB-sökning: 20 resultat och korrekt kreditavdrag.
+- AI-mejl: generering, redigering och kopiering.
+- Sökhistorik: öppnas utan nytt kreditavdrag.
+- Pipeline: ändring av status och anteckningar.
+- CSP (Report-Only): bara förväntade varningar i Preview från `vercel.live`, samt att `report-to` saknas
+  (policyn har avsiktligt ingen rapportadress).
+
+Kvarstår (D1 och D2 är inte klara):
+- Pipeline på mobil med den nya kortvyn (efter nästa Preview-deploy): kort i stället för tabell under 640 px,
+  Detaljer / anteckningar, status, Ta bort och ingen horisontell skrollning.
+- Glömt lösenord, bekräftelselänk och utloggning; Mitt konto (export och radering – med och utan abonnemang).
+- Sparade leads från sökresultat, uppföljningsdatum och filter i Pipeline; statistik.
+- `/abonnemang`: felrutan vid tillfälligt fel, och köpruta och Stripe Checkout (betalningstester är pausade).
+- `/admin/granskning` (kräver administratörskonto).
+- `/testmejl` ger 404 och utskicksfliken visar bara Sparade leads och Statistik.
+- Tangentbordsnavigation (Tab, Enter, Esc i dialoger) och skärmläsare på de viktigaste flödena.
+- CSP på återstående sidor: konto, admin, abonnemang, köpflödet och felsidan.
 
 ### Beroenden och arbetsordning
 1. **Parallellt direkt:** C1–C5 till juristen och SCB · B1 → D1, D2 · B5 → A1 → D3 · A2.

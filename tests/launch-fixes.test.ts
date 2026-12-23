@@ -104,11 +104,14 @@ test('pipeline: synlig knapp Detaljer / anteckningar per lead, markering för an
   const button = view.slice(view.indexOf('data-details-for={lead.id}'), view.indexOf('Detaljer / anteckningar'))
   assert.match(button, /min-h-\[44px\]/)
   assert.match(button, /focus-visible:ring-2/)
-  assert.equal((view.match(/onClick=\{\(\) => openDetails\(lead\.id\)\}/g) ?? []).length, 2, 'namnet och knappen öppnar samma detaljvy')
+  // Namnet i tabellen, namnet på mobilkortet och knappen (gemensam för tabell och kort) öppnar samma detaljvy
+  assert.equal((view.match(/onClick=\{\(\) => openDetails\(lead\.id\)\}/g) ?? []).length, 3)
   // Markeringen visas bara när det finns anteckningar och har synlig text
-  assert.match(view, /\{hasNotes\(lead\) && \(\s*<span[^>]*title="Leadet har anteckningar">Anteckning<\/span>/)
+  assert.match(view, /const notesBadge = \(lead: LeadContact\) => hasNotes\(lead\) && \(\s*<span[^>]*title="Leadet har anteckningar">Anteckning<\/span>/)
+  assert.equal((view.match(/\{notesBadge\(lead\)\}/g) ?? []).length, 2, 'markeringen i tabellen och på kortet')
   // Fokus återgår till knappen för samma lead när detaljvyn stängs
-  assert.match(view, /document\.querySelector<HTMLButtonElement>\(`\[data-details-for="\$\{CSS\.escape\(id\)\}"\]`\)\?\.focus\(\)/)
+  assert.match(view, /querySelectorAll<HTMLButtonElement>\(`\[data-details-for="\$\{CSS\.escape\(id\)\}"\]`\)/)
+  assert.match(view, /buttons\.find\(b => b\.offsetParent !== null\) \?\? buttons\[0\]\)\?\.focus\(\)/, 'den synliga knappen (tabell eller kort)')
   // Ta bort finns kvar med samma bekräftelse
   assert.match(view, /aria-label=\{`Ta bort \$\{lead\.name\}`\}/)
 
@@ -117,4 +120,19 @@ test('pipeline: synlig knapp Detaljer / anteckningar per lead, markering för an
   assert.match(details, /onClick=\{onClose\}[\s\S]{0,200}min-h-\[44px\][\s\S]{0,200}focus-visible:ring-2[\s\S]{0,100}Tillbaka till Pipeline/)
   assert.match(details, /<textarea id="saved-lead-notes"/)
   assert.match(details, /body: JSON\.stringify\(\{ notes, nextFollowUp: followUp \|\| null \}\)/)
+})
+
+test('pipeline på mobil: kort i stället för tabell, med namn, kontaktuppgifter, status, markering och åtgärder', () => {
+  const view = readFileSync(path.join(PROJECT_ROOT, 'components/outreach/PipelineView.tsx'), 'utf8')
+  const cards = view.slice(view.indexOf('<ul className="sm:hidden'), view.indexOf('</ul>'))
+  assert.ok(cards.length > 100, 'kortlistan finns')
+  assert.match(view, /<div className="hidden sm:block overflow-x-auto[^"]*">\s*<table/, 'tabellen bara från 640 px')
+  for (const part of ['openDetails(lead.id)', '{notesBadge(lead)}', '{emailText(lead)}', '{statusControl(lead)}', '{followUp(lead)}', '{actions(lead)}', 'Hemsida ↗', 'Inga leads matchar filtren.']) {
+    assert.ok(cards.includes(part), part)
+  }
+  assert.match(cards, /aria-label="Sparade leads"/)
+  assert.match(cards, /min-w-0 break-words/, 'långa namn och adresser bryts i stället för att ge horisontell skrollning')
+  assert.ok(!/overflow-x-auto|whitespace-nowrap[^"]*text-sm/.test(cards), 'ingen horisontell skrollning i korten')
+  // Statusväljaren har ett namn för skärmläsare (används i tabell, kort och detaljvy)
+  assert.match(view, /<select\s+value=\{lead\.status\}\s+aria-label=\{`Status för \$\{lead\.name\}`\}/)
 })
