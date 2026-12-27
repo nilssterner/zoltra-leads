@@ -2425,6 +2425,13 @@ test('kontoexport: mejlhistorik med mottagare från SCB exporteras utan mottagar
     assert.equal(form.productService, 'Kaffebönor')
     assert.ok(!('scb_data' in h))
   }
+  // Tidsstämplar och id exporteras oförändrade (inte som tomma objekt)
+  for (const h of history) {
+    assert.equal(typeof h.created_at, 'string')
+    assert.match(String(h.created_at), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/, 'ISO 8601')
+    assert.match(String(h.id), /^[0-9a-f-]{36}$/)
+    assert.equal(h.selected_index, 0)
+  }
   const manual = history.find(h => !h.recipient_data)!
   assert.equal((manual.form_data as Record<string, string>).prospectName, 'Manuell Mottagare AB')
   assert.match(JSON.stringify(manual), /Hamnkaféet Göteborg AB/, 'poster utan SCB-mottagare är oförändrade')

@@ -64,6 +64,14 @@ uppgifter är mer än ett dygn försenade (`catchUpOverdueScbPurge`). Då körs 
 Production). Larm: `scb_retention_overdue` är **kritiskt** – det betyder att cron-jobben inte har körts. Utan trafik
 upptäcks det inte; daglig kontroll under Vercel → Cron Jobs eller en extern pulstjänst täcker det fallet.
 
+**Kvarstående risk:** uteblir båda cron-jobben **och** saknas trafik på webbplatsen sker ingen rensning och inget larm.
+**Minsta tillförlitliga externa övervakning utan ny betaltjänst (förslag, inte införd):** ett schemalagt arbetsflöde i
+GitHub Actions (ingår i GitHub-kontot) som en gång per dygn, några timmar efter de vanliga jobben, anropar
+`GET https://zoltraleads.se/api/cron/billing-sync` med `Authorization: Bearer` och `CRON_SECRET` lagrad som
+GitHub-hemlighet. Det fungerar både som reserv-cron (rensningen körs, låset hindrar dubbelkörning) och som larm:
+svarar sidan inte 200 misslyckas körningen och GitHub mejlar ägaren. Kräver att Production är öppen (B2) och att
+filen ligger i `main`; GitHubs schemalagda körningar kan vara försenade men oberoende av Vercel.
+
 ## Logghändelser och larmnivåer
 
 | Händelse (`"zoltra":…`) | Villkor | Nivå | Åtgärd |

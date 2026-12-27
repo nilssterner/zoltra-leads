@@ -515,3 +515,45 @@ körning två gånger samma dag.
   (ny version, jurist).
 - **Tolkning (SCB):** om en ny hämtning förnyar lagringstiden – i dag räknas konservativt från första lagringen.
 - Kopior hos kunden (skickade mejl, tidigare exporter) ligger utanför Zoltra (jurist: villkoren).
+
+### 10.3 Verifiering av rensningen i Neon (skrivskyddad, 2026-12-27)
+
+**Leads från november:** de saknar `scb_stored_at` och räknas från `created_at`, alltså mer än 28 dagar. De rensas vid
+första rensningen efter att koden (4caaf62 eller senare) är driftsatt: i Preview vid nästa manuella körning av
+billing-sync eller vid första sidvisningen efter deployen av 5c5f8c6 (kontrollen av försenad rensning körs då).
+**Äldre mejlhistorik** med mottagaruppgifter (utan markering) raderas efter samma gräns.
+
+Kör i Neon SQL Editor (gren Preview). Frågorna läser bara.
+
+```sql
+-- 1. Sparade SCB-leads: rensade, försenade (ska vara 0) och äldsta kvarvarande
+SELECT count(*) FILTER (WHERE scb_purged_at IS NOT NULL) AS rensade,
+       count(*) FILTER (WHERE scb_purged_at IS NULL AND COALESCE(scb_stored_at, created_at) < now() - interval '28 days') AS forsenade,
+       min(COALESCE(scb_stored_at, created_at)) FILTER (WHERE scb_purged_at IS NULL) AS aldsta_kvar
+FROM lead_contacts WHERE source = 'scb';
+
+-- 2. Rensade leads har inga registeruppgifter kvar (ska vara 0)
+SELECT count(*) AS rensade_med_rester FROM lead_contacts
+WHERE scb_purged_at IS NOT NULL AND (name <> '' OR email <> '' OR phone <> '' OR address <> '' OR website <> ''
+  OR company <> '' OR place_id IS NOT NULL OR industry IS NOT NULL OR size_class IS NOT NULL OR contact_meta IS NOT NULL);
+
+-- 3. Mejlhistorik med SCB-mottagare äldre än 28 dagar (ska vara 0)
+SELECT count(*) AS forsenad_mejlhistorik FROM email_generations
+WHERE created_at < now() - interval '28 days'
+  AND (scb_data IS TRUE OR (scb_data IS NULL AND (COALESCE(form_data->>'prospectName','') <> '' OR COALESCE(form_data->>'prospectEmail','') <> ''
+       OR COALESCE(form_data->>'prospectWebsite','') <> '' OR COALESCE(form_data->>'prospectIndustry','') <> '')));
+
+-- 4. Sökhistorik äldre än 28 dagar och spärrkontroller utan sparat SCB-lead (båda ska vara 0)
+SELECT (SELECT count(*) FROM lead_searches WHERE created_at < now() - interval '28 days') AS forsenad_sokhistorik,
+       (SELECT count(*) FROM scb_workplace_checks c WHERE NOT EXISTS (SELECT 1 FROM lead_contacts l
+          WHERE l.source = 'scb' AND l.scb_purged_at IS NULL AND l.place_id = 'scb:' || c.cfar_nr::text)) AS foraldralosa_kontroller;
+```
+
+**Säker verifiering utan att förstöra data:** kör frågorna före och efter en rensning. Rensningen tar bara bort det som
+redan har passerat gränsen och behåller status, anteckningar och uppföljning. Vill du se effekten utan att röra riktiga
+leads: skapa en egen Neon-gren från Preview, kör rensningen där (billing-sync mot en lokal app kopplad till grenen) och
+jämför frågorna – radera sedan grenen samma dag (den innehåller SCB-uppgifter).
+
+**Backupgrenar:** en gren innehåller uppgifterna i den ålder de hade när grenen skapades och åldras därefter. Grenar
+som skapades före rensningen (t.ex. `backup-before-migration-29` och de tre äldre) innehåller därför **redan nu**
+SCB-uppgifter äldre än 30 dagar (leads från november) – de bör raderas av ägaren snarast.

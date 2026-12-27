@@ -97,6 +97,9 @@ Juridiska frågor i detalj: `docs/legal-review-2026.md` (avsnitt 3 och 7). Drift
       SCB-uppgifter längre än 30 dagar – se `docs/legal-review-2026.md`, avsnitt 9. **[BLOCKERAR tills åtgärdat]**
       Teknisk plan: avsnitt 10 (migrering 29, rensning i cron, tester). `ZOLTRA_SEARCH_HISTORY_UNVERIFIED` är enligt
       ägaren borttagen från Production: sökhistoriken sparas inte där efter nästa deploy.
+- [ ] C9. Reserv-cron och larm via GitHub Actions (förslag i `docs/drift-och-overvakning.md`) – för fallet att både
+      Vercel Cron och trafiken uteblir. Beslut hos ägaren; görs efter B2.
+- [ ] C10. Radera Neon-backupgrenar som innehåller SCB-uppgifter äldre än 30 dagar (avsnitt 10.3). **[BLOCKERAR]**
 - [ ] C8. SCB-lagring högst 30 dagar: **implementerad lokalt** (migrering 29, rensning efter 28 dagar i båda cron-jobben,
       SCB-export av, tester – se `docs/legal-review-2026.md`, avsnitt 10.1). Kvar: commit och Preview-test, köra
       migrering 29 i Neon Preview och sedan Production **före** deployen av koden (koden skriver de nya kolumnerna),

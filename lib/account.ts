@@ -40,7 +40,8 @@ function scbHistoryRow(row: Record<string, unknown>, form: FormData): boolean {
 function withoutRecipient<T>(value: T, terms: RegExp[]): T {
   if (typeof value === 'string') return terms.reduce<string>((text, re) => text.replace(re, '[mottagare]'), value) as T
   if (Array.isArray(value)) return value.map(v => withoutRecipient(v, terms)) as T
-  if (value && typeof value === 'object') {
+  // Bara vanliga objekt (JSON): Date och andra klasser lämnas orörda (annars blir t.ex. en tidsstämpel {})
+  if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
     return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, withoutRecipient(v, terms)])) as T
   }
   return value
@@ -67,7 +68,9 @@ async function exportEmailHistory(rows: Record<string, unknown>[]) {
       .sort((a, b) => b.length - a.length)
     const terms = Array.from(new Set(values)).map(v => new RegExp(escapeRegExp(v), 'gi'))
     return {
-      ...withoutRecipient({ ...rest, result: row.result, selected_subject: row.selected_subject, selected_body: row.selected_body }, terms),
+      ...rest,
+      // Bara texterna ersätts; id, valt förslag och tidsstämplar exporteras oförändrade
+      ...withoutRecipient({ result: row.result, selected_subject: row.selected_subject, selected_body: row.selected_body }, terms),
       form_data: { ...form, ...Object.fromEntries(PROSPECT_FIELDS.map(f => [f, ''])) },
       recipient_data: 'mottagaruppgifter från SCB exporteras inte (källans villkor)',
     }
