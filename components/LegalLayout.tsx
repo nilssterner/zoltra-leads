@@ -5,8 +5,8 @@ import Link from 'next/link'
 // Datum för sidans senaste faktiska textändring (enligt git). Uppdateras när sidans text ändras; påverkar inte
 // versionerna i lib/legal.ts, som styr godkännanden.
 export const LEGAL_UPDATED = {
-  Integritetspolicy: '5 december 2026',
-  Användarvillkor: '5 december 2026',
+  Integritetspolicy: '27 december 2026',
+  Användarvillkor: '27 december 2026',
   Abonnemangsvillkor: '21 december 2026',
   Cookies: '1 november 2026',
   Kontakt: '5 december 2026',

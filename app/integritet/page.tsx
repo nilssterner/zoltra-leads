@@ -27,7 +27,7 @@ export default function IntegritetPage() {
           <li><strong>Användning:</strong> dina inställningar för mejlförslag, din plan, förbrukade krediter och antal sökningar.</li>
           <li><strong>Innehåll du skapar:</strong> sökningar och deras resultat (sökhistorik), mejlförslag och dina redigeringar i historiken samt sparade leads med status och anteckningar.</li>
           <li><strong>Skydd mot flera gratiskonton:</strong> ett hashvärde av din normaliserade e-postadress, beräknat med en hemlig nyckel (HMAC) så att det inte kan jämföras mot listor med kända e-postadresser.</li>
-          <li><strong>Introduktionserbjudande:</strong> när du tecknar ett abonnemang med introduktionspris sparas samma typ av hashvärde av din e-postadress och när erbjudandet reserverades och utnyttjades, så att erbjudandet bara kan användas en gång per kund.</li>
+          <li><strong>Introduktionserbjudande (upphört):</strong> erbjudandet gäller inte längre för nya abonnemang. För kunder som tecknade ett abonnemang med introduktionspris sparas ett hashvärde av e-postadressen och tidpunkten då erbjudandet utnyttjades, så att erbjudandet inte kunde användas mer än en gång.</li>
           <li><strong>Betalning och abonnemang:</strong> plan, abonnemangsstatus, betalda perioder, uppsägning och misslyckade betalningar, id-nummer hos Stripe för dig som kund och för abonnemanget, att du har bekräftat att du köper för ett företag, vilken version av abonnemangsvillkoren du godkände och när, samt belopp vid återbetalningar och tvister som hanteras manuellt.</li>
           <li><strong>Uppgifter du lämnar i betalningen:</strong> kortuppgifter, namn, faktureringsadress och momsregistreringsnummer anger du direkt hos Stripe. Zoltra tar inte emot och lagrar inte kortuppgifter.</li>
           <li><strong>Kontroll av köp:</strong> när du köper en betalplan och vid varje faktura hämtar Zoltra faktureringslandet från Stripe för att kontrollera att köparen är ett svenskt företag. Landet sparas inte. Saknas det eller är det inte Sverige registreras ett granskningsärende.</li>
@@ -40,7 +40,7 @@ export default function IntegritetPage() {
       <Section title="Varför vi behandlar uppgifterna och med vilket stöd">
         <ul>
           <li><strong>För att tillhandahålla tjänsten enligt avtalet med dig</strong> (artikel 6.1 b i dataskyddsförordningen): konto, inloggning, företagsprofil, sökningar, mejlförslag, historik, sparade leads och krediter, samt för att administrera ditt abonnemang och ta betalt för det.</li>
-          <li><strong>För säkerhet och för att förhindra missbruk</strong> (berättigat intresse, artikel 6.1 f): sessioner, IP-adresser och räknare i skyddet mot missbruk och för att begränsa kostnaderna för externa tjänster, felloggar och hashvärdena som hindrar att gratiskrediter eller introduktionserbjudandet tas ut flera gånger.</li>
+          <li><strong>För säkerhet och för att förhindra missbruk</strong> (berättigat intresse, artikel 6.1 f): sessioner, IP-adresser och räknare i skyddet mot missbruk och för att begränsa kostnaderna för externa tjänster, felloggar och hashvärdet som hindrar att gratiskrediter tas ut flera gånger, och för tidigare köp hashvärdet som hindrade att introduktionserbjudandet användes flera gånger.</li>
           <li><strong>För att kunna visa vad som har avtalats</strong> (berättigat intresse, artikel 6.1 f): vilken version av abonnemangsvillkoren du godkände, att du bekräftade att du köper för ett företag, och uppgifter om återbetalningar och tvister.</li>
           <li>
             <strong>För att kontrollera köp och hantera återbetalningar och betalningstvister:</strong> faktureringsland,
@@ -71,8 +71,11 @@ export default function IntegritetPage() {
         </p>
         <p>
           Uppgifterna används för att visa sökresultat och skriva mejlförslag åt dig. Resultaten av dina sökningar, och de
-          kontaktuppgifter som hämtas till dem, sparas i din sökhistorik i 30 dagar så att du kan öppna dem igen. De sparas
+          kontaktuppgifter som hämtas till dem, sparas i din sökhistorik så att du kan öppna dem igen. De sparas
           också om du själv sparar ett lead eller använder uppgifterna i ett mejlförslag som hamnar i din historik.
+          Uppgifter från SCB:s företagsregister sparas i högst 28 dagar från att de först sparades, även om du sparar
+          samma företag igen. Därefter tas de bort ur sökhistoriken och dina sparade leads (din status, dina anteckningar
+          och din uppföljning finns kvar), och mejlförslag med en mottagare från registret raderas ur historiken.
         </p>
         <p>
           När du använder uppgifterna för att kontakta någon ansvarar du för att kontakten följer dataskyddsförordningen och
@@ -110,9 +113,15 @@ export default function IntegritetPage() {
 
       <Section title="Hur länge vi sparar uppgifterna">
         <ul>
-          <li>Kontouppgifter, företagsprofil, inställningar, historik och sparade leads sparas så länge du har ett konto.</li>
+          <li>Kontouppgifter, företagsprofil, inställningar, historik och sparade leads sparas så länge du har ett konto, med undantag för uppgifter från SCB:s företagsregister (nedan).</li>
           <li>Historiken innehåller högst dina 50 senaste mejlgenereringar. Äldre poster raderas automatiskt.</li>
-          <li>Sökhistoriken innehåller högst dina 20 senaste sökningar och raderas automatiskt efter 30 dagar. Du kan radera en sökning själv när som helst.</li>
+          <li>Sökhistoriken innehåller högst dina 20 senaste sökningar och raderas automatiskt efter 28 dagar. Du kan radera en sökning själv när som helst.</li>
+          <li>
+            Uppgifter från SCB:s företagsregister i sparade leads och i mejlhistoriken tas bort automatiskt senast 28 dagar efter
+            att de först sparades. Dina egna uppgifter om ett sparat lead – status, anteckningar och uppföljningsdatum – finns
+            kvar. Raderade uppgifter finns kvar i databasens återställningshistorik i högst sex timmar.
+            {/* JURIST: SCB:s lagringsvillkor (högst 30 dagar) är uppgift från ägaren och inte skriftligt verifierat i repot. Kontrollera också att återställningshistorikens längd stämmer för Production (Neon). */}
+          </li>
           <li>En inloggningssession gäller i högst 30 dagar. Länkar för att bekräfta e-postadress gäller i 24 timmar och länkar för lösenordsåterställning i en timme.</li>
           <li>Uppgifter i skyddet mot för många förfrågningar (IP-adress och konto-id) rensas bort när de är äldre än ett dygn. Räknare för sökningar och AI-anrop per dag rensas bort när de är äldre än sju dagar.</li>
           <li>Hur länge felloggar sparas beror på driftleverantörens inställningar.</li>
@@ -123,7 +132,7 @@ export default function IntegritetPage() {
           </li>
           <li>Kvitton och betalningsuppgifter som är räkenskapsinformation sparas hos Stripe och i vår bokföring så länge bokföringslagen kräver.</li>
           <li>Hashvärdet av din e-postadress sparas även efter att kontot raderats, för att hindra att gratiskrediter tas ut igen. Efter raderingen är det inte längre kopplat till ditt konto.</li>
-          <li>Har du utnyttjat introduktionserbjudandet sparas hashvärdet och tidpunkten även efter att kontot raderats, för att hindra att erbjudandet används igen. Efter raderingen är det inte längre kopplat till ditt konto. En reservation som inte ledde till ett köp tas bort när kontot raderas.</li>
+          <li>Har du utnyttjat det tidigare introduktionserbjudandet sparas hashvärdet och tidpunkten även efter att kontot raderats, för att hindra att erbjudandet används igen. Efter raderingen är det inte längre kopplat till ditt konto.</li>
         </ul>
         <p>
           När du raderar ditt konto tas kontot och alla uppgifter som är kopplade till det bort direkt från Zoltra, med undantag
@@ -151,6 +160,10 @@ export default function IntegritetPage() {
         <p>
           I Zoltra kan du själv ändra din företagsprofil, ta bort sparade leads, radera sökningar och rensa din historik. Under ditt konto kan du
           ladda ner en kopia av dina uppgifter i JSON-format och radera kontot. Båda kräver att du anger ditt lösenord.
+          Uppgifter som Zoltra har hämtat från SCB:s företagsregister ingår inte i kopian; dina egna uppgifter om dina sparade
+          leads, till exempel status och anteckningar, ingår. Har du ett abonnemang som inte har avslutats kan kontot raderas
+          först när abonnemanget har upphört.
+          {/* JURIST: bedöm om undantaget för SCB-uppgifter i exporten och väntetiden för radering under ett uppsagt abonnemang är förenliga med rätten till dataportabilitet och radering. */}
           Övriga begäranden skickar du till nils@zoltra.se.
         </p>
         <p>

@@ -20,15 +20,15 @@ export const searchLabel = (s: LeadSearchSummary) => [s.params.leadIndustry, s.p
   s.params.sizeClass && s.params.sizeClass !== 'all' ? sizeFilterLabel(parseSizeFilter(s.params.sizeClass)) : '',
   s.params.sizeSort && s.params.sizeSort !== 'standard' ? sizeSortLabel(parseSizeSort(s.params.sizeSort)) : ''].filter(Boolean).join(' · ')
 
-// Tidigare sökningar (30 dagar) i steget Hitta leads. Att öppna en sökning kostar inga krediter och gör inga nya anrop.
+// Tidigare sökningar (28 dagar) i steget Hitta leads. Att öppna en sökning kostar inga krediter och gör inga nya anrop.
 export default function SearchHistory({ searches, onOpen, onDelete, currentId, busyId, open, onToggle, showEmpty = false }: SearchHistoryProps) {
   if (!searches.length && !showEmpty) return null
   return (
     <details id="search-history" open={open} onToggle={e => onToggle?.(e.currentTarget.open)}
       className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white shadow-card p-4 sm:p-5">
       <summary className="cursor-pointer text-sm font-semibold text-slate-900">Tidigare sökningar ({searches.length})</summary>
-      <p className="mt-1 text-xs text-slate-500">Sparas i 30 dagar (högst 20 sökningar). Att öppna en sökning kostar inga krediter.</p>
-      {!searches.length && <p className="mt-3 text-sm text-slate-600">Inga sökningar de senaste 30 dagarna.</p>}
+      <p className="mt-1 text-xs text-slate-500">Sparas i 28 dagar (högst 20 sökningar). Att öppna en sökning kostar inga krediter.</p>
+      {!searches.length && <p className="mt-3 text-sm text-slate-600">Inga sökningar de senaste 28 dagarna.</p>}
       <ul className="mt-3 space-y-2">
         {searches.map(s => {
           const label = searchLabel(s)

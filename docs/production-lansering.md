@@ -48,6 +48,9 @@ mejlhistorik ändras inte.
 Vid fel: ett stoppat bygge driftsätter inget. Migreringsblocken rullar tillbaka sig själva. Kod återställs med
 `git revert`; databasen från backupgrenen.
 
+> **Kort version med bara återstående uppgifter:** `docs/lanseringschecklista.md` (2026-12-27). Juristöverlämning:
+> `docs/juristoverlamning.md`.
+
 ## Lanseringsplan och checklista (utgångspunkt 7aaf5ef, 2026-12-22)
 
 Ersätter tidigare listor under "Kvar att besluta". **[BLOCKERAR]** = måste vara klart före öppen lansering.
@@ -100,8 +103,11 @@ Juridiska frågor i detalj: `docs/legal-review-2026.md` (avsnitt 3 och 7). Drift
 - [ ] C9. Reservkörning och larm via GitHub Actions: **arbetsflödet finns** (`.github/workflows/scb-retention-backup.yml`).
       Kvar: hemligheten `CRON_SECRET` och variablerna `ZOLTRA_PRODUCTION_URL` och `ZOLTRA_BACKUP_CRON_ENABLED=true` i
       GitHub efter B2 och merge till `main`, och en manuell provkörning (se `docs/drift-och-overvakning.md`).
-- [ ] C10. Radera Neon-backupgrenar som innehåller SCB-uppgifter äldre än 30 dagar (avsnitt 10.3). **[BLOCKERAR]**
-- [ ] C8. SCB-lagring högst 30 dagar: **implementerad lokalt** (migrering 29, rensning efter 28 dagar i båda cron-jobben,
+- [x] C10. Gamla Neon-backupgrenar med SCB-uppgifter är raderade (uppgift från ägaren, 2026-12-27). Nya backupgrenar
+      raderas inom 24 timmar efter verifiering.
+- [ ] C8. (2026-12-27: migrering 29 verifierad i Preview **och Production**; Production-variabler åtgärdade enligt
+      ägaren: `STRIPE_SECRET_KEY` borttagen, `ZOLTRA_LEAD_SOURCE=scb`, `ZOLTRA_SEARCH_HISTORY_UNVERIFIED` borttagen.
+      Kvar: deploy av koden.) SCB-lagring högst 30 dagar: **implementerad lokalt** (migrering 29, rensning efter 28 dagar i båda cron-jobben,
       SCB-export av, tester – se `docs/legal-review-2026.md`, avsnitt 10.1). Kvar: commit och Preview-test, köra
       migrering 29 i Neon Preview och sedan Production **före** deployen av koden (koden skriver de nya kolumnerna),
       granska de tre äldre backup-grenarna i Neon (kan innehålla SCB-uppgifter äldre än 30 dagar), och informera

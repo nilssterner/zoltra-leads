@@ -54,6 +54,12 @@ export default function VillkorPage() {
           kan vara inaktuella eller felaktiga. Kontrollera dem innan du kontaktar företaget.
         </p>
         <p>
+          Uppgifter från SCB:s företagsregister sparas i Zoltra i högst 28 dagar från att de först sparades. Därefter tas de
+          bort ur sökhistoriken, dina sparade leads och mejlhistoriken; dina egna anteckningar, din status och din uppföljning
+          finns kvar. Uppgifterna från registret ingår inte när du laddar ner en kopia av dina uppgifter.
+          {/* JURIST: bedöm om villkoren behöver reglera kundens egen vidare användning av SCB-uppgifter utanför Zoltra (SCB:s villkor för vidareförmedling är inte skriftligt verifierade). */}
+        </p>
+        <p>
           Leads som sparades med en tidigare version av Zoltra kan innehålla uppgifter från Google Places. För dem gäller
           Googles <a href="https://maps.google.com/help/terms_maps/" target="_blank" rel="noreferrer">tilläggsvillkor för Google Maps</a> och
           {' '}<a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer">Googles integritetspolicy</a>.

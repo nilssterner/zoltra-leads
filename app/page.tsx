@@ -131,7 +131,7 @@ export default function Home() {
   const [currentHistoryId, setCurrentHistoryId] = useState<string | null>(null)
   const [currentSelection, setCurrentSelection] = useState<HistoryEntry['selected']>(null)
   const [savedLeadIds, setSavedLeadIds] = useState<Set<string>>(new Set())
-  // Sökhistorik (30 dagar) och den sökning som visas just nu (kontaktuppgifter sparas till den)
+  // Sökhistorik (28 dagar) och den sökning som visas just nu (kontaktuppgifter sparas till den)
   const [searchHistory, setSearchHistory] = useState<LeadSearchSummary[]>([])
   const [currentSearchId, setCurrentSearchId] = useState<string | null>(null)
   const [historyBusyId, setHistoryBusyId] = useState<string | null>(null)
@@ -386,7 +386,7 @@ export default function Home() {
     const data = res?.ok ? await res.json().catch(() => null) : null
     setHistoryBusyId(null)
     if (run !== searchRun.current) return
-    if (!data) { setError('Sökningen kunde inte öppnas. Den kan ha raderats eller vara äldre än 30 dagar.'); void loadSearchHistory(); return }
+    if (!data) { setError('Sökningen kunde inte öppnas. Den kan ha raderats eller vara äldre än 28 dagar.'); void loadSearchHistory(); return }
     setResult(null)
     contactRun.current++
     contactGrantRef.current = null
@@ -872,7 +872,7 @@ export default function Home() {
                   type="button"
                   onClick={() => void showSearchHistory()}
                   disabled={loading}
-                  title={loading ? 'Vänta tills sökningen är klar' : 'Öppna sökningar från de senaste 30 dagarna. Kostar inga krediter.'}
+                  title={loading ? 'Vänta tills sökningen är klar' : 'Öppna sökningar från de senaste 28 dagarna. Kostar inga krediter.'}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-sm hover:border-slate-400 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                 >
                   <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>

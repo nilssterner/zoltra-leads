@@ -31,7 +31,7 @@ test('alla juridiska sidor renderas utan interna markeringar eller påhittade up
 })
 
 test('varje juridisk sida visar sitt eget uppdateringsdatum', () => {
-  const expected = { Integritet: '5 december 2026', Villkor: '5 december 2026', Abonnemangsvillkor: '21 december 2026', Cookies: '1 november 2026', Kontakt: '5 december 2026' }
+  const expected = { Integritet: '27 december 2026', Villkor: '27 december 2026', Abonnemangsvillkor: '21 december 2026', Cookies: '1 november 2026', Kontakt: '5 december 2026' }
   for (const [name, Page] of Object.entries(PAGES)) {
     const t = text(render(Page))
     assert.match(t, new RegExp(`Senast uppdaterad ${expected[name as keyof typeof expected]}`), name)
@@ -53,6 +53,13 @@ test('integritetspolicyn täcker användare, kontaktpersoner, grunder, mottagare
     /I granskningsärendena tas kopplingen till ditt konto bort/, /Siguldagatan, 521 40 Falköping/, /nils@zoltra\.se/]) {
     assert.match(t, re)
   }
+  // SCB-uppgifter högst 28 dagar, export utan registeruppgifter och introduktionserbjudandet som historik
+  for (const re of [/Uppgifter från SCB:s företagsregister sparas i högst 28 dagar från att de först sparades, även om du sparar\s+samma företag igen/,
+    /raderas automatiskt efter 28 dagar/, /återställningshistorik i högst sex timmar/, /Uppgifter som Zoltra har hämtat från SCB:s företagsregister ingår inte i kopian/,
+    /Introduktionserbjudande \(upphört\)/, /kontot raderas\s+först när abonnemanget har upphört/]) {
+    assert.match(t, re)
+  }
+  assert.ok(!/raderas automatiskt efter 30 dagar|när du tecknar ett abonnemang med introduktionspris sparas/.test(t), 'inga inaktuella uppgifter')
   assert.ok(!/JURIST/.test(t), 'granskningsmarkeringar syns inte på sidan')
   assert.match(t, /Utkast\. Texten granskas juridiskt/)
 })
@@ -95,6 +102,9 @@ test('användarvillkor: avsedda för företag, SCB som källa, befintliga konsum
   assert.match(t, /SCB:s företagsregister/)
   assert.match(t, /rättigheter du har som konsument enligt tvingande lag/)
   assert.ok(!/både dig som privatperson|relevansbedömning|Företagsuppgifter i sökresultaten kommer från Google Places/.test(t), 'inga inaktuella påståenden')
+  assert.match(t, /Uppgifter från SCB:s företagsregister sparas i Zoltra i högst 28 dagar/)
+  assert.match(t, /ingår inte när du laddar ner en kopia av dina uppgifter/)
+  assert.ok(!/JURIST/.test(t))
 })
 
 test('cookiesidan listar de cookies koden använder och kräver inget samtycke', () => {
@@ -134,8 +144,8 @@ test('juridiska versioner: ändrad villkorstext kräver höjd version i lib/lega
   const hash = (file: string) => createHash('sha256').update(readFileSync(`${PROJECT_ROOT}/${file}`)).digest('hex').slice(0, 16)
   // Ändras en sida: höj versionen (användarna har godkänt en viss version, terms_acceptances) och uppdatera hashen här
   const recorded = {
-    villkor: ['app/villkor/page.tsx', '2026-11-02', 'bf4392a44ff63a2c'],
-    integritet: ['app/integritet/page.tsx', '2026-12-05', '300f2bdcfd147ac7'],
+    villkor: ['app/villkor/page.tsx', '2026-12-27', '48cdd5274fa4a2d9'],
+    integritet: ['app/integritet/page.tsx', '2026-12-27', '84977e853260cee2'],
     abonnemangsvillkor: ['app/abonnemangsvillkor/page.tsx', '2026-12-21', 'bd64ba4af0cd1ce2'],
   } as const
   for (const [doc, [file, version, digest]] of Object.entries(recorded)) {
