@@ -2392,3 +2392,75 @@ test('SCB-lagring: rensningen körs i båda cron-jobben; fel loggas och aviseras
     assert.match(readFileSync(path.join(PROJECT_ROOT, f), 'utf8'), /purgeExpiredScbData\(\)/, f)
   }
 })
+
+test('kontoexport: mejlhistorik med mottagare från SCB exporteras utan mottagaruppgifter, även i genererade texter', async () => {
+  const cookie = await createVerifiedUser(authRoute, 'scb-export-historik@example.se')
+  const uid = (await db.query<{ id: string }>(`SELECT id FROM users WHERE email = 'scb-export-historik@example.se'`)).rows[0].id
+  const result = { customerAnalysis: 'Hamnkaféet Göteborg AB har sommargäster.', subjectLines: ['Till Hamnkaféet Göteborg AB'],
+    emails: [{ subject: 'Hej Hamnkaféet Göteborg AB', body: 'Hej! Skriv till info@hamnkafeet.example eller se hamnkafeet.example.' }],
+    linkedinMessage: 'Hej hamnkaféet göteborg ab!', followUpEmail: 'Uppföljning till Hamnkaféet Göteborg ABs ägare.' }
+  const insert = (scb: boolean | null, name: string) => db.query(
+    `INSERT INTO email_generations (user_id, form_data, result, selected_index, selected_subject, selected_body, scb_data)
+     VALUES ($1, $2, $3, 0, 'Hej ' || $4, 'Mejl till ' || $4, $5)`,
+    [uid, JSON.stringify({ companyName: 'Mitt Kafferosteri AB', productService: 'Kaffebönor', prospectName: name,
+      prospectEmail: 'info@hamnkafeet.example', prospectWebsite: 'https://hamnkafeet.example/', prospectIndustry: 'Kaféer' }),
+      JSON.stringify(result), name, scb])
+  await insert(true, 'Hamnkaféet Göteborg AB')   // markerad SCB
+  await insert(null, 'Hamnkaféet Göteborg AB')   // äldre post med mottagare: räknas som SCB
+  await insert(false, 'Manuell Mottagare AB')    // inte SCB: exporteras oförändrad
+  const exported = await (await load<typeof ExportRoute>('@/app/api/account/export/route').POST(
+    request('/api/account/export', { body: { password: 'säkert-lösenord-123' }, cookie }))).json()
+  const history = exported.emailHistory as Record<string, unknown>[]
+  const scbRows = history.filter(h => h.recipient_data)
+  assert.equal(scbRows.length, 2)
+  const text = JSON.stringify(scbRows)
+  for (const leak of ['Hamnkaféet Göteborg AB', 'hamnkaféet göteborg ab', 'info@hamnkafeet.example', 'hamnkafeet.example', 'Kaféer']) {
+    assert.ok(!text.includes(leak), leak)
+  }
+  assert.match(text, /\[mottagare\]/)
+  for (const h of scbRows) {
+    const form = h.form_data as Record<string, string>
+    assert.deepEqual([form.prospectName, form.prospectEmail, form.prospectWebsite, form.prospectIndustry], ['', '', '', ''])
+    assert.equal(form.companyName, 'Mitt Kafferosteri AB', 'kundens egna uppgifter finns kvar')
+    assert.equal(form.productService, 'Kaffebönor')
+    assert.ok(!('scb_data' in h))
+  }
+  const manual = history.find(h => !h.recipient_data)!
+  assert.equal((manual.form_data as Record<string, string>).prospectName, 'Manuell Mottagare AB')
+  assert.match(JSON.stringify(manual), /Hamnkaféet Göteborg AB/, 'poster utan SCB-mottagare är oförändrade')
+})
+
+test('uteblivna cron-körningar: försenad rensning tas igen vid ett vanligt anrop, med avisering; annars bara läsning', async () => {
+  const retention = load<typeof import('@/lib/leads/scbRetention')>('@/lib/leads/scbRetention')
+  const cookie = await createVerifiedUser(authRoute, 'scb-forsenad@example.se')
+  const uid = (await db.query<{ id: string }>(`SELECT id FROM users WHERE email = 'scb-forsenad@example.se'`)).rows[0].id
+  const lines: string[] = []
+  const orig = { info: console.info, error: console.error }
+  console.info = (...a: unknown[]) => { lines.push(String(a[0])) }
+  console.error = (...a: unknown[]) => { lines.push(String(a[0])) }
+  try {
+    // Inget försenat (inom marginalen efter gränsen): ingen rensning
+    retention.resetOverdueCheckForTests()
+    await db.query(`INSERT INTO lead_contacts (user_id, name, email, place_id, source, notes, scb_stored_at) VALUES ($1, 'Inom AB', 'i@inom.example', 'scb:5001', 'scb', 'Kvar', now() - interval '28 days 12 hours')`, [uid])
+    assert.equal(await retention.catchUpOverdueScbPurge(), 'ok')
+    assert.equal(await retention.catchUpOverdueScbPurge(), 'throttled', 'högst var tionde minut per instans')
+    assert.equal((await db.query(`SELECT name FROM lead_contacts WHERE place_id = 'scb:5001'`)).rows[0].name, 'Inom AB')
+    // Mer än ett dygn försenat: rensas direkt och aviseras (utanför Production loggas aviseringen som skipped)
+    await db.query(`INSERT INTO lead_contacts (user_id, name, email, place_id, source, notes, scb_stored_at) VALUES ($1, 'Försenad AB', 'f@forsenad.example', 'scb:5002', 'scb', 'Min anteckning', now() - interval '29 days 2 hours')`, [uid])
+    retention.resetOverdueCheckForTests()
+    assert.equal(await retention.scbPurgeOverdue(), true)
+    assert.equal(await retention.catchUpOverdueScbPurge(), 'caught_up')
+    const row = (await db.query<{ name: string; notes: string; scb_purged_at: Date | null }>(`SELECT name, notes, scb_purged_at FROM lead_contacts WHERE user_id = $1 AND notes = 'Min anteckning'`, [uid])).rows[0]
+    assert.deepEqual([row.name, row.notes, Boolean(row.scb_purged_at)], ['', 'Min anteckning', true])
+    assert.ok(lines.some(l => l.includes('"zoltra":"scb_retention_overdue"')), 'försening loggas')
+    assert.ok(lines.some(l => l.includes('"zoltra":"ops_alert"') && l.includes('cron_overdue')), 'avisering')
+    assert.equal(await retention.scbPurgeOverdue(), false, 'inget försenat efteråt')
+  } finally {
+    Object.assign(console, orig)
+    retention.resetOverdueCheckForTests()
+  }
+  // Statusanropet startar kontrollen i bakgrunden men svarar som vanligt
+  const status = readFileSync(path.join(PROJECT_ROOT, 'app/api/billing/status/route.ts'), 'utf8')
+  assert.match(status, /waitUntil\(catchUpOverdueScbPurge\(\)\.then\(\(\) => undefined, \(\) => undefined\)\)/)
+  void cookie
+})

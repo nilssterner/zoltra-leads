@@ -482,7 +482,30 @@ körning två gånger samma dag.
   som tidigare (högst 28 dagar gammal med SCB-mottagare). **Fråga:** räcker det för SCB:s villkor och för rätten till
   dataportabilitet?
 
+### 10.1b Kompletterat 2026-12-27
+
+- **Export av mejlhistorik:** poster med mottagare från SCB (markerade, eller äldre poster med mottagaruppgifter)
+  exporteras utan mottagarfält, och mottagarens namn, e-post och webbplats ersätts med "[mottagare]" i genererade och
+  redigerade texter. Kundens egna uppgifter (företagsprofil, erbjudande, inställningar och texterna i övrigt) ingår.
+  **Kvarstående risk:** mottagarens namn i en böjd eller omskriven form som inte är identisk med det sparade namnet
+  kan finnas kvar i en text.
+- **Uteblivna cron-körningar:** varje statusanrop (görs vid sidvisning) kontrollerar högst var tionde minut per
+  serverinstans om SCB-uppgifter är mer än ett dygn försenade. Är de det körs rensningen direkt (samma lås som cron) och
+  administratören aviseras. Utan trafik på webbplatsen upptäcks inget – då krävs larm i Vercel eller en extern
+  pulstjänst.
+
 ### 10.2 Kvar och öppet
+
+- **Backupgrenar och SCB-uppgifternas ålder:** en backupgren innehåller SCB-uppgifter som redan var upp till 28 dagar
+  gamla när grenen skapades. Gränsen gäller uppgifternas **ursprungliga** lagringsålder, inte grenens ålder. En gren
+  måste därför raderas senast när den äldsta SCB-uppgiften i den når 30 dagar – för en gren som skapas i dag i praktiken
+  inom **ett dygn**. Rekommendation: radera backupgrenar som innehåller SCB-uppgifter inom 24 timmar efter en lyckad
+  migrering och verifiering. Manuella åtgärder (inget raderat av Claude):
+  1. Neon → Branches: notera skapelsedatum för de tre äldre backupgrenarna, `backup-before-migration-29` (Preview) och
+     den kommande Production-backupen.
+  2. Grenar äldre än 2 dagar som innehåller SCB-leads, sökhistorik eller mejlhistorik: radera eller begränsa till
+     data utan SCB-uppgifter (beslut hos ägaren).
+  3. `backup-before-migration-29`: radera när Preview har verifierats.
 
 - **Neons tre äldre backup-grenar** kan innehålla SCB-uppgifter äldre än 30 dagar. De ska granskas och tas bort eller
   ersättas med nya grenar som högst är 28 dagar gamla när lagringstiden infaller (beslut hos ägaren).

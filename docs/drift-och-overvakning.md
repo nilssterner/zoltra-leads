@@ -58,6 +58,12 @@ bara en körning rensar åt gången och en utebliven körning inte räcker för 
 `ok:false` och A4-avisering. Larm: `cron_step` med `scb_retention` och fel ska behandlas som **hög** prioritet,
 eftersom upprepade fel kan ge lagring längre än SCB:s villkor.
 
+**Uteblivna cron-körningar:** statusanropet (vid sidvisning) kontrollerar högst var tionde minut per instans om SCB-
+uppgifter är mer än ett dygn försenade (`catchUpOverdueScbPurge`). Då körs rensningen direkt, loggraden
+`"zoltra":"scb_retention_overdue"` skrivs och administratören aviseras (`scb-retention` / `cron_overdue`, bara i
+Production). Larm: `scb_retention_overdue` är **kritiskt** – det betyder att cron-jobben inte har körts. Utan trafik
+upptäcks det inte; daglig kontroll under Vercel → Cron Jobs eller en extern pulstjänst täcker det fallet.
+
 ## Logghändelser och larmnivåer
 
 | Händelse (`"zoltra":…`) | Villkor | Nivå | Åtgärd |

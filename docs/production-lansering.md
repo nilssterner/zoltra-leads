@@ -102,6 +102,10 @@ Juridiska frågor i detalj: `docs/legal-review-2026.md` (avsnitt 3 och 7). Drift
       migrering 29 i Neon Preview och sedan Production **före** deployen av koden (koden skriver de nya kolumnerna),
       granska de tre äldre backup-grenarna i Neon (kan innehålla SCB-uppgifter äldre än 30 dagar), och informera
       befintliga användare om att sparade SCB-leads äldre än 28 dagar rensas vid första körningen. **[BLOCKERAR]**
+      **2026-12-27:** migrering 29 körd i Neon Preview (verifierad), kod `4caaf62` i Preview godkänd av ägaren.
+      Kompletterat lokalt: mejlhistoriken exporteras utan SCB-mottagare, och försenad rensning tas igen vid vanliga
+      anrop (skydd mot uteblivna cron-körningar). **Backupgrenar** med SCB-uppgifter ska raderas inom 24 timmar efter
+      verifierad migrering – gränsen gäller uppgifternas ursprungliga ålder (avsnitt 10.2).
 - [ ] C3. Ny version av integritetspolicyn (introduktionserbjudandet, beslut från C1). **[BLOCKERAR]**
 - [ ] C4. B1–B3 och C1 i juristunderlaget: Stripe-id efter radering, godkännande av policy, villkorsändringar, export.
 - [ ] C5. Om radering får vänta tills ett uppsagt abonnemang har avslutats, och rutin för `unlinked`-ärenden.
@@ -271,7 +275,7 @@ som vanligt. Behålls variabeln är det ett medvetet beslut att ta risken (C2).
    `STRIPE_SECRET_KEY` är en begränsad `rk_live_`-nyckel eller saknas (den fullständiga `sk_live_` ersatt och roterad);
    `ZOLTRA_SEARCH_HISTORY_UNVERIFIED` borttagen (eller medvetet beslut); `ZOLTRA_LEAD_SOURCE` = `scb`;
    `RESEND_API_KEY`, `AUTH_EMAIL_FROM`, `CRON_SECRET` och övriga i listan under "Drift och Production" finns.
-3. **Migrering 29** i Neon Production (efter backupgren): kör `docs/migrations/29-scb-retention.production.sql` i
+3. **Migrering 29** i Neon Production (efter backupgren, som raderas inom 24 timmar efter verifiering): kör `docs/migrations/29-scb-retention.production.sql` i
    Neon SQL Editor med Production-grenen vald. Koden kräver kolumnerna, så migreringen ska köras före steg 4.
 4. **Git:** `git switch main && git merge --ff-only origin/stripe-preview && git push origin main` (ingen force-push).
 5. **Vercel:** vänta tills Production-bygget av `main` är klart. Bygget kräver `verify ok` mot Production-grenen i Neon

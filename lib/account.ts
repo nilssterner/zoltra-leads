@@ -27,10 +27,51 @@ function complete<T>({ rows, hidden }: { rows: T[]; hidden: boolean }): T[] {
   return rows
 }
 
-/** Mejlhistorik i exporten med spärrad mottagaradress dold. */
+const PROSPECT_FIELDS = ['prospectName', 'prospectEmail', 'prospectWebsite', 'prospectIndustry'] as const
+
+/** Kan posten innehålla mottagaruppgifter från SCB? Äldre poster utan markering räknas som SCB när de har mottagare. */
+function scbHistoryRow(row: Record<string, unknown>, form: FormData): boolean {
+  if (row.scb_data === true) return true
+  if (row.scb_data === false) return false
+  return PROSPECT_FIELDS.some(f => typeof form?.[f] === 'string' && (form[f] as string).trim() !== '')
+}
+
+/** Ersätter mottagarens namn, e-post och webbplats i alla texter (även inbäddade i genererade mejl) */
+function withoutRecipient<T>(value: T, terms: RegExp[]): T {
+  if (typeof value === 'string') return terms.reduce<string>((text, re) => text.replace(re, '[mottagare]'), value) as T
+  if (Array.isArray(value)) return value.map(v => withoutRecipient(v, terms)) as T
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, withoutRecipient(v, terms)])) as T
+  }
+  return value
+}
+
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * Mejlhistorik i exporten med spärrad mottagaradress dold. Får SCB-uppgifter inte exporteras (källans policy) tas
+ * mottagaruppgifterna bort ur formuläret och mottagarens namn, e-post och webbplats ersätts med "[mottagare]" i de
+ * genererade och redigerade texterna. Kundens egna uppgifter och texter i övrigt exporteras.
+ */
 async function exportEmailHistory(rows: Record<string, unknown>[]) {
   const { forms, hidden } = await maskFormEmails(rows.map(row => row.form_data as FormData))
-  return complete({ rows: rows.map((row, i) => ({ ...row, form_data: forms[i] })), hidden })
+  const scbExport = sourcePolicy('scb').export
+  return complete({ rows: rows.map((row, i) => {
+    const form = forms[i]
+    const { scb_data: _scb, ...rest } = row
+    if (scbExport || !scbHistoryRow(row, form)) return { ...rest, form_data: form }
+    const raw = row.form_data as FormData
+    const values = [raw?.prospectName, raw?.prospectEmail, raw?.prospectWebsite]
+      .flatMap(v => typeof v === 'string' && v.trim() ? [v.trim(), v.trim().replace(/^https?:\/\//i, '').replace(/\/$/, '')] : [])
+      .filter(v => v.length >= 2)
+      .sort((a, b) => b.length - a.length)
+    const terms = Array.from(new Set(values)).map(v => new RegExp(escapeRegExp(v), 'gi'))
+    return {
+      ...withoutRecipient({ ...rest, result: row.result, selected_subject: row.selected_subject, selected_body: row.selected_body }, terms),
+      form_data: { ...form, ...Object.fromEntries(PROSPECT_FIELDS.map(f => [f, ''])) },
+      recipient_data: 'mottagaruppgifter från SCB exporteras inte (källans villkor)',
+    }
+  }), hidden })
 }
 
 /** Läsbar status för ett granskningsärende i exporten */
@@ -69,7 +110,7 @@ export async function exportUserData(userId: string) {
     purchaseConsents: await all(`SELECT plan_id, customer_type, terms_version, immediate_start_consent, created_at FROM billing_consents WHERE user_id = $1 ORDER BY created_at`),
     apiCosts: await all(`SELECT month, operation, mode, requests, external_calls, input_tokens, output_tokens, estimated_usd FROM user_api_costs WHERE user_id = $1 ORDER BY month`),
     usage: await all(`SELECT period_start, credits_used, leads_used, generations_used, sends_used FROM usage_counters WHERE user_id = $1 ORDER BY period_start`),
-    emailHistory: await exportEmailHistory(await all(`SELECT id, form_data, result, selected_index, selected_subject, selected_body, created_at FROM email_generations WHERE user_id = $1 ORDER BY created_at DESC`)),
+    emailHistory: await exportEmailHistory(await all(`SELECT id, form_data, result, selected_index, selected_subject, selected_body, created_at, scb_data FROM email_generations WHERE user_id = $1 ORDER BY created_at DESC`)),
     // Källans policy styr om sparade uppgifter ingår i exporten (lib/leads/sources.ts)
     // Efter GDPR-maskningen även SCB:s spärrstatus för SCB-leads (lib/leads/scbChecks.ts)
     savedLeads: await maskScbSavedLeads(complete(await maskRecords((await all(`SELECT id, name, email, company, status, notes, place_id, website, phone, address, source, created_at, updated_at FROM lead_contacts WHERE user_id = $1 ORDER BY created_at`))

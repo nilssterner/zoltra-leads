@@ -5,11 +5,16 @@ import { getUserPlan } from '@/lib/usage'
 import { paidPlanAvailable, stripeUserAllowed } from '@/lib/billing/config'
 import { customerReviewStatus } from '@/lib/billing/reviews'
 import { logServerError } from '@/lib/log'
+import { waitUntil } from '@vercel/functions'
+import { catchUpOverdueScbPurge } from '@/lib/leads/scbRetention'
 
 // Köpbara planer och användarens abonnemangsstatus – alltid från databasen (verifierade webhooks).
 export const dynamic = 'force-dynamic'
 
 export async function GET(req: NextRequest) {
+  // Skydd mot uteblivna cron-körningar: tar igen en försenad rensning av SCB-uppgifter efter svaret (högst var
+  // tionde minut per instans; lib/leads/scbRetention.ts). Påverkar aldrig svaret.
+  waitUntil(catchUpOverdueScbPurge().then(() => undefined, () => undefined))
   const userId = await getUserId(req)
   // Pilotfas i liveläge: planerna visas som köpbara bara för tillåtna användare
   const allowed = stripeUserAllowed(userId)
