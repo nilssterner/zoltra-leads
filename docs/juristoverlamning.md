@@ -1,5 +1,7 @@
 # Juristöverlämning – Zoltra Leads (27 december 2026)
 
+> **Ersatt av `docs/juristpaket/index.md`** efter juristens bedömning med sex krav. Denna fil behålls som bakgrund.
+
 Zoltra Leads är en svensk B2B-tjänst (Zoltra Handelsbolag, org.nr 969804-6092) som söker företag i SCB:s
 företagsregister, skriver mejlförslag med AI och säljer månadsabonnemang till svenska företag via Stripe.
 Texterna är utkast och visas med en utkastmarkering tills ni har godkänt dem. Inget i detta underlag är ett juridiskt

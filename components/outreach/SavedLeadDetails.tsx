@@ -4,6 +4,7 @@ import { LeadContact } from '@/lib/db/types'
 import { EMAIL_TEXT, PHONE_TEXT, SCB_CHECK_TEXT, SourceTag, SUPPRESSED_TEXT } from '@/components/LeadCard'
 import { SCB_ADVERTISING_BLOCK_NOTICE, SCB_ATTRIBUTION } from '@/lib/leads/sources'
 import { SCB_PURGED_TEXT } from '@/lib/leads/scbPurgedText'
+import { EMAIL_BLOCKED_NOTICE, savedEmailBlocked } from '@/lib/leads/emailBlock'
 
 // Detaljvy för ett sparat lead i pipelinen. Visar bara det som sparats med leadet (lead_contacts) – inga nya anrop.
 // Bransch, storlek och kontaktuppgifternas källa och säkerhet sparas för SCB-leads (lib/db/lead-details-schema.sql).
@@ -141,7 +142,8 @@ export default function SavedLeadDetails({ lead, statusControl, onClose, onRemov
       <FollowUpForm key={lead.id} lead={lead} onSaved={onSaved} />
 
       <div className="mt-5 flex flex-wrap gap-2">
-        {onCreateEmail && (
+        {onCreateEmail && savedEmailBlocked(lead) && <p className="w-full text-sm text-slate-600" role="note">{EMAIL_BLOCKED_NOTICE}</p>}
+        {onCreateEmail && !savedEmailBlocked(lead) && (
           <button type="button" onClick={onCreateEmail}
             className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
             Skapa mejl

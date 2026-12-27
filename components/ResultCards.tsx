@@ -68,7 +68,10 @@ export default function ResultCards({ result, onExport, onRegenerate, regenerate
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between flex-wrap gap-2">
-        <h2 className="text-lg font-semibold text-slate-900">Mejlförslag</h2>
+        <div>
+          <h2 className="text-lg font-semibold text-slate-900">Mejlförslag</h2>
+          <p className="text-xs text-slate-600">Skrivna med AI. Läs igenom och anpassa innan du skickar – du ansvarar för det du skickar.</p>
+        </div>
         <div className="flex items-center gap-2">
           {onRegenerate && (
             <button

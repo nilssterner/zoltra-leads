@@ -4,7 +4,10 @@ Bara det som återstår, i ordning. Detaljer: `docs/production-lansering.md` (st
 `docs/drift-och-overvakning.md` (larm, GitHub Actions).
 
 ## 1. Juridik (först)
-- [ ] Skicka `docs/juristoverlamning.md` och de juridiska sidorna till juristen.
+- [ ] Skicka `docs/juristpaket/` (börja med `index.md`) till juristen – svar på juristens sex krav.
+- [ ] Ange gatunummer och bekräfta övriga företagsuppgifter (`docs/juristpaket/index.md`, avsnitt 5).
+- [ ] Hämta och arkivera leverantörernas biträdesavtal och överföringsmekanismer (`docs/juristpaket/leverantorer.md`).
+- [ ] Efter godkännande: aktivera biträdesavtalet, artikel 14-lösningen och Data Act-villkoret (ny version och hash).
 - [ ] Skicka `docs/scb-forfragan.md` till SCB och spara det skriftliga svaret.
 - [ ] Ändra texterna enligt juristens besked (ny version och hash), ta bort `LEGAL_DRAFT` och `JURIST`-kommentarerna.
 - [ ] Vid behov: biträdesavtal i villkoren, lagringstid för granskningsärenden (migrering 30).
