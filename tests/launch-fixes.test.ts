@@ -17,7 +17,7 @@ import { hasNotes } from '@/components/outreach/PipelineView'
 import LeadCard from '@/components/LeadCard'
 import SavedLeadDetails from '@/components/outreach/SavedLeadDetails'
 import ResultCards from '@/components/ResultCards'
-import { EMAIL_BLOCKED_NOTICE, resultEmailBlocked, savedEmailBlocked } from '@/lib/leads/emailBlock'
+import { EMAIL_BLOCKED_NOTICE, EMAIL_UNKNOWN_NOTICE, resultEmailBlock, savedEmailBlock } from '@/lib/leads/emailBlock'
 
 // Regressionstester inför lansering: avstängda e-postfunktioner, testinkorgen och statushämtningen.
 
@@ -169,32 +169,48 @@ test('reservkörning i GitHub Actions: daglig, utan behörigheter, hemligheten b
   assert.ok(!/(sk|rk)_(live|test)_|whsec_|Bearer [A-Za-z0-9]{8,}/.test(wf))
 })
 
-test('e-postspärr hos SCB: inget mejlförslag för företaget, tydlig förklaring; övriga företag oförändrade', () => {
-  assert.equal(resultEmailBlocked({ sourceId: 'scb', emailStatus: 'blocked' }), true)
-  for (const l of [{ sourceId: 'scb', emailStatus: 'verified' }, { sourceId: 'scb', emailStatus: 'missing' }, { sourceId: 'google_places', emailStatus: 'blocked' }] as const) {
-    assert.equal(resultEmailBlocked(l as never), false, JSON.stringify(l))
-  }
-  assert.equal(savedEmailBlocked({ source: 'scb', contact_meta: { email: { status: 'blocked' } } } as never), true)
-  assert.equal(savedEmailBlocked({ source: 'scb', scb_check: { reason: 'channel', hidden: ['email'] } } as never), true, 'spärr vid senaste kontrollen')
-  assert.equal(savedEmailBlocked({ source: 'scb', scb_check: { reason: 'advertising', hidden: ['email', 'phone'] } } as never), true, 'reklamspärr')
-  assert.equal(savedEmailBlocked({ source: 'scb', scb_check: { reason: 'unverified', hidden: ['email'] } } as never), false, 'ej verifierad är inte en spärr')
-  assert.equal(savedEmailBlocked({ source: 'scb', scb_check: { reason: 'channel', hidden: ['phone'] } } as never), false)
-  assert.equal(savedEmailBlocked({ source: null } as never), false)
+test('e-postspärr hos SCB: inget mejlförslag vid spärr eller okänd spärrstatus (säker standard); övriga tillåts', () => {
+  const r = (emailStatus: string | undefined, contactStatus: string | undefined = 'loaded', sourceId = 'scb') => resultEmailBlock({ sourceId, emailStatus, contactStatus } as never)
+  assert.equal(r('blocked'), 'blocked')
+  for (const st of ['verified', 'unconfirmed', 'missing', 'suppressed']) assert.equal(r(st), null, st)
+  for (const st of ['unverified', undefined, 'okänd']) assert.equal(r(st as never), 'unknown', String(st))
+  for (const cs of ['pending', 'failed', 'not_loaded', 'unavailable', 'forbidden']) assert.equal(r('verified', cs as never), 'unknown', cs)
+  assert.equal(resultEmailBlock({ sourceId: 'scb', emailStatus: 'verified' } as never), 'unknown', 'kontakter ej hämtade')
+  assert.equal(r('blocked', 'loaded', 'google_places'), null, 'inte SCB: oförändrat')
+
+  const sv = (lead: object) => savedEmailBlock({ source: 'scb', ...lead } as never)
+  assert.equal(sv({ contact_meta: { email: { status: 'blocked' } } }), 'blocked')
+  assert.equal(sv({ contact_meta: { email: { status: 'verified' } }, scb_check: { reason: 'channel', hidden: ['email'] } }), 'blocked', 'spärr vid senaste kontrollen')
+  assert.equal(sv({ contact_meta: { email: { status: 'verified' } }, scb_check: { reason: 'advertising', hidden: ['email', 'phone'] } }), 'blocked', 'reklamspärr')
+  assert.equal(sv({ contact_meta: { email: { status: 'verified' } }, scb_check: { reason: 'unverified', hidden: ['email'] } }), 'unknown', 'ej kontrollerad nyligen')
+  assert.equal(sv({}), 'unknown', 'äldre lead utan sparad spärrstatus')
+  assert.equal(sv({ contact_meta: { email: { status: 'verified' } } }), null)
+  assert.equal(sv({ contact_meta: { email: { status: 'missing' } }, scb_check: { reason: 'channel', hidden: ['phone'] } }), null, 'bara telefonen spärrad')
+  assert.equal(savedEmailBlock({ source: null } as never), null)
 
   const base = { id: 'scb:7001', sourceId: 'scb', name: 'Spärr AB (testdata)', address: 'Gatan 1', contactStatus: 'loaded' }
-  const blocked = renderToStaticMarkup(createElement(LeadCard, { lead: { ...base, emailStatus: 'blocked' } as never, onSelect: () => {}, onSave: () => {} }))
+  const card = (lead: object) => renderToStaticMarkup(createElement(LeadCard, { lead: lead as never, onSelect: () => {}, onSave: () => {} }))
+  const blocked = card({ ...base, emailStatus: 'blocked' })
   assert.ok(blocked.includes(EMAIL_BLOCKED_NOTICE))
   assert.match(blocked, /<button type="button" disabled=""[^>]*>Skapa mejl till detta företag<\/button>/)
-  const open = renderToStaticMarkup(createElement(LeadCard, { lead: { ...base, emailStatus: 'verified', email: 'info@ok.example' } as never, onSelect: () => {}, onSave: () => {} }))
-  assert.ok(!open.includes(EMAIL_BLOCKED_NOTICE))
+  const pending = card({ ...base, contactStatus: 'pending' })
+  assert.ok(pending.includes(EMAIL_UNKNOWN_NOTICE))
+  assert.match(pending, /disabled=""[^>]*>Skapa mejl till detta företag/)
+  const open = card({ ...base, emailStatus: 'verified', email: 'info@ok.example' })
+  assert.ok(!open.includes(EMAIL_BLOCKED_NOTICE) && !open.includes(EMAIL_UNKNOWN_NOTICE))
   assert.ok(!/disabled=""[^>]*>Skapa mejl till detta företag/.test(open))
 
   const lead = { id: 'l1', name: 'Spärr AB', email: '', company: '', status: 'ny', notes: '', source: 'scb', created_at: new Date(), updated_at: new Date() }
   const props = { statusControl: null, onClose: () => {}, onRemove: () => {}, onCreateEmail: () => {} }
-  const details = renderToStaticMarkup(createElement(SavedLeadDetails, { ...props, lead: { ...lead, contact_meta: { email: { status: 'blocked' } } } as never }))
-  assert.ok(details.includes(EMAIL_BLOCKED_NOTICE) && !details.includes('>Skapa mejl<'))
-  const allowed = renderToStaticMarkup(createElement(SavedLeadDetails, { ...props, lead: lead as never }))
-  assert.ok(!allowed.includes(EMAIL_BLOCKED_NOTICE) && allowed.includes('>Skapa mejl<'))
+  const details = (l: object) => renderToStaticMarkup(createElement(SavedLeadDetails, { ...props, lead: { ...lead, ...l } as never }))
+  const d1 = details({ contact_meta: { email: { status: 'blocked' } } })
+  assert.ok(d1.includes(EMAIL_BLOCKED_NOTICE) && !d1.includes('>Skapa mejl<'))
+  const d2 = details({})
+  assert.ok(d2.includes(EMAIL_UNKNOWN_NOTICE) && !d2.includes('>Skapa mejl<'), 'okänd status blockeras')
+  const d3 = details({ contact_meta: { email: { status: 'verified' } } })
+  assert.ok(!d3.includes(EMAIL_BLOCKED_NOTICE) && !d3.includes(EMAIL_UNKNOWN_NOTICE) && d3.includes('>Skapa mejl<'))
+  const manual = renderToStaticMarkup(createElement(SavedLeadDetails, { ...props, lead: { ...lead, source: null } as never }))
+  assert.ok(manual.includes('>Skapa mejl<'), 'manuella leads oförändrade')
 })
 
 test('mejlförslagen märks som skrivna med AI', () => {

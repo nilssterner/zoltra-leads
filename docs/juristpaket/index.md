@@ -15,7 +15,7 @@ paketet är ett juridiskt godkännande. Texterna visas på webbplatsen med en ut
 | Köprutan | `components/CheckoutPanel.tsx` (text nedan) | – |
 | Bakgrund och fakta | `docs/legal-review-2026.md` (avsnitt 8–10) | – |
 | Invändningar från kontaktpersoner | `docs/gdpr-invandningar.md` | – |
-| Förfrågan till SCB | `docs/scb-forfragan.md` | utkast, ej skickad |
+| Förfrågan till SCB | `docs/scb-forfragan.md` | utkast, ej skickad (uppdaterad 2026-12-27) |
 | Biträdesavtal med kunder | `docs/juristpaket/dpa-utkast.md` | utkast |
 | Artikel 14-information | `docs/juristpaket/artikel-14.md` | utkast |
 | Leverantörsbyte (Data Act) | `docs/juristpaket/data-act.md` | utkast |
@@ -40,7 +40,7 @@ betalning – 1 123,75 kr/mån inkl. moms". Under knappen: "Betalningen sker hos
 |---|---|---|
 | 1. Biträdesavtal med kunder | Utkast enligt juristens preliminära ansvarsfördelning. Inte aktiverat. | Godkännande; därefter hänvisning i villkoren och godkännande vid registrering och köp (kodändring) |
 | 2. Artikel 14 och invändningar | Utkast med tre alternativ. Invändningar respekteras redan vid sökning, kontaktuppslag, sparande, export och i mejlhistoriken; utskick från Zoltra finns inte. | Beslut om hur informationen lämnas |
-| 3. SCB-besked och e-postspärr | Vid e-postspärr (eller reklamspärr) i registret lämnas ingen e-postadress ut, ingen webbplats söks och **mejlförslag kan inte skapas** (ny spärr). Skriftligt besked saknas. | SCB:s skriftliga svar och bekräftelse av spärrkodernas betydelse |
+| 3. SCB-besked och e-postspärr | Vid e-postspärr (eller reklamspärr) i registret lämnas ingen e-postadress ut, ingen webbplats söks och **mejlförslag kan inte skapas**. Samma sak gäller när spärrstatusen är okänd (kontaktuppgifterna inte hämtade eller inte kontrollerade nyligen). Spärren av mejlförslag finns i gränssnittet; servern får inga mottagaruppgifter från SCB och Zoltra skickar inga mejl. Skriftligt besked saknas. | SCB:s skriftliga svar och bekräftelse av spärrkodernas betydelse |
 | 4. Data Act | Utkast till villkorstext med avgränsning. | Juristens tolkning av tillämplighet och undantag |
 | 5. Leverantörers DPA och överföringar | Inventering – inget verifierat. | Hämta och arkivera avtal; juristens bedömning |
 | 6. Företagsuppgifter | Namn, org.nr, momsreg.nr, e-post och adress utan gatunummer visas på `/kontakt`, i sidfoten och i villkoren. | Gatunummer (avsnitt 5) |

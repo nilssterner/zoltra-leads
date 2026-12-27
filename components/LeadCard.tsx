@@ -1,7 +1,7 @@
 import { LeadResult } from '@/lib/types'
 import { isMissingCompanyName, MISSING_COMPANY_NAME } from '@/lib/leads/companyName'
 import { emailRole } from '@/lib/leads/emailRole'
-import { EMAIL_BLOCKED_NOTICE, resultEmailBlocked } from '@/lib/leads/emailBlock'
+import { blockNotice, resultEmailBlock } from '@/lib/leads/emailBlock'
 
 interface LeadCardProps {
   lead: LeadResult
@@ -135,11 +135,11 @@ export default function LeadCard({ lead, onSelect, onSave, saved = false, onRetr
         >
           {saved ? 'Sparad' : 'Spara lead'}
         </button>
-        {resultEmailBlocked(lead) && <p className="w-full text-xs text-slate-600" role="note">{EMAIL_BLOCKED_NOTICE}</p>}
+        {resultEmailBlock(lead) && <p className="w-full text-xs text-slate-600" role="note">{blockNotice(resultEmailBlock(lead))}</p>}
         <button
           type="button"
           onClick={() => onSelect(lead)}
-          disabled={resultEmailBlocked(lead)}
+          disabled={resultEmailBlock(lead) !== null}
           className="w-full rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white shadow-card transition hover:bg-slate-800 active:bg-slate-950 disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1"
         >
           Skapa mejl till detta företag
