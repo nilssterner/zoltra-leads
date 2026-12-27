@@ -136,3 +136,31 @@ test('pipeline på mobil: kort i stället för tabell, med namn, kontaktuppgifte
   // Statusväljaren har ett namn för skärmläsare (används i tabell, kort och detaljvy)
   assert.match(view, /<select\s+value=\{lead\.status\}\s+aria-label=\{`Status för \$\{lead\.name\}`\}/)
 })
+
+test('reservkörning i GitHub Actions: daglig, utan behörigheter, hemligheten bara som header, larmar vid fel', () => {
+  const wf = readFileSync(path.join(PROJECT_ROOT, '.github/workflows/scb-retention-backup.yml'), 'utf8')
+  // Schema: en gång per dygn, långt efter Vercels jobb (03:30 och 04:15 UTC), samt manuell körning
+  assert.match(wf, /- cron: '17 9 \* \* \*'/)
+  const vercel = JSON.parse(readFileSync(path.join(PROJECT_ROOT, 'vercel.json'), 'utf8')) as { crons: { schedule: string }[] }
+  assert.deepEqual(vercel.crons.map(c => c.schedule), ['30 3 * * *', '15 4 * * *'], 'Vercels scheman oförändrade')
+  assert.match(wf, /workflow_dispatch: \{\}/)
+  // Säkerhet: inga repobehörigheter, en körning åt gången, tidsgräns, avstängt tills variabeln är satt
+  assert.match(wf, /^permissions: \{\}$/m)
+  assert.match(wf, /concurrency:\n {2}group: scb-retention-backup\n {2}cancel-in-progress: false/)
+  assert.match(wf, /timeout-minutes: 5/)
+  assert.match(wf, /if: \$\{\{ vars\.ZOLTRA_BACKUP_CRON_ENABLED == 'true' \}\}/)
+  // Hemligheten: bara från GitHub-hemligheter via miljövariabel, aldrig utskriven eller inbäddad i kommandot
+  assert.match(wf, /CRON_SECRET: \$\{\{ secrets\.CRON_SECRET \}\}/)
+  assert.equal((wf.match(/secrets\./g) ?? []).length, 1, 'bara CRON_SECRET')
+  assert.match(wf, /-H "Authorization: Bearer \$\{CRON_SECRET\}"/)
+  assert.ok(!/echo[^\n]*\$\{?CRON_SECRET\}?[^\n]*(\n|$)/.test(wf.replace(/if \[ -z "\$\{CRON_SECRET\}" \]/g, '')), 'hemligheten skrivs aldrig ut')
+  assert.ok(!/set -x|--verbose|-v /.test(wf), 'ingen utförlig loggning av anropet')
+  assert.ok(!/x-vercel-protection-bypass|bypass/i.test(wf.replace(/kringgår inte/g, '')), 'Deployment Protection kringgås inte')
+  // Bara https, rätt endpoint, felstatus och misslyckad rensning ger röd körning
+  assert.match(wf, /--proto '=https'/)
+  assert.match(wf, /\$\{BASE_URL%\/\}\/api\/cron\/billing-sync/)
+  assert.match(wf, /if \[ "\$\{status\}" != "200" \]; then[\s\S]{0,200}exit 1/)
+  assert.match(wf, /if \[ "\$\{ran\}" = "null" \]; then[\s\S]{0,200}exit 1/)
+  // Inga hemliga värden i filen
+  assert.ok(!/(sk|rk)_(live|test)_|whsec_|Bearer [A-Za-z0-9]{8,}/.test(wf))
+})

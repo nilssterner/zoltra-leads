@@ -1,0 +1,63 @@
+# Reservkörning och larm för Zoltras dagliga SCB-rensning (docs/drift-och-overvakning.md).
+#
+# Varför: rensningen av SCB-uppgifter (högst 30 dagar) körs av Vercel Cron (03:30 och 04:15 UTC). Uteblir båda och
+# saknas trafik på webbplatsen sker ingen rensning och inget larm. Detta arbetsflöde anropar samma skyddade endpoint
+# en gång per dygn, oberoende av Vercel. Misslyckas anropet (fel status eller misslyckad rensning) blir körningen röd
+# och GitHub mejlar enligt kontots aviseringsinställningar.
+#
+# Säkerhet:
+# - CRON_SECRET finns bara som GitHub-hemlighet och skickas som Authorization-header via en miljövariabel. Den skrivs
+#   aldrig ut (GitHub maskerar hemligheter i loggen). Inga andra hemligheter behövs.
+# - Arbetsflödet kringgår inte Vercel Deployment Protection: är Production skyddad misslyckas anropet.
+# - Körs bara när repo-variabeln ZOLTRA_BACKUP_CRON_ENABLED är "true" och ZOLTRA_PRODUCTION_URL är satt.
+# - Inga behörigheter till repot (permissions: {}), högst en körning åt gången, tidsgräns 5 minuter.
+# - Dubbelkörning är ofarlig: rensningen tar ett transaktionslås och är idempotent; avstämningen mot Stripe och
+#   aviseringarna är idempotenta. Tiden 09:17 UTC ligger långt efter Vercels jobb.
+# Schemalagda arbetsflöden körs bara från standardgrenen (main).
+name: SCB-rensning (reserv)
+
+on:
+  schedule:
+    - cron: '17 9 * * *'
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: scb-retention-backup
+  cancel-in-progress: false
+
+jobs:
+  billing-sync:
+    if: ${{ vars.ZOLTRA_BACKUP_CRON_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Anropa /api/cron/billing-sync
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          BASE_URL: ${{ vars.ZOLTRA_PRODUCTION_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CRON_SECRET}" ] || [ -z "${BASE_URL}" ]; then
+            echo "::error::CRON_SECRET (hemlighet) eller ZOLTRA_PRODUCTION_URL (variabel) saknas"
+            exit 1
+          fi
+          case "${BASE_URL}" in
+            https://*) ;;
+            *) echo "::error::ZOLTRA_PRODUCTION_URL måste börja med https://"; exit 1 ;;
+          esac
+          status=$(curl -sS -o response.json -w '%{http_code}' --max-time 150 --proto '=https' \
+            -H "Authorization: Bearer ${CRON_SECRET}" "${BASE_URL%/}/api/cron/billing-sync" || echo 000)
+          echo "HTTP-status: ${status}"
+          if [ "${status}" != "200" ]; then
+            echo "::error::billing-sync svarade ${status} (förväntat 200). Kontrollera Vercel, Deployment Protection och CRON_SECRET."
+            exit 1
+          fi
+          # Svaret innehåller bara antal och status (inga personuppgifter); scbPurge är null om rensningen misslyckades
+          ran=$(jq -r 'if .scbPurge == null then "null" else (.scbPurge.ran | tostring) end' response.json)
+          echo "SCB-rensning: ${ran} ($(jq -c '.scbPurge' response.json))"
+          if [ "${ran}" = "null" ]; then
+            echo "::error::SCB-rensningen misslyckades – se Vercels loggar (cron_step med step scb_retention)"
+            exit 1
+          fi

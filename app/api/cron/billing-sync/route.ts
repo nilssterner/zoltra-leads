@@ -7,7 +7,9 @@ import { opsLog, errorCategory } from '@/lib/log'
 import { alertAdmin, alertCategory } from '@/lib/opsAlert'
 import { purgeExpiredScbData } from '@/lib/leads/scbRetention'
 
-// Daglig avstämning (Vercel Cron, vercel.json): hämtar Stripe-händelser som webhooken missade – t.ex. en förnyelse
+// Daglig avstämning (Vercel Cron, vercel.json; reservkörning från GitHub Actions, .github/workflows/scb-retention-backup.yml).
+// Svaret innehåller scbPurge (resultatet av SCB-rensningen, null om den misslyckades) så att reservkörningen kan larma.
+// hämtar Stripe-händelser som webhooken missade – t.ex. en förnyelse
 // för en användare som inte loggar in – och tillämpar dem med webhookens logik. Idempotent (stripe_events).
 // Fönstret täcker flera dygn, så att en missad körning tas igen nästa dag.
 // Varje körning loggar exakt en JSON-rad "zoltra":"cron_run" med job "billing-sync" och ok true/false: en dag utan
@@ -51,7 +53,7 @@ export async function GET(req: NextRequest) {
   if (!stripe) {
     opsLog(pruned && notified && scbPurge ? 'info' : 'error', 'cron_run', { job: 'billing-sync', ok: pruned && notified != null && scbPurge != null, stripe: 'not_configured', pruned, scbPurge: scbPurge ?? undefined, notified: notified ?? undefined, ms: Date.now() - started })
     await alert()
-    return NextResponse.json({ synced: false, notified })
+    return NextResponse.json({ synced: false, notified, scbPurge })
   }
   try {
     const result = await syncStripeEvents(stripe, Math.floor(Date.now() / 1000) - WINDOW_S)
@@ -59,12 +61,12 @@ export async function GET(req: NextRequest) {
     // retry_later: händelser som ännu inte kunde kopplas till ett konto (varning, inte fel i körningen)
     opsLog(!ok ? 'error' : result.retry_later ? 'warn' : 'info', 'cron_run', { job: 'billing-sync', ok, stripe: 'synced', pruned, scbPurge: scbPurge ?? undefined, ...result, notified: notified ?? undefined, ms: Date.now() - started })
     await alert()
-    return NextResponse.json({ synced: true, ...result, notified })
+    return NextResponse.json({ synced: true, ...result, notified, scbPurge })
   } catch (err) {
     logStripeError('Daglig Stripe-avstämning misslyckades', err)
     opsLog('error', 'cron_run', { job: 'billing-sync', ok: false, stripe: 'failed', pruned, ...errorCategory(err), ms: Date.now() - started })
     failures.push({ category: `stripe_sync:${alertCategory(err)}`, description: 'Den dagliga avstämningen mot Stripe misslyckades. Missade händelser tas igen vid nästa körning (7 dygns fönster).' })
     await alert()
-    return NextResponse.json({ synced: false }, { status: 503 })
+    return NextResponse.json({ synced: false, scbPurge }, { status: 503 })
   }
 }

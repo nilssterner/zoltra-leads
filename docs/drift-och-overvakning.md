@@ -65,12 +65,21 @@ Production). Larm: `scb_retention_overdue` är **kritiskt** – det betyder att 
 upptäcks det inte; daglig kontroll under Vercel → Cron Jobs eller en extern pulstjänst täcker det fallet.
 
 **Kvarstående risk:** uteblir båda cron-jobben **och** saknas trafik på webbplatsen sker ingen rensning och inget larm.
-**Minsta tillförlitliga externa övervakning utan ny betaltjänst (förslag, inte införd):** ett schemalagt arbetsflöde i
-GitHub Actions (ingår i GitHub-kontot) som en gång per dygn, några timmar efter de vanliga jobben, anropar
-`GET https://zoltraleads.se/api/cron/billing-sync` med `Authorization: Bearer` och `CRON_SECRET` lagrad som
-GitHub-hemlighet. Det fungerar både som reserv-cron (rensningen körs, låset hindrar dubbelkörning) och som larm:
-svarar sidan inte 200 misslyckas körningen och GitHub mejlar ägaren. Kräver att Production är öppen (B2) och att
-filen ligger i `main`; GitHubs schemalagda körningar kan vara försenade men oberoende av Vercel.
+**Reservkörning i GitHub Actions (införd i repot, aktiveras manuellt):** `.github/workflows/scb-retention-backup.yml`
+anropar `GET <ZOLTRA_PRODUCTION_URL>/api/cron/billing-sync` med `Authorization: Bearer <CRON_SECRET>` en gång per dygn
+(09:17 UTC, långt efter Vercels jobb) och kan startas manuellt. Körningen blir röd – och GitHub mejlar – om svaret inte
+är 200 eller om `scbPurge` i svaret är `null` (rensningen misslyckades). `scbPurge.ran = false` betyder att en annan
+körning höll låset och är inget fel. Dubbelkörning är ofarlig (lås och idempotens). Arbetsflödet har inga
+repobehörigheter, kringgår inte Deployment Protection och skriver aldrig ut hemligheten.
+
+**Manuella inställningar i GitHub (repo → Settings → Secrets and variables → Actions):**
+1. *Secrets:* `CRON_SECRET` – samma värde som i Vercel Production.
+2. *Variables:* `ZOLTRA_PRODUCTION_URL` = `https://zoltraleads.se` och `ZOLTRA_BACKUP_CRON_ENABLED` = `true`
+   (sätts först när Production är öppen, B2 – annars blir varje körning röd).
+3. Kontrollera att e-postaviseringar för misslyckade Actions-körningar är påslagna (GitHub → Settings → Notifications).
+4. Schemalagda arbetsflöden körs bara från `main`; filen blir aktiv efter merge. Testa med "Run workflow".
+5. GitHub kan försena eller hoppa över schemalagda körningar vid hög belastning och stänger av schemat i repon utan
+   aktivitet på 60 dagar – kontrollera Actions-fliken.
 
 ## Logghändelser och larmnivåer
 

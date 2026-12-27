@@ -2367,7 +2367,11 @@ test('SCB-lagring: rensningen körs i båda cron-jobben; fel loggas och aviseras
   console.info = (...a: unknown[]) => { lines.push(String(a[0])) }
   console.error = (...a: unknown[]) => { lines.push(String(a[0])) }
   try {
-    assert.equal((await call()).status, 200)
+    const okRes = await call()
+    assert.equal(okRes.status, 200)
+    // Svaret visar rensningens resultat (används av reservkörningen i GitHub Actions)
+    const okBody = await okRes.json()
+    assert.equal(typeof okBody.scbPurge?.ran, 'boolean')
     const run = JSON.parse(lines.find(l => l.includes('"zoltra":"cron_run"'))!)
     assert.equal(run.ok, true)
     assert.equal(typeof run.scbPurge.ran, 'boolean')
@@ -2375,7 +2379,9 @@ test('SCB-lagring: rensningen körs i båda cron-jobben; fel loggas och aviseras
     // Rensningen misslyckas (tabellen saknas tillfälligt): jobbet svarar som vanligt men loggar fel
     await db.query('ALTER TABLE scb_workplace_checks RENAME TO scb_workplace_checks_tillfalligt')
     try {
-      assert.equal((await call()).status, 200)
+      const failedRes = await call()
+      assert.equal(failedRes.status, 200)
+      assert.equal((await failedRes.json()).scbPurge, null, 'misslyckad rensning syns i svaret')
     } finally {
       await db.query('ALTER TABLE scb_workplace_checks_tillfalligt RENAME TO scb_workplace_checks')
     }
