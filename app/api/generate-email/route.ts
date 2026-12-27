@@ -240,7 +240,10 @@ async function generate(req: NextRequest, userId: string) {
 
     succeeded = true
     // Sparas i användarens historik (gratis). Misslyckas sparandet gäller genereringen ändå.
-    const historyId = await saveGeneration(userId, form, result)
+    // SCB-läget med mottagaruppgifter: posten räknas som SCB-uppgifter och raderas efter lagringstiden
+    const scbData = activeLeadSource() !== 'google_places'
+      && [form.prospectName, form.prospectEmail, form.prospectWebsite, form.prospectIndustry].some(v => typeof v === 'string' && v.trim() !== '')
+    const historyId = await saveGeneration(userId, form, result, scbData)
     return NextResponse.json({ ...result, quota, historyId })
   } catch (err) {
     console.error('API route error:', safeError(err))

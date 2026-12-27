@@ -405,7 +405,12 @@ test('export: spärrade uppgifter ingår inte i sökhistorik, sparade leads, mej
   await suppress('email', 'anna.svensson@hamnen.example')
 
   const exportRoute = load<typeof ExportRoute>('@/app/api/account/export/route')
+  // Testet gäller maskningen av spärrade uppgifter: SCB-leadets registeruppgifter exporteras här med exporträtt
+  // påslagen (standard är av tills SCB godkänt export, se tests/scb.test.ts)
+  const scbPolicy = (require('@/lib/leads/sources') as typeof import('@/lib/leads/sources')).SOURCE_POLICIES.scb
+  scbPolicy.export = true
   const res = await exportRoute.POST(request('/api/account/export', { body: { password: 'säkert-lösenord-123' }, cookie }))
+  scbPolicy.export = false
   assert.equal(res.status, 200)
   const text = await res.text()
   assert.ok(!text.includes('anna.svensson'), 'den spärrade adressen finns inte någonstans i exporten')

@@ -464,6 +464,14 @@ test('sparade SCB-leads får källa, syns bara för ägaren och följer källans
   const exportData = async () => (await (await load<typeof ExportRoute>('@/app/api/account/export/route').POST(
     request('/api/account/export', { body: { password: 'säkert-lösenord-123' }, cookie: anna })
   )).json()).savedLeads as { source: string; source_attribution?: string }[]
+  // Standard: SCB har inte godkänt export – registeruppgifterna utelämnas, kundens egna uppgifter exporteras
+  assert.equal(sources.SOURCE_POLICIES.scb.export, false)
+  const own = (await exportData()) as unknown as Record<string, unknown>[]
+  assert.deepEqual(own.map(l => [l.source, l.name, l.email, l.phone, l.address, l.place_id, l.registry_data, l.source_attribution]),
+    [['scb', '', '', '', '', null, 'ej exporterad (källans villkor)', undefined]])
+  assert.ok('status' in own[0] && 'notes' in own[0], 'status och anteckningar ingår')
+  // Med exporträtt: källa och egen bearbetning per rad, och reklamspärrar nämns i exporten (SCB:s villkor)
+  sources.SOURCE_POLICIES.scb.export = true
   assert.deepEqual((await exportData()).map(l => l.source), ['scb'])
   // SCB:s villkor: källa och egen bearbetning anges per rad, och reklamspärrar nämns i exporten
   assert.deepEqual((await exportData()).map(l => l.source_attribution), ['Källa: SCB:s allmänna företagsregister. Egen bearbetning av Zoltra.'])
@@ -474,16 +482,16 @@ test('sparade SCB-leads får källa, syns bara för ägaren och följer källans
   assert.equal(sources.sourcePolicy('scb').attribution, sources.SCB_ATTRIBUTION)
   assert.equal(sources.scbAttribution('google_places'), undefined, 'Google Places-flödet är oförändrat')
 
-  // Policyn styr: utan exporträtt utelämnas leadet, utan lagringsrätt nekas sparandet
+  // Policyn styr: utan exporträtt utelämnas registeruppgifterna, utan lagringsrätt nekas sparandet
   const policy = sources.SOURCE_POLICIES.scb
   try {
     policy.export = false
-    assert.deepEqual(await exportData(), [])
+    assert.deepEqual((await exportData()).map(l => (l as unknown as { name: string }).name), [''])
     policy.store = false
     const denied = await leadsRoute.POST(request('/api/leads', { body: { name: 'X', placeId: 'scb:1002', source: 'scb' }, cookie: anna }))
     assert.equal(denied.status, 403)
   } finally {
-    policy.export = true
+    policy.export = false
     policy.store = true
   }
 })
@@ -615,7 +623,10 @@ test('sparade SCB-leads: kontakter bara med verifierad, aktuell spärrstatus fr�
   assert.deepEqual([patched.email, patched.phone], ['', ''])
   const statused = (await (await statusRoute.PUT(request(`/api/leads/${ids[2003]}/status`, { method: 'PUT', body: { status: 'kontaktad' }, cookie }), params(ids[2003]))).json()).lead
   assert.deepEqual([statused.email, statused.phone], [EMAIL, ''])
+  // Maskningen gäller även när exporten av SCB-uppgifter är godkänd (standard är av, se testet om källans policy)
+  sources.SOURCE_POLICIES.scb.export = true
   const exported = await (await exportRoute.POST(request('/api/account/export', { body: { password: 'säkert-lösenord-123' }, cookie }))).json()
+  sources.SOURCE_POLICIES.scb.export = false
   assert.deepEqual(byName(exported.savedLeads), expected)
 
   // Ogiltigt cfarNr i ett SCB-lead: döljs
@@ -670,7 +681,9 @@ test('sökhistorik från SCB: sparade kontakter döljs utan verifierad, aktuell 
   const c = loaded!.contacts as Record<string, { phone: { value: unknown; status: string }; email: { value: unknown; status: string } }>
   assert.deepEqual([c['scb:2001'].phone.value, c['scb:2001'].email.value], ['031-1', 'a@sparr.example'], 'ospärrat och aktuellt')
   assert.deepEqual([c['scb:2007'].phone, c['scb:2007'].email], [{ value: null, status: 'unverified' }, { value: null, status: 'unverified' }])
+  sources.SOURCE_POLICIES.scb.export = true // maskningen gäller även med godkänd export (standard är av)
   const exported = (await history.exportLeadSearches(uid)).find(s => s.id === searchId)!
+  sources.SOURCE_POLICIES.scb.export = false
   assert.equal((exported.contacts as typeof c)['scb:2007'].email.value, null, 'exporten maskas likadant')
   } finally {
     if (saved === undefined) delete process.env.ZOLTRA_SEARCH_HISTORY_UNVERIFIED; else process.env.ZOLTRA_SEARCH_HISTORY_UNVERIFIED = saved
@@ -2218,4 +2231,164 @@ test('företagsnamn: märkning i leadkortet, sparat lead och AI-mejl utan påhit
   const named = buildSalesEmailPrompt({ ...EXAMPLE_DATA, prospectName: 'Falköpings Pizzeria' }, buildLeadContext({ ...base, name: 'Falköpings Pizzeria' }))
   assert.match(named, /- Company: Falköpings Pizzeria\n/)
   assert.match(named, /- Falköpings Pizzeria \| Agnestadsgatan 1/)
+})
+
+// ─── SCB-uppgifter högst 30 dagar (rensning efter 28 dagar, lib/leads/scbRetention.ts) ─────────────────────
+
+test('SCB-lagring: första lagringstiden sätts en gång; nytt sparande förlänger inte tiden', async () => {
+  const leadsRoute = load<typeof LeadsRoute>('@/app/api/leads/route')
+  const cookie = await createVerifiedUser(authRoute, 'scb-lagring@example.se')
+  const save = () => leadsRoute.POST(request('/api/leads', { body: { name: 'Lagring AB (testdata)', email: 'info@lagring.example', placeId: 'scb:3001', source: 'scb' }, cookie }))
+  assert.equal((await save()).status, 201)
+  const first = (await db.query<{ scb_stored_at: Date }>(`SELECT scb_stored_at FROM lead_contacts WHERE place_id = 'scb:3001'`)).rows[0].scb_stored_at
+  assert.ok(first, 'satt vid första sparandet')
+  await db.query(`UPDATE lead_contacts SET created_at = created_at - interval '1 day' WHERE place_id = 'scb:3001'`)
+  await save()
+  const again = (await db.query<{ scb_stored_at: Date; n: number }>(`SELECT scb_stored_at, (SELECT count(*)::int FROM lead_contacts WHERE place_id = 'scb:3001') AS n FROM lead_contacts WHERE place_id = 'scb:3001'`)).rows[0]
+  assert.equal(new Date(again.scb_stored_at).getTime(), new Date(first).getTime(), 'oförändrad efter nytt sparande')
+  assert.equal(again.n, 1, 'ingen dubblett')
+  // Google Places och manuella leads får ingen SCB-tid
+  await leadsRoute.POST(request('/api/leads', { body: { name: 'Manuellt AB', email: 'm@manuellt.example' }, cookie }))
+  assert.equal((await db.query(`SELECT scb_stored_at FROM lead_contacts WHERE name = 'Manuellt AB'`)).rows[0].scb_stored_at, null)
+  // Den dagliga spärrkontrollen rör aldrig lagringstiden
+  const recheck = readFileSync(path.join(PROJECT_ROOT, 'lib/leads/scbRecheck.ts'), 'utf8')
+  assert.ok(!/scb_stored_at|UPDATE lead_contacts/.test(recheck))
+})
+
+test('SCB-lagring: rensning efter 28 dagar – gränsfall, äldre poster, kundens egna uppgifter, mejlhistorik, spärrkontroller, idempotens', async () => {
+  const { purgeExpiredScbData, SCB_RETENTION_DAYS } = load<typeof import('@/lib/leads/scbRetention')>('@/lib/leads/scbRetention')
+  const leadsRoute = load<typeof LeadsRoute>('@/app/api/leads/route')
+  assert.equal(SCB_RETENTION_DAYS, 28)
+  const cookie = await createVerifiedUser(authRoute, 'scb-rensning@example.se')
+  const uid = (await db.query<{ id: string }>(`SELECT id FROM users WHERE email = 'scb-rensning@example.se'`)).rows[0].id
+  const lead = (place: string, stored: string | null, created: string) => db.query(
+    `INSERT INTO lead_contacts (user_id, name, email, company, phone, address, website, place_id, source, industry, size_class, notes, status, next_follow_up, scb_stored_at, created_at)
+     VALUES ($1, 'Företag ' || $2, 'info@' || $2 || '.example', 'Företag AB', '031-100 00 00', 'Gatan 1', 'https://f.example', $2, 'scb', 'Kaféer', '1-4',
+       'Egen anteckning', 'kontaktad', '2027-02-01', ${stored ? `now() - interval '${stored}'` : 'NULL'}, now() - interval '${created}')`, [uid, place])
+  await lead('scb:4001', '28 days 1 minute', '28 days 1 minute') // just efter gränsen
+  await lead('scb:4002', '27 days 23 hours', '40 days')          // just före gränsen (tiden räknas från scb_stored_at)
+  await lead('scb:4003', null, '35 days')                         // äldre post utan tidsstämpel: created_at
+  await lead('scb:4004', null, '5 days')                          // äldre post utan tidsstämpel, ny
+  for (const nr of [4001, 4002, 4003, 4004, 4999]) {
+    await db.query(`INSERT INTO scb_workplace_checks (cfar_nr, reklam_code, telefon_code, epost_code, status, checked_at) VALUES ($1, 1, 1, 1, 'verified', now())
+      ON CONFLICT (cfar_nr) DO NOTHING`, [nr])
+  }
+  const gen = (scb: boolean | null, prospect: string, age: string) => db.query(
+    `INSERT INTO email_generations (user_id, form_data, result, scb_data, created_at) VALUES ($1, $2, '{}', $3, now() - interval '${age}')`,
+    [uid, JSON.stringify({ prospectName: prospect, companyName: 'Mitt AB' }), scb])
+  await gen(true, 'Mottagare AB', '30 days')   // SCB, gammal: raderas
+  await gen(null, 'Mottagare AB', '30 days')   // äldre post med mottagare: räknas som SCB, raderas
+  await gen(null, '', '30 days')               // äldre post utan mottagare: behålls
+  await gen(false, 'Manuell AB', '30 days')    // inte SCB: behålls
+  await gen(true, 'Ny Mottagare AB', '2 days') // SCB, ny: behålls
+  const credits = async () => (await db.query(`SELECT * FROM usage_counters WHERE user_id = $1 ORDER BY period_start`, [uid])).rows
+
+  const before = await credits()
+  const result = await purgeExpiredScbData()
+  assert.equal(result.ran, true)
+  assert.ok(result.leads >= 2 && result.emailHistory >= 2)
+  const rows = (await db.query<Record<string, unknown>>(`SELECT * FROM lead_contacts WHERE user_id = $1 ORDER BY created_at`, [uid])).rows
+  const byId = (orig: string) => rows.find(r => r.place_id === orig)
+  // Rensade: inga registeruppgifter eller arbetsställenummer kvar, kundens egna uppgifter finns kvar
+  const purged = rows.filter(r => r.scb_purged_at)
+  assert.equal(purged.length, 2)
+  for (const r of purged) {
+    assert.deepEqual([r.name, r.email, r.company, r.phone, r.address, r.website, r.place_id, r.industry, r.size_class, r.contact_meta], ['', '', '', '', '', '', null, null, null, null])
+    assert.deepEqual([r.notes, r.status, r.next_follow_up], ['Egen anteckning', 'kontaktad', '2027-02-01'])
+  }
+  assert.ok(byId('scb:4002') && byId('scb:4004'), 'innanför gränsen finns kvar')
+  assert.equal(byId('scb:4002')!.name, 'Företag scb:4002')
+  // Mejlhistorik
+  const hist = (await db.query<{ form_data: { prospectName: string }; scb_data: boolean | null }>(`SELECT form_data, scb_data FROM email_generations WHERE user_id = $1 ORDER BY created_at`, [uid])).rows
+  assert.deepEqual(hist.map(h => h.form_data.prospectName).sort(), ['', 'Manuell AB', 'Ny Mottagare AB'])
+  // Spärrkontroller: bara för arbetsställen i kvarvarande SCB-leads
+  const checks = (await db.query<{ cfar_nr: string }>(`SELECT cfar_nr FROM scb_workplace_checks WHERE cfar_nr IN (4001, 4002, 4003, 4004, 4999) ORDER BY cfar_nr`)).rows.map(r => Number(r.cfar_nr))
+  assert.deepEqual(checks, [4002, 4004])
+  // API: rensade leads visas utan registeruppgifter, med status och anteckningar
+  const api = (await (await leadsRoute.GET(request('/api/leads', { cookie }))).json()).leads as Record<string, unknown>[]
+  const apiPurged = api.filter(l => l.scb_purged_at)
+  assert.equal(apiPurged.length, 2)
+  for (const l of apiPurged) assert.deepEqual([l.name, l.email, l.phone, l.place_id, l.notes], ['', '', '', null, 'Egen anteckning'])
+  // Idempotent: en ny körning ändrar ingenting; krediterna påverkas aldrig
+  const snapshot = (await db.query(`SELECT * FROM lead_contacts WHERE user_id = $1 ORDER BY id`, [uid])).rows
+  const second = await purgeExpiredScbData()
+  assert.deepEqual([second.leads, second.emailHistory, second.workplaceChecks], [0, 0, 0])
+  assert.deepEqual((await db.query(`SELECT * FROM lead_contacts WHERE user_id = $1 ORDER BY id`, [uid])).rows, snapshot)
+  assert.deepEqual(await credits(), before, 'krediter oförändrade')
+  // Samma arbetsställe sparas på nytt efter rensningen: ny rad med ny lagringstid, den rensade raden orörd
+  assert.equal((await leadsRoute.POST(request('/api/leads', { body: { name: 'Företag igen', placeId: 'scb:4001', source: 'scb' }, cookie }))).status, 201)
+  const fresh = (await db.query<{ scb_stored_at: Date }>(`SELECT scb_stored_at FROM lead_contacts WHERE place_id = 'scb:4001'`)).rows
+  assert.equal(fresh.length, 1)
+  assert.ok(Date.now() - new Date(fresh[0].scb_stored_at).getTime() < 60_000)
+})
+
+test('SCB-lagring: generering i SCB-läget markeras som SCB-uppgifter i mejlhistoriken', async () => {
+  const generate = load<typeof GenerateEmailRoute>('@/app/api/generate-email/route').POST
+  const cookie = await createVerifiedUser(authRoute, 'scb-historik@example.se')
+  claude.respond(() => ({ status: 200, text: JSON.stringify({
+    customerAnalysis: 'Analys.', linkedinMessage: 'Hej.', followUpEmail: 'Uppföljning.',
+    emails: [{ subject: 'A', body: 'Ett' }, { subject: 'B', body: 'Två' }, { subject: 'C', body: 'Tre' }],
+  }) }))
+  const base = { companyName: 'Test AB', companyDescription: 'Kaffe', tone: 'Professionell', length: 'Kort', language: 'Svenska', cta: 'Boka möte' }
+  assert.equal((await generate(request('/api/generate-email', { body: { ...base, prospectName: 'Kafé Hamnen (testdata)' }, cookie }))).status, 200)
+  // Google Places-läget (inte SCB): posten markeras inte
+  process.env.ZOLTRA_LEAD_SOURCE = 'google_places'
+  try {
+    assert.equal((await generate(request('/api/generate-email', { body: { ...base, prospectName: 'Manuellt AB' }, cookie }))).status, 200)
+  } finally {
+    process.env.ZOLTRA_LEAD_SOURCE = 'scb'
+  }
+  const uid = (await db.query<{ id: string }>(`SELECT id FROM users WHERE email = 'scb-historik@example.se'`)).rows[0].id
+  const flags = (await db.query<{ scb_data: boolean }>(`SELECT scb_data FROM email_generations WHERE user_id = $1 ORDER BY created_at`, [uid])).rows.map(r => r.scb_data)
+  assert.deepEqual(flags, [true, false])
+})
+
+test('SCB-lagring: samtidiga körningar – den som inte får låset gör ingenting', { skip: process.env.TEST_DB !== 'postgres' && 'kräver riktig PostgreSQL (TEST_DB=postgres); PGlite har en enda session' }, async () => {
+  const { purgeExpiredScbData } = load<typeof import('@/lib/leads/scbRetention')>('@/lib/leads/scbRetention')
+  const { pool } = load<typeof import('@/lib/db')>('@/lib/db')
+  const holder = await pool!.connect()
+  try {
+    await holder.query('BEGIN')
+    await holder.query('SELECT pg_advisory_xact_lock(290301)')
+    assert.deepEqual(await purgeExpiredScbData(), { ran: false, leads: 0, emailHistory: 0, workplaceChecks: 0 })
+    await holder.query('ROLLBACK')
+    assert.equal((await purgeExpiredScbData()).ran, true)
+  } finally {
+    holder.release()
+  }
+})
+
+test('SCB-lagring: rensningen körs i båda cron-jobben; fel loggas och aviseras utan att jobbets svar ändras', async () => {
+  const cron = load<typeof import('@/app/api/cron/billing-sync/route')>('@/app/api/cron/billing-sync/route').GET
+  const call = () => cron(new NextRequest(`${BASE}/api/cron/billing-sync`, { headers: { authorization: 'Bearer scb-cron-hemlighet' } }))
+  process.env.CRON_SECRET = 'scb-cron-hemlighet'
+  const lines: string[] = []
+  const orig = { info: console.info, error: console.error }
+  console.info = (...a: unknown[]) => { lines.push(String(a[0])) }
+  console.error = (...a: unknown[]) => { lines.push(String(a[0])) }
+  try {
+    assert.equal((await call()).status, 200)
+    const run = JSON.parse(lines.find(l => l.includes('"zoltra":"cron_run"'))!)
+    assert.equal(run.ok, true)
+    assert.equal(typeof run.scbPurge.ran, 'boolean')
+    lines.length = 0
+    // Rensningen misslyckas (tabellen saknas tillfälligt): jobbet svarar som vanligt men loggar fel
+    await db.query('ALTER TABLE scb_workplace_checks RENAME TO scb_workplace_checks_tillfalligt')
+    try {
+      assert.equal((await call()).status, 200)
+    } finally {
+      await db.query('ALTER TABLE scb_workplace_checks_tillfalligt RENAME TO scb_workplace_checks')
+    }
+    assert.ok(lines.some(l => l.includes('"step":"scb_retention"') && l.includes('"zoltra":"cron_step"')), 'cron_step loggas')
+    const failed = JSON.parse(lines.find(l => l.includes('"zoltra":"cron_run"'))!)
+    assert.equal(failed.ok, false)
+    // Avisering: utanför Production loggas den som skipped (inga mejl)
+    assert.ok(lines.some(l => l.includes('"zoltra":"ops_alert"') && l.includes('scb_retention')))
+  } finally {
+    Object.assign(console, orig)
+    delete process.env.CRON_SECRET
+  }
+  for (const f of ['app/api/cron/billing-sync/route.ts', 'app/api/cron/scb-recheck/route.ts']) {
+    assert.match(readFileSync(path.join(PROJECT_ROOT, f), 'utf8'), /purgeExpiredScbData\(\)/, f)
+  }
 })

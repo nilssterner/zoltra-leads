@@ -84,8 +84,8 @@ export async function POST(req: NextRequest) {
     // Samma plats/arbetsställe sparas bara en gång per användare. Sparas det igen (t.ex. när kontaktuppgifterna
     // hämtats efter att leadet sparades) fylls nya uppgifter i; tomma värden skriver aldrig över sparade.
     const saved = await queryOne<LeadContact>(
-      `INSERT INTO lead_contacts (user_id, name, email, company, notes, place_id, website, phone, address, source, industry, size_class, contact_meta)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+      `INSERT INTO lead_contacts (user_id, name, email, company, notes, place_id, website, phone, address, source, industry, size_class, contact_meta, scb_stored_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, CASE WHEN $10 = 'scb' THEN NOW() END)
        ON CONFLICT (user_id, place_id) WHERE place_id IS NOT NULL DO UPDATE SET
          email = COALESCE(NULLIF(EXCLUDED.email, ''), lead_contacts.email),
          phone = COALESCE(NULLIF(EXCLUDED.phone, ''), lead_contacts.phone),
@@ -94,6 +94,7 @@ export async function POST(req: NextRequest) {
          industry = COALESCE(EXCLUDED.industry, lead_contacts.industry),
          size_class = COALESCE(EXCLUDED.size_class, lead_contacts.size_class),
          contact_meta = COALESCE(EXCLUDED.contact_meta, lead_contacts.contact_meta),
+         -- Första lagringstiden för SCB-uppgifter ändras aldrig vid nytt sparande (lib/leads/scbRetention.ts)
          updated_at = NOW()
        RETURNING *`,
       [userId, lead.name, lead.email, lead.company, lead.notes, lead.placeId, lead.website, lead.phone, lead.address, lead.source,

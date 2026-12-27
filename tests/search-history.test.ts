@@ -208,6 +208,11 @@ test('källans policy: ingen lagring utan store, ingen export utan export; expor
 
     const { searchId } = await search(cookie)
     const account = load<typeof Account>('@/lib/account')
+    // Standard: SCB har inte godkänt export – sökhistoriken med SCB-uppgifter ingår inte
+    assert.equal(saved.export, false, 'SCB-export avstängd tills villkoren tillåter den')
+    assert.deepEqual((await account.exportUserData(uid)).leadSearches, [])
+    // Mekanismen: med exporträtt ingår sökningen med källhänvisning
+    policy.export = true
     const exported = await account.exportUserData(uid)
     assert.deepEqual(exported.leadSearches.map(s => s.id), [searchId])
     assert.deepEqual(exported.leadSearches.map(s => (s as { source_attribution?: string }).source_attribution),

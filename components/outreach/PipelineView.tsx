@@ -7,6 +7,7 @@ import ConfirmDeleteDialog from '@/components/ConfirmDeleteDialog'
 import SavedLeadDetails from './SavedLeadDetails'
 import { SCB_ADVERTISING_BLOCK_NOTICE, SCB_ATTRIBUTION } from '@/lib/leads/sources'
 import { filterPipeline, followUpState, FOLLOW_UP_FILTERS, FOLLOW_UP_SORTS, localToday, type FollowUpFilter, type FollowUpSort } from '@/lib/pipelineFilters'
+import { SCB_PURGED_NAME, SCB_PURGED_TEXT } from '@/lib/leads/scbPurgedText'
 
 const SAVED_VISIBLE_MS = 2000
 
@@ -82,7 +83,8 @@ export default function PipelineView({ onRemoved, onCreateEmail }: PipelineViewP
       .then(r => r.json())
       .then(d => {
         if (d.error) { setError(d.error); return }
-        const loaded: LeadContact[] = d.leads ?? []
+        // Leads vars registeruppgifter från SCB har rensats visas med ett neutralt namn (status och anteckningar finns kvar)
+        const loaded: LeadContact[] = (d.leads ?? []).map((l: LeadContact) => l.scb_purged_at ? { ...l, name: SCB_PURGED_NAME } : l)
         loaded.forEach(l => saver.init(l.id, l.status))
         setLeads(loaded)
       })
@@ -186,7 +188,7 @@ export default function PipelineView({ onRemoved, onCreateEmail }: PipelineViewP
     <span className="ml-2 inline-flex items-center rounded bg-amber-50 px-1.5 py-0.5 align-middle text-[10px] font-medium text-amber-800"
       title="Leadet har anteckningar">Anteckning</span>
   )
-  const emailText = (lead: LeadContact) => lead.email
+  const emailText = (lead: LeadContact) => lead.scb_purged_at ? SCB_PURGED_TEXT : lead.email
     || (lead.suppressed?.includes('email') ? <span className="italic">E-postadressen visas inte efter en invändning</span> : 'Ingen e-post hittad')
   const actions = (lead: LeadContact) => (
     <>

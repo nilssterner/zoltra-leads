@@ -3,6 +3,7 @@ import { recheckScbWorkplaces } from '@/lib/leads/scbRecheck'
 import { PRODUCTION_ENABLED, SCB_RECHECK_IN_PRODUCTION } from '@/lib/leads/suppressionTargets'
 import { opsLog, errorCategory } from '@/lib/log'
 import { alertAdmin, alertCategory } from '@/lib/opsAlert'
+import { purgeExpiredScbData } from '@/lib/leads/scbRetention'
 
 // Daglig omkontroll av SCB:s spärrar för sparade SCB-leads (Vercel Cron, vercel.json; lib/leads/scbRecheck.ts).
 // Kräver CRON_SECRET (utan hemlighet nekas alla anrop). Spärrad i Production tills lib/launch-gate.json aktiverar
@@ -21,6 +22,15 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Inte aktiverad' }, { status: 404 })
   }
   const started = Date.now()
+  // SCB-uppgifter äldre än 28 dagar rensas först, så att de inte kontrolleras på nytt (samma rensning som i
+  // billing-sync; låset hindrar att två körningar rensar samtidigt). Fel stoppar inte omkontrollen.
+  try {
+    const purge = await purgeExpiredScbData()
+    opsLog('info', 'cron_step', { job: 'scb-recheck', step: 'scb_retention', ...purge })
+  } catch (err) {
+    opsLog('error', 'cron_step', { job: 'scb-recheck', step: 'scb_retention', ...errorCategory(err) })
+    await alertAdmin('scb-recheck', `scb_retention:${alertCategory(err)}`, 'Rensningen av SCB-uppgifter äldre än 28 dagar misslyckades. Nästa körning försöker igen.')
+  }
   try {
     const result = await recheckScbWorkplaces()
     const ok = !result.busy && result.failed === 0 && result.staleOver10Days === 0

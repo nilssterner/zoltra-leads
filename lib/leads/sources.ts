@@ -64,7 +64,9 @@ export const SOURCE_POLICIES: Record<LeadSourceId, SourcePolicy> = {
       + 'lagring i 30 dagar, sparade leads, export och B2B-prospektering. Inte skriftligt bekräftat och inte oberoende verifierat. '
       + 'Användarvillkoren i SCB:s registreringsportal är inte citerade – se docs/scb-integration.md.',
     store: true,
-    export: true,
+    // Export av registeruppgifter är inte godkänd av SCB (bara visning och lagring i högst 30 dagar). Kundens egna
+    // uppgifter om SCB-leads (status, anteckningar, uppföljning) exporteras ändå (lib/account.ts).
+    export: false,
     // Inga SCB-uppgifter till extern AI (SCB:s villkor om överföring utanför EU/EES) – se app/api/generate-email/route.ts
     ai: false,
     termsUrl: 'https://www.scb.se/vara-tjanster/bestall-data-och-statistik/foretagsregistret/avgiftsfria-uppgifter-i-foretagsregistret/',

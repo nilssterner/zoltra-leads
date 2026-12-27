@@ -77,6 +77,8 @@ export interface LeadContact {
   contact_meta?: SavedContactMeta | null
   /** Nästa uppföljning, ÅÅÅÅ-MM-DD; null om inget datum är satt */
   next_follow_up?: string | null
+  /** När registeruppgifterna från SCB rensades efter lagringstiden (lib/leads/scbRetention.ts); annars null */
+  scb_purged_at?: Date | string | null
   created_at: Date
   updated_at: Date
   /** Endast i API-svar: kontaktuppgifter som döljs efter en invändning (lib/leads/suppression.ts) */

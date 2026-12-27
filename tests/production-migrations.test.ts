@@ -107,6 +107,7 @@ test('Production-blocken: lead_searches med fel kolumner, typer eller nycklar st
 const NOTIFY = 'billing-review-notify-schema.sql'
 const AUDIT = 'billing-review-audit-schema.sql'
 const SUBSCRIPTION = 'billing-review-subscription-schema.sql'
+const SCB_RETENTION = 'scb-retention-schema.sql'
 
 /** Databas med lanseringsomgångens 25 migreringar registrerade och en befintlig granskningsrad */
 async function launchedCopy() {
@@ -124,7 +125,7 @@ const reviewRows = async (db: PGlite) => (await db.query<Record<string, unknown>
 
 test('migrering 26: genererade block är aktuella, ett per miljö, med rätt identitet och utan destruktiva operationer', () => {
   const later = laterMigrationFiles()
-  assert.deepEqual(later.map(m => m.file), [NOTIFY, AUDIT, SUBSCRIPTION])
+  assert.deepEqual(later.map(m => m.file), [NOTIFY, AUDIT, SUBSCRIPTION, SCB_RETENTION])
   assert.equal((MIGRATIONS as string[]).indexOf(NOTIFY), LAUNCH_BATCH_END)
   const preview = readFileSync(path.join(PROJECT_ROOT, later[0].preview), 'utf8')
   const production = readFileSync(path.join(PROJECT_ROOT, later[0].production), 'utf8')
@@ -300,4 +301,41 @@ test('migrering 28: block per miljö är aktuella och identitetslåsta, kräver 
   // Kontoradering fungerar fortfarande
   await db.exec(`DELETE FROM users WHERE id = 'u1'`)
   assert.equal((await db.query(`SELECT 1 FROM billing_reviews WHERE user_id IS NULL`)).rows.length, 3)
+})
+
+test('migrering 29 (SCB-lagring): block per miljö är aktuella och identitetslåsta, kräver 28, rör inga befintliga rader och kan köras igen', async () => {
+  const m = laterMigrationFiles().find(x => x.file === SCB_RETENTION)!
+  assert.match(m.production, /^docs\/migrations\/29-scb-retention\.production\.sql$/)
+  for (const target of ['preview', 'production'] as const) {
+    const sql = readFileSync(path.join(PROJECT_ROOT, m[target]), 'utf8')
+    assert.equal(sql, migrationFileSql(target, SCB_RETENTION), 'kör npm run db:production-sql')
+    assert.match(sql, /Föregående migrering billing-review-subscription-schema\.sql är inte registrerad/)
+    assert.ok(!/\b(DROP\s+(TABLE|COLUMN|INDEX|SCHEMA|TRIGGER|FUNCTION)|TRUNCATE|DELETE\s+FROM|UPDATE\s+\w+\s+SET)\b/i.test(sql), 'ingen destruktiv operation och ingen rensning i migreringen')
+    assert.equal(sql.includes('br-broad-lake-b9847l48'), target === 'preview')
+    assert.equal(sql.includes('br-bitter-cake-b91gx9ub'), target === 'production')
+  }
+  const db = await launchedCopy()
+  for (const f of [NOTIFY, AUDIT]) await db.exec(migrationFileSql('preview', f, { identityCheck: false }))
+  await assert.rejects(db.exec(migrationFileSql('preview', SCB_RETENTION, { identityCheck: false })), /Föregående migrering billing-review-subscription-schema\.sql/)
+  await db.exec(migrationFileSql('preview', SUBSCRIPTION, { identityCheck: false }))
+  await assert.rejects(db.exec(migrationFileSql('production', SCB_RETENTION)), /Inte Neon Production/)
+  // Befintliga SCB-leads och mejlhistorik: oförändrade av migreringen (inget raderas, inga tider sätts)
+  await db.exec(`INSERT INTO lead_contacts (user_id, name, email, place_id, source, created_at) VALUES ('u1', 'Bageri AB', 'info@bageri.example', 'scb:123', 'scb', now() - interval '40 days')`)
+  await db.exec(`INSERT INTO email_generations (user_id, form_data, result, created_at) VALUES ('u1', '{"prospectName":"Bageri AB"}', '{}', now() - interval '40 days')`)
+  const snapshot = async () => [(await db.query('SELECT * FROM lead_contacts ORDER BY id')).rows, (await db.query('SELECT * FROM email_generations ORDER BY id')).rows]
+  const before = await snapshot()
+  await db.exec(migrationFileSql('preview', SCB_RETENTION, { identityCheck: false }))
+  await db.exec(migrationFileSql('preview', SCB_RETENTION, { identityCheck: false }))
+  const after = await snapshot()
+  assert.deepEqual((after[0] as Record<string, unknown>[]).map(({ scb_stored_at, scb_purged_at, ...r }) => (assert.equal(scb_stored_at, null), assert.equal(scb_purged_at, null), r)), before[0])
+  assert.deepEqual((after[1] as Record<string, unknown>[]).map(({ scb_data, ...r }) => (assert.equal(scb_data, null), r)), before[1])
+  // Första lagringstiden och rensningstiden sätts en gång och kan sedan inte ändras
+  await db.exec(`UPDATE lead_contacts SET scb_stored_at = now() - interval '5 days' WHERE place_id = 'scb:123'`)
+  await assert.rejects(db.exec(`UPDATE lead_contacts SET scb_stored_at = now() WHERE place_id = 'scb:123'`), /scb_stored_at i lead_contacts kan inte ändras/)
+  await assert.rejects(db.exec(`UPDATE lead_contacts SET scb_stored_at = NULL WHERE place_id = 'scb:123'`), /kan inte ändras/)
+  await db.exec(`UPDATE lead_contacts SET scb_purged_at = now() WHERE place_id = 'scb:123'`)
+  await assert.rejects(db.exec(`UPDATE lead_contacts SET scb_purged_at = NULL WHERE place_id = 'scb:123'`), /scb_purged_at i lead_contacts kan inte ändras/)
+  // Övriga uppdateringar och kontoradering fungerar
+  await db.exec(`UPDATE lead_contacts SET notes = 'Ring i januari', status = 'kontaktad' WHERE place_id = 'scb:123'`)
+  await db.exec(`DELETE FROM users WHERE id = 'u1'`)
 })

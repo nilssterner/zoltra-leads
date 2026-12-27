@@ -61,12 +61,16 @@ export async function maskFormEmails(forms: FormData[]): Promise<{ forms: FormDa
   return { forms: rows.map(({ suppressed: _suppressed, ...form }) => form as FormData), hidden }
 }
 
-/** Sparar en lyckad generering. Returnerar id, eller null om sparandet misslyckades (genereringen gäller ändå). */
-export async function saveGeneration(userId: string, form: FormData, result: GenerateResponse): Promise<string | null> {
+/**
+ * Sparar en lyckad generering. Returnerar id, eller null om sparandet misslyckades (genereringen gäller ändå).
+ * scbData: mottagaren kommer (eller kan komma) från SCB – posten raderas då efter SCB:s lagringstid
+ * (lib/leads/scbRetention.ts).
+ */
+export async function saveGeneration(userId: string, form: FormData, result: GenerateResponse, scbData = false): Promise<string | null> {
   try {
     const row = await queryOne<{ id: string }>(
-      'INSERT INTO email_generations (user_id, form_data, result) VALUES ($1, $2, $3) RETURNING id',
-      [userId, JSON.stringify(pickFormData(await withoutSuppressedEmail(form))), JSON.stringify(result)]
+      'INSERT INTO email_generations (user_id, form_data, result, scb_data) VALUES ($1, $2, $3, $4) RETURNING id',
+      [userId, JSON.stringify(pickFormData(await withoutSuppressedEmail(form))), JSON.stringify(result), scbData]
     )
     // Behåll de senaste posterna per användare
     await query(

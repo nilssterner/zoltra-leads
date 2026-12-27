@@ -17,7 +17,9 @@ import { maskScbSearch } from '@/lib/leads/scbChecks'
 // som sparades innan spärren lades in. Kan spärrlistan inte kontrolleras visas sökningen utan kontaktuppgifter och
 // contactsHidden blir true; exporten avbryts i stället.
 
-export const SEARCH_RETENTION_DAYS = 30
+// Högst 30 dagar enligt SCB:s villkor: gallras efter 28 dagar – samma gräns och motivering som
+// SCB_RETENTION_DAYS i lib/leads/scbRetention.ts
+export const SEARCH_RETENTION_DAYS = 28
 const MAX_SEARCHES_PER_USER = 20
 const RETAINED = `created_at >= NOW() - INTERVAL '${SEARCH_RETENTION_DAYS} days'`
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

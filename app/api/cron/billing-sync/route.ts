@@ -5,6 +5,7 @@ import { pruneLeadSearches } from '@/lib/leadSearches'
 import { processReviewNotifications } from '@/lib/billing/reviewNotify'
 import { opsLog, errorCategory } from '@/lib/log'
 import { alertAdmin, alertCategory } from '@/lib/opsAlert'
+import { purgeExpiredScbData } from '@/lib/leads/scbRetention'
 
 // Daglig avstämning (Vercel Cron, vercel.json): hämtar Stripe-händelser som webhooken missade – t.ex. en förnyelse
 // för en användare som inte loggar in – och tillämpar dem med webhookens logik. Idempotent (stripe_events).
@@ -31,6 +32,14 @@ export async function GET(req: NextRequest) {
     opsLog('error', 'cron_step', { job: 'billing-sync', step: 'prune_lead_searches', ...errorCategory(err) })
     failures.push({ category: `prune_lead_searches:${alertCategory(err)}`, description: 'Gallringen av sökhistorik äldre än 30 dagar misslyckades.' })
   })
+  // SCB-uppgifter äldre än 28 dagar rensas (lib/leads/scbRetention.ts); körs även i scb-recheck, låset hindrar dubbelkörning
+  let scbPurge: Awaited<ReturnType<typeof purgeExpiredScbData>> | null = null
+  try {
+    scbPurge = await purgeExpiredScbData()
+  } catch (err) {
+    opsLog('error', 'cron_step', { job: 'billing-sync', step: 'scb_retention', ...errorCategory(err) })
+    failures.push({ category: `scb_retention:${alertCategory(err)}`, description: 'Rensningen av SCB-uppgifter äldre än 28 dagar misslyckades. Nästa körning försöker igen.' })
+  }
   // Granskningsärenden: aviseringar som inte gick fram och påminnelser efter 2 arbetsdagar (ingen återbetalning)
   const notified = await processReviewNotifications().catch(err => {
     opsLog('error', 'cron_step', { job: 'billing-sync', step: 'review_notifications', ...errorCategory(err) })
@@ -40,15 +49,15 @@ export async function GET(req: NextRequest) {
   const alert = async () => { for (const f of failures) await alertAdmin('billing-sync', f.category, f.description) }
   const stripe = getStripe()
   if (!stripe) {
-    opsLog(pruned && notified ? 'info' : 'error', 'cron_run', { job: 'billing-sync', ok: pruned && notified != null, stripe: 'not_configured', pruned, notified: notified ?? undefined, ms: Date.now() - started })
+    opsLog(pruned && notified && scbPurge ? 'info' : 'error', 'cron_run', { job: 'billing-sync', ok: pruned && notified != null && scbPurge != null, stripe: 'not_configured', pruned, scbPurge: scbPurge ?? undefined, notified: notified ?? undefined, ms: Date.now() - started })
     await alert()
     return NextResponse.json({ synced: false, notified })
   }
   try {
     const result = await syncStripeEvents(stripe, Math.floor(Date.now() / 1000) - WINDOW_S)
-    const ok = pruned && notified != null
+    const ok = pruned && notified != null && scbPurge != null
     // retry_later: händelser som ännu inte kunde kopplas till ett konto (varning, inte fel i körningen)
-    opsLog(!ok ? 'error' : result.retry_later ? 'warn' : 'info', 'cron_run', { job: 'billing-sync', ok, stripe: 'synced', pruned, ...result, notified: notified ?? undefined, ms: Date.now() - started })
+    opsLog(!ok ? 'error' : result.retry_later ? 'warn' : 'info', 'cron_run', { job: 'billing-sync', ok, stripe: 'synced', pruned, scbPurge: scbPurge ?? undefined, ...result, notified: notified ?? undefined, ms: Date.now() - started })
     await alert()
     return NextResponse.json({ synced: true, ...result, notified })
   } catch (err) {

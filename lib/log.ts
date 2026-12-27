@@ -15,7 +15,7 @@ export function safeError(err: unknown): Record<string, unknown> {
 // id-nummer från Stripe, typer, utfall, antal och tider – aldrig personuppgifter, tokens eller hemligheter.
 
 type Value = string | number | boolean | null | undefined
-export type LogFields = Record<string, Value | Record<string, number>>
+export type LogFields = Record<string, Value | Record<string, number | boolean>>
 
 const SAFE_CODE = /^[A-Za-z0-9_.:-]{1,64}$/
 

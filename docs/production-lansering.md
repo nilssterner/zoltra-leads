@@ -71,7 +71,8 @@ Juridiska frågor i detalj: `docs/legal-review-2026.md` (avsnitt 3 och 7). Drift
       upptäcks fortfarande bara med larm i Vercel Pro (B11) eller manuell kontroll.
 
 ### B. Kräver ditt beslut
-- [ ] B1. Pusha stripe-preview (0b2969e, 7aaf5ef) och granska Preview-deployen. **[BLOCKERAR]**
+- [x] B1. stripe-preview pushad (senast 1045a61, 2026-12-23) och granskad manuellt i Preview av ägaren (se
+      resultaten nedan). Att deployen av 1045a61 lyckades är inte verifierat härifrån (ingen Vercel/GitHub CLI).
 - [ ] B2. Vercel Deployment Protection: Production till *Standard Protection* (se drift-dokumentet). **[BLOCKERAR]**
 - [ ] B3. Larm i Vercel (logghändelser, uteblivna `cron_run`, 5xx) och Stripes webhooklarm. **[BLOCKERAR]**
 - [ ] B4. Verifiera Production-variabler (bara namn/prefix): `ZOLTRA_LEAD_SOURCE=scb`, inga testnycklar,
@@ -90,10 +91,21 @@ Juridiska frågor i detalj: `docs/legal-review-2026.md` (avsnitt 3 och 7). Drift
 - [ ] C1. Juristfrågorna A1–A8: rättslig grund och lagringstider, biträdesavtal och tredjelandsöverföring, ångerrätt,
       återbetalning och tvist, kontaktpersoner och marknadsföringsregler, företagets adress. **[BLOCKERAR]**
 - [ ] C2. SCB: skriftligt tillstånd för visning, lagring, export, kommersiell SaaS och nyckelanvändning. **[BLOCKERAR]**
+      Mejlutkast: `docs/scb-forfragan.md`. Samlat juristunderlag: `docs/legal-review-2026.md`, avsnitt 8.
+      **2026-12-27 (uppgift från ägaren, ej skriftligt verifierat):** kommersiell användning och lagring i högst 30 dagar
+      godkänd. Export och vidareförmedling ej besvarade. Följd: sparade leads, mejlhistorik och spärrkontroller sparar
+      SCB-uppgifter längre än 30 dagar – se `docs/legal-review-2026.md`, avsnitt 9. **[BLOCKERAR tills åtgärdat]**
+      Teknisk plan: avsnitt 10 (migrering 29, rensning i cron, tester). `ZOLTRA_SEARCH_HISTORY_UNVERIFIED` är enligt
+      ägaren borttagen från Production: sökhistoriken sparas inte där efter nästa deploy.
+- [ ] C8. SCB-lagring högst 30 dagar: **implementerad lokalt** (migrering 29, rensning efter 28 dagar i båda cron-jobben,
+      SCB-export av, tester – se `docs/legal-review-2026.md`, avsnitt 10.1). Kvar: commit och Preview-test, köra
+      migrering 29 i Neon Preview och sedan Production **före** deployen av koden (koden skriver de nya kolumnerna),
+      granska de tre äldre backup-grenarna i Neon (kan innehålla SCB-uppgifter äldre än 30 dagar), och informera
+      befintliga användare om att sparade SCB-leads äldre än 28 dagar rensas vid första körningen. **[BLOCKERAR]**
 - [ ] C3. Ny version av integritetspolicyn (introduktionserbjudandet, beslut från C1). **[BLOCKERAR]**
 - [ ] C4. B1–B3 och C1 i juristunderlaget: Stripe-id efter radering, godkännande av policy, villkorsändringar, export.
 - [ ] C5. Om radering får vänta tills ett uppsagt abonnemang har avslutats, och rutin för `unlinked`-ärenden.
-- [ ] C6. Efter C1: migrering 29 med lagringstider och rensning (granskningsärenden, auditlogg). **[BLOCKERAR om C1 kräver]**
+- [ ] C6. Efter C1: migrering 30 med lagringstider och rensning (granskningsärenden, auditlogg). **[BLOCKERAR om C1 kräver]**
 - [ ] C7. Efter C1–C4: nya versioner och hashar, borttagning av `LEGAL_DRAFT` och `JURIST`-kommentarer. **[BLOCKERAR]**
 
 ### D. Sluttest och lansering
@@ -199,6 +211,84 @@ skriftlig SCB-licens och ska bara sättas efter beslut (C2).
 **Måste vänta till lanseringen:**
 - B2 (öppna Production), därefter D4: HEAD-kontroll, cron-körningar och webbplatsen utan inloggning.
 - Larm 5, live-webhooken och Stripe-variablerna vid betalningspiloten (B8, D5).
+
+### Kontroll 2026-12-27 (utgångspunkt 1045a61)
+
+**Verifierat:**
+- Typkontroll, 444 av 444 tester (högst två testfiler samtidigt) och production build utan nya varningar.
+- Production (`zoltraleads.se`, `www`): 302 till Vercels inloggning – Deployment Protection är fortfarande på, som avsett
+  före lansering. `strict-transport-security: max-age=63072000` och `x-frame-options: DENY` skickas.
+- `origin/main` är fortfarande `dd46f0d`; inga av ändringarna sedan dess finns i Production.
+
+**Inte verifierbart härifrån** (ingen Vercel CLI eller GitHub CLI, privat repo): Preview-deployens status och varningar,
+miljövariablernas status i Preview och Production, och att Stripe Live är avstängt i Production. Koden avvisar testnycklar
+och testhändelser i Production och kräver `ZOLTRA_STRIPE_LIVE=1` för live-nycklar; spärren finns redan i `dd46f0d`,
+som Production kör. Själva miljövariablerna måste ändå kontrolleras i Vercel (B4).
+
+**Uteblivna cron-körningar:** kan fortfarande passera obemärkt efter lansering tills larm i Vercel Pro (B11) är uppsatta.
+Driftaviseringarna (A4) täcker bara körningar som startar och misslyckas.
+
+### Kontrollerat i Vercel av ägaren (2026-12-27)
+
+| Kontroll | Resultat | Status |
+|---|---|---|
+| Preview-deploy av `1045a61` | Ready | verifierad |
+| Cron `billing-sync` | Active, 03:30 UTC | registrerad (lyckade körningar **inte** verifierade) |
+| Cron `scb-recheck` | Active, 04:15 UTC | registrerad (lyckade körningar **inte** verifierade) |
+| Vercel-plan | Hobby | **öppen: B11** |
+| `ZOLTRA_STRIPE_LIVE` (Production) | saknas | verifierad – live-betalningar avstängda |
+| `ZOLTRA_STRIPE_LIVE_ALLOWLIST` (Production) | finns | verifierad (används bara i liveläge) |
+| `STRIPE_SECRET_KEY` (Production) | `sk_live_`, fullständig nyckel | **åtgärd före lansering, se nedan** |
+| `ZOLTRA_LEAD_SOURCE` (Production) | finns, värdet ej verifierat | **kontrollera att värdet är `scb`** |
+| `ZOLTRA_SEARCH_HISTORY_UNVERIFIED` (Production) | finns, värdet ej verifierat | **ta bort före lansering (förberett)** |
+| Deployment Protection | på för Production | verifierad (avsett före lansering) |
+| HSTS | `max-age=63072000` | verifierad 2026-12-22 och 2026-12-27 |
+
+**Stripe Live kan inte aktiveras oavsiktligt (fakta, koden i `dd46f0d` som Production kör):** en `sk_live_`- eller
+`rk_live_`-nyckel används bara om `NODE_ENV=production`, `VERCEL_ENV=production` och `ZOLTRA_STRIPE_LIVE=1`. Utan
+`ZOLTRA_STRIPE_LIVE` räknas Stripe som okonfigurerat: betalplanerna döljs och köp, portal, webhook och synk svarar 503.
+Testnycklar avvisas alltid i Production. I liveläge gäller dessutom pilotlistan (tom = ingen) och pris- och momskontrollen.
+
+**Fynd: fullständig live-nyckel i Production.** Den används inte i dag, men ger full åtkomst till Stripe-kontot om
+miljövariablerna läcker. Åtgärd (ingen kodändring behövs – `rk_live_` stöds sedan `dd46f0d`): skapa en begränsad
+`rk_live_`-nyckel med behörigheterna i inventeringen, ersätt värdet, och rulla (rotera) den gamla `sk_live_`-nyckeln i
+Stripe. Alternativt ta bort variabeln helt tills betalningspiloten (B8).
+
+**Verifiera `ZOLTRA_LEAD_SOURCE` utan att exponera hemligheter:** värdet är inte hemligt. Läs det i Vercel → Settings →
+Environment Variables (Production) och kontrollera att det är exakt `scb`. Efter Production-deploy bekräftar en sökning
+det; ett ogiltigt värde ger loggraden `ZOLTRA_LEAD_SOURCE saknas eller är ogiltig` och sökningen avbryts utan kreditavdrag.
+
+**Borttagning av `ZOLTRA_SEARCH_HISTORY_UNVERIFIED` (förberett, inte gjort):** tas bort i Vercel (Production) före
+steg 3 nedan. Följd: sökhistoriken sparas inte för SCB-sökningar förrän SCB har svarat skriftligt och
+`licenseStatus` ändrats till `bekräftad` (`lib/leads/sources.ts`); sökningar, sparade leads och kontaktuppslag fungerar
+som vanligt. Behålls variabeln är det ett medvetet beslut att ta risken (C2).
+
+### Säker Production-deploy – exakta steg
+
+1. **Före (beslut och kontroller):** B11 Vercel Pro, C1–C3 och C7 klara (eller medvetet beslut att lansera gratisversionen
+   med utkast), D1 och D2 klara.
+2. **Vercel → Production → Environment Variables** (B4): `ZOLTRA_STRIPE_LIVE` och `STRIPE_AUTOMATIC_TAX` saknas;
+   `STRIPE_SECRET_KEY` är en begränsad `rk_live_`-nyckel eller saknas (den fullständiga `sk_live_` ersatt och roterad);
+   `ZOLTRA_SEARCH_HISTORY_UNVERIFIED` borttagen (eller medvetet beslut); `ZOLTRA_LEAD_SOURCE` = `scb`;
+   `RESEND_API_KEY`, `AUTH_EMAIL_FROM`, `CRON_SECRET` och övriga i listan under "Drift och Production" finns.
+3. **Migrering 29** i Neon Production (efter backupgren): kör `docs/migrations/29-scb-retention.production.sql` i
+   Neon SQL Editor med Production-grenen vald. Koden kräver kolumnerna, så migreringen ska köras före steg 4.
+4. **Git:** `git switch main && git merge --ff-only origin/stripe-preview && git push origin main` (ingen force-push).
+5. **Vercel:** vänta tills Production-bygget av `main` är klart. Bygget kräver `verify ok` mot Production-grenen i Neon
+   och Blob; avbryts det, deploya inte om manuellt utan utred.
+6. **Deployment Protection** (B2): ändra till *Standard Protection* först när steg 5 är klart.
+7. **Efterkontroll (D4):** HEAD mot båda domänerna (200/307, ingen omdirigering till vercel.com, HSTS kvar), registrering och
+   inloggning med ett nytt konto, `/api/billing/status` visar betalplanerna som ej köpbara, Vercel → Cron Jobs visar båda
+   jobben, och nästa morgon en lyckad `cron_run` för båda.
+8. **Larm** (B3) aktiveras samma dag som steg 6.
+9. **Återställning vid fel:** Vercel → Deployments → "Promote" (eller "Instant Rollback") till den tidigare
+   Production-deployen (`dd46f0d`), och slå på Deployment Protection igen. Databasen behöver ingen återställning:
+   migrering 29 är additiv och den tidigare koden fungerar med de nya kolumnerna. Rensade SCB-uppgifter återställs inte
+   (avsiktligt). Ändrade miljövariabler återställs för hand.
+
+**Beroenden:** Deployment Protection måste vara av för att Stripe-webhooken, bekräftelse- och återställningslänkarna,
+returadresserna från Stripe och besökarna ska nå sidan. Vercel Cron anropar Production med `CRON_SECRET` – kontrollera
+efter steg 5 att körningarna lyckas. Better Auth litar bara på `BETTER_AUTH_URL` och de två produktionsdomänerna.
 
 ### Beroenden och arbetsordning
 1. **Parallellt direkt:** C1–C5 till juristen och SCB · B1 → D1, D2 · B5 → A1 → D3 · A2.

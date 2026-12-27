@@ -15,8 +15,8 @@ nycklar eller webhookhemligheter (felmeddelanden rensas med `scrubMessage`).
 
 | Källa | När | Kategori |
 |---|---|---|
-| `/api/cron/billing-sync` | gallringen, aviseringarna för granskningsärenden eller Stripe-avstämningen misslyckas | `prune_lead_searches:…`, `review_notifications:…`, `stripe_sync:…` |
-| `/api/cron/scb-recheck` | misslyckade kontroller, spärrar äldre än 10 dagar, eller körningen kan inte göras | `checks_failed`, `stale_over_10_days`, felklass |
+| `/api/cron/billing-sync` | gallringen, rensningen av SCB-uppgifter, aviseringarna för granskningsärenden eller Stripe-avstämningen misslyckas | `prune_lead_searches:…`, `scb_retention:…`, `review_notifications:…`, `stripe_sync:…` |
+| `/api/cron/scb-recheck` | rensningen av SCB-uppgifter, misslyckade kontroller, spärrar äldre än 10 dagar, eller körningen kan inte göras | `scb_retention:…`, `checks_failed`, `stale_over_10_days`, felklass |
 | `/api/stripe/webhook` | oväntat fel (inte `retry_later`) eller Stripe inte konfigurerat | felklass, `not_configured` |
 
 - **Innehåll:** jobb, tidpunkt i UTC, miljö (Production, Preview eller lokal), felkategori (klassnamn och felkod)
@@ -35,6 +35,28 @@ nycklar eller webhookhemligheter (felmeddelanden rensas med `scrubMessage`).
 systemmejlen) och att avsändardomänen är verifierad i Resend. Kontrollera efter Production-deploy att mejl kan tas
 emot på administratörsadressen. **Inte täckt:** uteblivna körningar (jobbet körs inte alls) – kräver larm i Vercel
 Pro (B11) eller daglig kontroll under Vercel → Cron Jobs.
+
+## Larmregler för Vercel Pro (förberedda, inte uppsatta)
+
+Kräver B11 (Pro med Observability Plus). Kontrollera i Vercel vilka larmtyper som finns för planen.
+1. **5xx:** anomalilarm för fel per route (inbyggt i Observability Plus), mottagare administratören. Prioritet: kritisk.
+2. **Webhookfel:** larm på loggrader med `"zoltra":"stripe_webhook"` och `"outcome":"error"`, `not_configured` eller
+   `mode_rejected`. Kompletteras av A4-mejl (första felet per dygn) och Stripes egna webhooklarm i Live.
+3. **Uteblivna cron-körningar:** larm när ingen loggrad `"zoltra":"cron_run"` med `"job":"billing-sync"` har setts på
+   26 timmar (och motsvarande för `scb-recheck`). Om planen inte stöder larm på frånvaro av loggrader:
+   - **utan ny tjänst:** daglig kontroll under Vercel → Cron Jobs (senaste körning och status);
+   - **med en extern pulstjänst** (finns gratisnivåer, kräver ditt godkännande och en liten kodändring): cron-jobbet
+     anropar en hemlig puls-URL efter varje lyckad körning, och tjänsten larmar när pulsen uteblir. Det är det enda
+     sättet att upptäcka uteblivna körningar helt oberoende av Vercel.
+4. **`server_error`**, `cron_step` och `ops_alert` med `"outcome":"failed"`: larm på loggfrågor, prioritet hög/medel.
+
+## SCB-lagring (rensning efter 28 dagar)
+
+Båda dagliga cron-jobben kör `purgeExpiredScbData()` (`lib/leads/scbRetention.ts`) med ett transaktionslås, så att
+bara en körning rensar åt gången och en utebliven körning inte räcker för att överskrida 30 dagar. Resultatet loggas
+(`cron_run` med `scbPurge` i billing-sync, `cron_step` med `step: scb_retention` i scb-recheck); fel ger `cron_step`,
+`ok:false` och A4-avisering. Larm: `cron_step` med `scb_retention` och fel ska behandlas som **hög** prioritet,
+eftersom upprepade fel kan ge lagring längre än SCB:s villkor.
 
 ## Logghändelser och larmnivåer
 

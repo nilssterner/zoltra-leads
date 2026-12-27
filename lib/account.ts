@@ -73,9 +73,12 @@ export async function exportUserData(userId: string) {
     // Källans policy styr om sparade uppgifter ingår i exporten (lib/leads/sources.ts)
     // Efter GDPR-maskningen även SCB:s spärrstatus för SCB-leads (lib/leads/scbChecks.ts)
     savedLeads: await maskScbSavedLeads(complete(await maskRecords((await all(`SELECT id, name, email, company, status, notes, place_id, website, phone, address, source, created_at, updated_at FROM lead_contacts WHERE user_id = $1 ORDER BY created_at`))
-      .filter(row => !row.place_id || sourcePolicy(row.source).export)
+      // Källor vars policy inte tillåter export (SCB): registeruppgifterna utelämnas, kundens egna uppgifter
+      // (status, anteckningar) och tidpunkter exporteras ändå (rätten till dataportabilitet)
+      .map(row => !row.place_id && row.source !== 'scb' || sourcePolicy(row.source).export ? row
+        : { ...row, name: '', email: '', company: '', place_id: null, website: '', phone: '', address: '', registry_data: 'ej exporterad (källans villkor)' })
       // Källhänvisning per rad med uppgifter från SCB (SCB:s villkor vid spridning)
-      .map(row => scbAttribution(row.source) ? { ...row, source_attribution: scbAttribution(row.source) } : row), { email: 'email', phone: 'phone' }))),
+      .map(row => scbAttribution(row.source) && !('registry_data' in row) ? { ...row, source_attribution: scbAttribution(row.source) } : row), { email: 'email', phone: 'phone' }))),
     // Sökhistorik (30 dagar), bara källor vars policy tillåter export
     leadSearches: await exportLeadSearches(userId),
     sessions: await all(`SELECT "createdAt" AS created_at, "expiresAt" AS expires_at, "ipAddress" AS ip_address, "userAgent" AS user_agent FROM sessions WHERE "userId" = $1 ORDER BY "createdAt" DESC`),

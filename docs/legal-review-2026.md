@@ -1,11 +1,13 @@
 # Underlag för juridisk granskning – Zoltra Leads
 
-Underlaget gäller kod och dokument på grenen `stripe-preview` (commit 598bde9) per 19 december 2026.
+Underlaget gäller kod och dokument på grenen `stripe-preview` (först commit 598bde9, 19 december 2026; avsnitt 8 commit
+1045a61, 23 december 2026). **Avsnitt 8 är det samlade underlaget att utgå från**; avsnitt 3–7 innehåller detaljerna.
 
 Avsnitten är märkta så här:
 
 - **Fakta** är verifierat mot koden eller dokumenten.
 - **Fråga** är något som kräver juristens bedömning.
+- **Förslag** är ett underlag för beslut, inte ett ställningstagande.
 
 Underlaget innehåller inga juridiska slutsatser.
 
@@ -283,7 +285,210 @@ Det muntliga godkännandet (2026-11-05) är inte skriftligt och räcker inte som
 9. Om meningen om tidigare rabattabonnemang i abonnemangsvillkoren behövs (ny `JURIST`-kommentar).
 
 **Kan implementeras efter beslut**
-- Lagringstider: migrering 29 med rensning av granskningsärenden och auditlogg (triggern tillåter i dag ingen radering).
+- Lagringstider: migrering 30 med rensning av granskningsärenden och auditlogg (triggern tillåter i dag ingen radering).
 - Ny version och text i integritetspolicyn, abonnemangsvillkoren och användarvillkoren, med nya hashar i testerna.
 - Nytt godkännandeflöde för befintliga användare om B3 kräver det.
 - Borttagning av `LEGAL_DRAFT` och `JURIST`-kommentarerna när granskningen är klar.
+
+## 8. Samlat underlag för juristen (23 december 2026)
+
+### 8.1 Personuppgifter i Zoltra (fakta, kontrollerat mot databasen och koden)
+
+Kolumnen "Ändamål" återger den nuvarande integritetspolicyn; den är inte en juridisk bedömning.
+
+| Område | Uppgifter | Ändamål | Lagring i dag (fakta) | Förslag till lagringstid |
+|---|---|---|---|---|
+| Konto och inloggning | e-post, lösenordshash, sessioner med IP och webbläsare, bekräftelselänkar | avtal | konto: tills radering; session 30 dagar; länkar 24 h / 1 h | oförändrat |
+| Företagsprofil, inställningar | företagsnamn, erbjudande, målgrupp, ort, ton | avtal | tills radering | oförändrat |
+| Sökhistorik | sökningar och resultat inklusive kontaktuppgifter från SCB | avtal | 30 dagar, högst 20 per konto | oförändrat |
+| Mejlhistorik | genererade och redigerade mejl, mottagarens namn | avtal | högst 50 per konto | oförändrat |
+| Sparade leads | företag, kontaktuppgifter, status, anteckningar | avtal (kundens egna uppgifter) | tills kunden tar bort dem eller raderar kontot | **Fråga:** roll (biträde?) |
+| Krediter och kostnadslogg | förbrukning, AI-kostnad per konto och månad | avtal, kostnadskontroll | tills radering (ingen gallring) | Förslag: 13 månader |
+| Skydd mot missbruk | IP och konto-id i räknare, HMAC-hash av e-post | berättigat intresse | räknare 24 h; dagstak 7 dagar; hashar utan tidsgräns | **Fråga:** hashar utan tidsgräns? Förslag: 3 år |
+| Introduktionserbjudandet (upphört) | HMAC-hash, tidpunkter | berättigat intresse (historik) | utan tidsgräns | Förslag: radering 1 mars 2029 |
+| Abonnemang och köp | plan, status, perioder, Stripe-id, godkänd villkorsversion | avtal, rättslig förpliktelse (bokföring) | tills radering | **Fråga:** se 8.3 |
+| Granskningsärenden och auditlogg | typ, belopp, beslut, Stripe-id, administratörens id | **saknas** (A1) | utan tidsgräns; auditloggen kan inte raderas | **Fråga + förslag:** se 8.3 |
+| Invändningar från kontaktpersoner | hash av e-post/telefon, auditlogg för spärrlistan | respektera invändningar (se `docs/gdpr-invandningar.md`) | utan tidsgräns (behövs för att respektera invändningen) | oförändrat |
+| SCB-kontroller av sparade leads | arbetsställets nummer, spärrkoder, tidpunkt | berättigat intresse | följer det sparade leadet | oförändrat |
+| Driftloggar | utfall, typer, Stripe-händelse-id (rensade från personuppgifter) | säkerhet, drift | Vercel: 1 timme (Hobby) / 1 dygn (Pro) | oförändrat |
+| Driftaviseringar | jobb, tid, miljö, felkategori (inga personuppgifter) | drift | i administratörens inkorg | oförändrat |
+
+**Kontoradering (fakta):** kontot raderas direkt med allt kopplat innehåll, utom hashar (skydd mot missbruk), granskningsärenden
+(kopplingen till kontot tas bort, Stripe-id finns kvar) och auditloggen. Radering spärras så länge ett Stripe-abonnemang inte
+är avslutat (även uppsagt till periodens slut) – **Fråga:** är väntetiden förenlig med "utan onödigt dröjsmål"?
+
+### 8.2 Leverantörer
+
+| Leverantör | Personuppgifter som delas (fakta) | Avtal att hämta/verifiera | Överföring att bedöma |
+|---|---|---|---|
+| Anthropic | företagsprofil, erbjudande, instruktioner; i SCB-läget inga uppgifter om mottagaren | biträdesavtal/DPA, villkor om att data inte används för träning | USA |
+| Stripe | e-post, konto-id, betalnings- och faktureringsuppgifter (anges hos Stripe) | DPA; Stripes roll (självständigt ansvarig för vissa delar?) | USA |
+| Vercel | all trafik, driftloggar, felloggar | DPA; region för funktioner och loggar | USA |
+| Neon | hela databasen | DPA; region för databasen | USA |
+| Resend | e-postadresser och innehåll i systemmejl, aviseringar till administratören | DPA; region | USA |
+
+**Fråga:** vilken överföringsmekanism gäller för var och en (t.ex. anslutning till EU–US Data Privacy Framework eller
+standardavtalsklausuler), och räcker policyns nuvarande formulering? Inget av detta är verifierat.
+
+### 8.3 Prioriterade beslut
+
+**Jurist (blockerar lansering)**
+1. Rättslig grund för köpkontroll, granskningsärenden, aviseringar och auditlogg (A1).
+2. Lagringstider för granskningsärenden och auditlogg (A2). **Förslag att bedöma:** (a) 7 år efter utgången av det
+   kalenderår ärendet avslutades, om ärendena räknas som räkenskapsinformation; (b) 3 år efter avslut annars.
+3. Biträdesavtal och överföringar för de fem leverantörerna (A3, 8.2).
+4. Kontaktpersoner: informationsskyldighet, rättslig grund, ansvarsfördelning, marknadsföringsregler (A7), och om Zoltra
+   är personuppgiftsbiträde för kundens sparade leads (då krävs ett biträdesavtal i villkoren).
+5. Ångerrätt, återbetalning och tvist (A4, A5); radering under uppsagt abonnemang (8.1).
+6. Ny version av integritetspolicyn (introduktionserbjudandet, avsnitt 7) och om befintliga användare ska godkänna nya
+   villkor (B2, B3).
+
+**SCB (blockerar lansering):** skriftligt besked, se `docs/scb-forfragan.md`.
+
+**Ditt beslut**
+- Företagets gatuadress (A8).
+- Lagringstider som inte kräver jurist men ska beslutas: kostnadslogg, hashar för gratiskrediter, introduktionshistorik.
+- Om CSV-export av Pipeline ska byggas efter SCB:s besked.
+
+### 8.4 Textförslag för de juridiska sidorna (förslag, inte införda)
+
+- **Integritetspolicyn, introduktionserbjudandet:** se avsnitt 7.
+- **Integritetspolicyn, lagringstider** (efter beslut i 8.3): "Granskningsärenden och auditloggen sparas i [X år] efter att
+  ärendet avslutats och raderas därefter automatiskt."
+- **Integritetspolicyn, kontoradering:** "Har du ett abonnemang som inte har avslutats kan kontot raderas först när
+  abonnemanget har upphört. Du kan säga upp abonnemanget när som helst under Hantera abonnemang."
+- **Integritetspolicyn, driftaviseringar:** "Vid tekniska fel kan Zoltras administratör få ett meddelande om vilket jobb
+  som misslyckades. Meddelandet innehåller inga personuppgifter."
+- **Användarvillkoren, sparade leads** (om juristen bedömer Zoltra som biträde): hänvisning till ett biträdesavtal.
+
+### 8.5 Tekniska åtgärder efter beslut
+
+| Beslut | Åtgärd i koden |
+|---|---|
+| Lagringstid granskningsärenden/auditlogg | migrering 30 (triggern tillåter i dag ingen radering) och daglig rensning i cron |
+| Lagringstid kostnadslogg, hashar, introduktionshistorik | rensning i den dagliga cron-körningen |
+| Ny version av integritetspolicy/villkor | ny text, version i `lib/legal.ts`, ny hash i testerna |
+| Nytt godkännande för befintliga användare | godkännandeflöde vid inloggning |
+| Biträdesavtal i villkoren | ny text och version |
+| Radering under uppsagt abonnemang tillåts | ändrad spärr i `app/api/account/delete` (Stripe-händelser registreras redan som `unlinked`) |
+| SCB tillåter export | CSV-export av Pipeline med källans exportflagga |
+| Granskningen klar | ta bort `LEGAL_DRAFT` och `JURIST`-kommentarerna |
+
+## 9. SCB: besked och 30-dagarsgränsen (27 december 2026)
+
+**Uppgift från ägaren (inte skriftligt verifierat i repot):** SCB har godkänt kommersiell användning av uppgifterna och
+lagring i högst 30 dagar. **Ej verifierat:** skriftlig dokumentation av beskedet, export till kunder och
+vidareförmedling. Frågorna 3, 5–8 i `docs/scb-forfragan.md` är därmed fortfarande öppna.
+
+### Var SCB-uppgifter sparas (fakta, kontrollerat i koden)
+
+| Plats | Innehåll från SCB | Lagring i dag | Uppfyller 30 dagar? |
+|---|---|---|---|
+| Sökhistorik (`lead_searches`) | sökresultat och kontaktuppgifter | raderas efter 30 dagar (`SEARCH_RETENTION_DAYS`), dagligen i cron och vid ny sökning | **Ja** |
+| Kod-tabeller (minne) | SCB:s kodtabeller (bransch m.m.) | i serverns minne med kort giltighetstid | Ja (inga uppgifter om arbetsställen) |
+| Sparade leads (`lead_contacts`, källa `scb`) | namn, adress, telefon, e-post, bransch, storleksklass, `contact_meta` | tills kunden tar bort leadet eller raderar kontot | **Nej** |
+| Spärrkontroller (`scb_workplace_checks`) | arbetsställenummer, spärrkoder, kontrolltid | utan gallring, ingen koppling till konto | **Nej** (kontrolleras dagligen men raderas aldrig) |
+| Mejlhistorik (`email_generations`) | mottagarens namn, e-post, webbplats och bransch i formulärdata | högst 50 poster per konto, utan tidsgräns | **Nej**, om uppgifterna kom från SCB |
+| Kontoexport (JSON) | sparade leads och sökhistorik | kopia hos kunden | Utanför Zoltra – **fråga** om export (SCB fråga 3) |
+| Driftloggar och aviseringar | inga SCB-uppgifter | – | Ja |
+
+**Sökhistoriken i Production:** i dag påslagen genom `ZOLTRA_SEARCH_HISTORY_UNVERIFIED` (finns i Production). Utan
+variabeln krävs `licenseStatus: 'bekräftad'` i `lib/leads/sources.ts`, alltså en kodändring som bara bör göras när
+beskedet finns skriftligt. Gallringen efter 30 dagar gäller oavsett.
+
+### Förslag (inte implementerat)
+
+1. **Sparade leads från SCB:** efter 30 dagar från att uppgifterna hämtades tas SCB-fälten bort (namn, adress, telefon,
+   e-post, bransch, storleksklass, `contact_meta`), medan kundens egna uppgifter (status, anteckningar, uppföljning) och
+   arbetsställenumret behålls, så att leadet kan hämtas på nytt från SCB på kundens begäran. **Fråga till SCB:** räcker
+   det att uppgifterna hämtas på nytt (till exempel i den dagliga kontrollen), eller gäller 30 dagar från första hämtning?
+2. **Mejlhistorik:** mottagarfälten (`prospectName`, `prospectEmail`, `prospectWebsite`, `prospectIndustry`) rensas
+   efter 30 dagar när leadet kom från SCB, eller hela historiken begränsas till 30 dagar.
+3. **Spärrkontroller:** rader som inte längre hör till ett sparat SCB-lead, eller som inte kontrollerats på 30 dagar,
+   raderas i den dagliga cron-körningen.
+4. **Export:** SCB-uppgifter i exporten bara om SCB godkänner export; annars utelämnas de (källans `export`-flagga).
+5. **Tester:** gallring efter exakt 30 dagar för varje plats ovan, att kundens egna fält finns kvar, att ett rensat
+   lead visas begripligt i Pipeline, och att exporten följer källans flagga.
+6. **Migrering:** troligen behövs en kolumn för när SCB-uppgifterna hämtades (`scb_fetched_at`) i `lead_contacts` –
+   kräver godkännande (databasändring).
+
+## 10. Teknisk plan: SCB-uppgifter högst 30 dagar (27 december 2026; implementerad lokalt, se 10.1)
+
+**Krav (uppgift från ägaren):** lagring i högst 30 dagar. **Försiktiga antaganden** tills SCB svarat skriftligt:
+30 dagar räknas från **första** lagringen; en ny hämtning (daglig kontroll, nytt sparande) förlänger **inte** tiden;
+export och vidareförmedling är inte tillåtna. **Status i Production:** `ZOLTRA_SEARCH_HISTORY_UNVERIFIED` är enligt
+ägaren borttagen, så sökhistoriken sparas inte i Production efter nästa deploy förrän `licenseStatus` ändras till
+`bekräftad` (kräver skriftligt besked).
+
+**Gräns med marginal:** Neon behåller raderade data i sin återställningshistorik (tid enligt plan – **verifieras**).
+Rensning sker därför senast dag 30 minus historikens längd (till exempel dag 23 vid 7 dagar), för både sökhistorik och
+sparade leads. `SEARCH_RETENTION_DAYS` sänks på samma sätt.
+
+### Migrering 29 (planerad, kräver godkännande)
+- `lead_contacts.scb_stored_at TIMESTAMPTZ` – sätts vid första sparandet av ett SCB-lead och ändras aldrig.
+  Befintliga SCB-leads får `created_at` (konservativt: tiden de först sparades).
+- `lead_contacts.scb_purged_at TIMESTAMPTZ` – när SCB-fälten togs bort (spårbarhet utan registeruppgifter).
+- `email_generations.prospect_purge_after TIMESTAMPTZ` – för poster där mottagaren kom från SCB; befintliga poster utan
+  källa behandlas konservativt som SCB (mottagarfälten rensas efter samma gräns).
+- Additiv, kan köras igen, inga befintliga värden ändras av migreringen. (Lagringstider för granskningsärenden blir
+  migrering 30.)
+
+### Kod (berörda filer)
+- `app/api/leads/route.ts`: sätt `scb_stored_at` vid första sparandet; `ON CONFLICT` får inte återställa tiden eller
+  fylla i rensade fält.
+- `lib/leads/scbRetention.ts` (ny): rensar SCB-fälten i sparade leads (namn, adress, telefon, e-post, webbplats, bransch,
+  storleksklass, `contact_meta`, arbetsställenumret i `place_id`) och mottagarfälten i mejlhistoriken; raderar
+  `scb_workplace_checks` utan kvarvarande SCB-lead. Kundens status, anteckningar och uppföljning behålls.
+- `app/api/cron/scb-recheck/route.ts` och `billing-sync`: kör rensningen dagligen (båda, så att en utebliven körning
+  inte räcker för att överskrida gränsen); fel ger `cron_step` och A4-avisering.
+- `lib/leads/scbRecheck.ts`: kontrollerar bara leads som inte är rensade och ändrar aldrig `scb_stored_at`.
+- `lib/leads/sources.ts`: `export: false` för SCB tills export är godkänd; `lib/account.ts` följer flaggan.
+- `components/outreach/PipelineView.tsx` och `SavedLeadDetails.tsx`: visar "Uppgifterna från SCB har tagits bort
+  efter 30 dagar" och behåller kundens egna fält.
+- Integritetspolicyn och användarvillkoren: ny text och version (kräver jurist).
+
+### Tester (förslag)
+Gräns exakt före och efter dagen; befintliga leads utan tidsstämpel; nytt sparande och daglig kontroll förlänger inte
+tiden; rensade leads behåller status, anteckningar och uppföljning; mejlhistorik med och utan SCB-mottagare;
+`scb_workplace_checks` rensas; exporten utan SCB-fält; cron-fel ger avisering och nästa körning tar igen; idempotent
+körning två gånger samma dag.
+
+### Risker
+- Befintliga leads äldre än gränsen rensas vid första körningen – kunden behöver informeras före lansering.
+- Utan arbetsställenumret kan ett rensat lead inte hämtas på nytt; kunden får söka igen (ny lagring, ny 30-dagarsperiod).
+- Backup och återställning: tiden i Neons historik måste vara känd och kortare än marginalen.
+- Kopior hos kunden (export, mejl som skickats) ligger utanför Zoltras kontroll – villkoren behöver reglera det (jurist).
+
+### 10.1 Genomfört (lokalt på stripe-preview, ej committat eller driftsatt)
+
+- **Migrering 29** (`lib/db/scb-retention-schema.sql`, block i `docs/migrations/29-scb-retention.*.sql`): kolumnerna
+  `lead_contacts.scb_stored_at`, `lead_contacts.scb_purged_at` och `email_generations.scb_data`, ett index och en
+  trigger som gör att `scb_stored_at` och `scb_purged_at` inte kan ändras när de väl är satta. Inga befintliga rader
+  ändras och inget raderas av migreringen. Äldre poster behandlas konservativt i koden (se nedan), utan backfill.
+- **Rensning** (`lib/leads/scbRetention.ts`) efter **28 dagar** från första lagringen (marginal: dagligt jobb som på
+  Hobby kan starta när som helst under timmen, upp till cirka 25 timmar mellan körningar, plus 6 timmars historik i
+  Neon: 28 d + 25 h + 6 h ≈ 29 d 7 h < 30 d; ett helt dygn med misslyckad rensning ryms däremot inte – larm krävs), i båda dagliga cron-jobben med
+  transaktionslås mot samtidiga körningar:
+  - sparade SCB-leads: alla registeruppgifter och arbetsställenumret tas bort; status, anteckningar och
+    uppföljningsdatum finns kvar och leadet visas som "Registeruppgifter borttagna";
+  - mejlhistorik med SCB-mottagare raderas helt (texterna innehåller mottagarens namn). Äldre poster utan markering
+    räknas som SCB om de har mottagaruppgifter;
+  - spärrkontroller för arbetsställen som inte längre finns i ett sparat SCB-lead raderas;
+  - sökhistoriken gallras nu efter 28 dagar (`SEARCH_RETENTION_DAYS`).
+- **Äldre poster:** SCB-leads utan `scb_stored_at` räknas från `created_at` (när leadet först sparades). Leads som är
+  äldre än 28 dagar när koden driftsätts rensas vid första körningen.
+- **Export:** `export: false` för SCB. Kontoexporten innehåller SCB-leads med status, anteckningar och tidpunkter men
+  utan registeruppgifter (`registry_data: ej exporterad`); sökhistorik från SCB ingår inte. Mejlhistoriken exporteras
+  som tidigare (högst 28 dagar gammal med SCB-mottagare). **Fråga:** räcker det för SCB:s villkor och för rätten till
+  dataportabilitet?
+
+### 10.2 Kvar och öppet
+
+- **Neons tre äldre backup-grenar** kan innehålla SCB-uppgifter äldre än 30 dagar. De ska granskas och tas bort eller
+  ersättas med nya grenar som högst är 28 dagar gamla när lagringstiden infaller (beslut hos ägaren).
+- Neons återställningshistorik är 6 timmar (uppgift från ägaren); ryms i marginalen.
+- **Text:** sökhistoriken anger fortfarande "Sparas i 30 dagar" i gränssnittet och integritetspolicyn; gallringen sker
+  efter 28 dagar (inom "högst 30"). Integritetspolicyn bör beskriva rensningen av sparade leads och mejlhistorik
+  (ny version, jurist).
+- **Tolkning (SCB):** om en ny hämtning förnyar lagringstiden – i dag räknas konservativt från första lagringen.
+- Kopior hos kunden (skickade mejl, tidigare exporter) ligger utanför Zoltra (jurist: villkoren).
