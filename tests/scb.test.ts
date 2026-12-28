@@ -2477,3 +2477,86 @@ test('uteblivna cron-körningar: försenad rensning tas igen vid ett vanligt anr
   assert.match(status, /waitUntil\(catchUpOverdueScbPurge\(\)\.then\(\(\) => undefined, \(\) => undefined\)\)/)
   void cookie
 })
+
+test('SCB-spärr för mejlförslag kontrolleras på servern: spärrat eller okänt SCB-lead ger 403 utan krediter; manipulerade klientuppgifter hjälper inte', async () => {
+  const generate = load<typeof GenerateEmailRoute>('@/app/api/generate-email/route').POST
+  const leadsRoute = load<typeof LeadsRoute>('@/app/api/leads/route')
+  const email = 'scb-draftguard@example.se'
+  const cookie = await createVerifiedUser(authRoute, email)
+  const other = await createVerifiedUser(authRoute, 'scb-draftguard-annan@example.se')
+  const uid = (await db.query<{ id: string }>(`SELECT id FROM users WHERE email = $1`, [email])).rows[0].id
+  claude.respond(() => ({ status: 200, text: JSON.stringify({
+    customerAnalysis: 'Analys.', linkedinMessage: 'Hej.', followUpEmail: 'Uppföljning.',
+    emails: [{ subject: 'A', body: 'Ett' }, { subject: 'B', body: 'Två' }, { subject: 'C', body: 'Tre' }],
+  }) }))
+  const base = { companyName: 'Test AB', companyDescription: 'Kaffe', tone: 'Professionell', length: 'Kort', language: 'Svenska', cta: 'Boka möte' }
+  const check = (cfar: number, reklam: number | null, epost: number | null, ageDays = 0) => db.query(
+    `INSERT INTO scb_workplace_checks (cfar_nr, reklam_code, telefon_code, epost_code, status, checked_at)
+     VALUES ($1, $2, 1, $3, 'verified', now() - ($4::int * interval '1 day'))
+     ON CONFLICT (cfar_nr) DO UPDATE SET reklam_code = EXCLUDED.reklam_code, epost_code = EXCLUDED.epost_code, status = 'verified', checked_at = EXCLUDED.checked_at`,
+    [cfar, reklam, epost, ageDays])
+  const grant = issueContactGrant(uid, ['scb:9100001', 'scb:9100002', 'scb:9100003', 'scb:9100004', 'scb:9100005'])!
+  const send = async (body: object, c = cookie) => {
+    const calls = claude.prompts.length
+    const res = await generate(request('/api/generate-email', { body: { ...base, ...body }, cookie: c }))
+    const data = await res.json() as { reason?: string; error?: string }
+    return { status: res.status, reason: data.reason, error: data.error, aiCalled: claude.prompts.length > calls }
+  }
+  const denied = (r: { status: number; reason?: string; aiCalled: boolean }, reason: string, msg: string) => {
+    assert.equal(r.status, 403, msg); assert.equal(r.reason, reason, msg); assert.equal(r.aiCalled, false, `${msg}: inget AI-anrop`)
+  }
+
+  // Manuellt mejl till ett företag som inte finns bland kontots SCB-uppgifter: tillåtet som tidigare
+  assert.equal((await send({ prospectName: 'Helt Manuellt AB' })).status, 200)
+  // Andra källors id påverkas inte
+  assert.equal((await send({ prospectName: 'Places AB', leadId: 'ChIJabc123' })).status, 200)
+  const creditsBefore = await creditsUsed(email)
+
+  // Okänd status: ingen kontroll gjord
+  denied(await send({ prospectName: 'Okänd AB', leadId: 'scb:9100001', contactGrant: grant }), 'scb_email_unknown', 'ingen kontroll')
+  // Klientens egna statusfält och källa godtas aldrig
+  denied(await send({ prospectName: 'Okänd AB', leadId: 'scb:9100001', contactGrant: grant, emailStatus: 'verified', contactStatus: 'loaded', leadSource: 'google_places' }), 'scb_email_unknown', 'manipulerad status')
+  // E-postspärr och reklamspärr
+  await check(9100002, 1, 2)
+  denied(await send({ prospectName: 'Spärr AB', leadId: 'scb:9100002', contactGrant: grant }), 'scb_email_blocked', 'e-postspärr')
+  await check(9100003, 3, 1)
+  denied(await send({ prospectName: 'Reklamspärr AB', leadId: 'scb:9100003', contactGrant: grant }), 'scb_email_blocked', 'reklamspärr')
+  // Null och okända koder spärrar; för gammal kontroll är okänd
+  await check(9100004, 1, null)
+  denied(await send({ prospectName: 'Null AB', leadId: 'scb:9100004', contactGrant: grant }), 'scb_email_blocked', 'null-kod')
+  await check(9100005, 1, 1, 15)
+  denied(await send({ prospectName: 'Gammal AB', leadId: 'scb:9100005', contactGrant: grant }), 'scb_email_unknown', 'kontroll äldre än 14 dagar')
+  // Ogiltiga id och id av fel typ
+  denied(await send({ prospectName: 'X AB', leadId: 'scb:abc' }), 'scb_email_unknown', 'ogiltigt SCB-id')
+  denied(await send({ prospectName: 'X AB', leadId: 9100005 }), 'scb_email_unknown', 'id av fel typ')
+  assert.equal(await creditsUsed(email), creditsBefore, 'inga krediter dras vid spärr')
+
+  // Tillåtet: färsk kontroll med kod 1 för reklam och e-post
+  await check(9100006, 1, 1)
+  const okGrant = issueContactGrant(uid, ['scb:9100006'])!
+  assert.equal((await send({ prospectName: 'Öppet AB', leadId: 'scb:9100006', contactGrant: okGrant })).status, 200)
+  // Samma arbetsställe utan behörighet (annat konto, förfalskad eller saknad behörighet): räknas som okänt
+  denied(await send({ prospectName: 'Öppet AB', leadId: 'scb:9100006', contactGrant: okGrant }, other), 'scb_email_unknown', 'annat kontos behörighet')
+  denied(await send({ prospectName: 'Öppet AB', leadId: 'scb:9100006', contactGrant: okGrant.slice(0, -2) + 'xx' }), 'scb_email_unknown', 'förfalskad behörighet')
+
+  // Sparat SCB-lead med e-postspärr: stoppas med leadId, och även när klienten utelämnar id:t (namnet matchas,
+  // oberoende av skiftläge och blanksteg)
+  await check(9100007, 1, 2)
+  assert.equal((await leadsRoute.POST(request('/api/leads', { body: { name: 'Sparad Spärr AB', placeId: 'scb:9100007', source: 'scb' }, cookie }))).status, 201)
+  denied(await send({ prospectName: 'Sparad Spärr AB', leadId: 'scb:9100007' }), 'scb_email_blocked', 'sparat lead')
+  denied(await send({ prospectName: '  sparad   SPÄRR ab ' }), 'scb_email_blocked', 'utelämnat id')
+  // Byter klienten till ett annat, öppet id men behåller namnet stoppas det ändå
+  denied(await send({ prospectName: 'Sparad Spärr AB', leadId: 'scb:9100006', contactGrant: okGrant }), 'scb_email_blocked', 'bytt id')
+  // Ett annat konto med samma företagsnamn påverkas inte av kontots sparade lead
+  assert.equal((await send({ prospectName: 'Sparad Spärr AB' }, other)).status, 200)
+
+  // Sökhistoriken: ett resultat i en egen sökning med e-postspärr stoppar även utan id; gamla sökningar räknas inte
+  await check(9100008, 1, 2)
+  const search = (await db.query<{ id: string }>(
+    `INSERT INTO lead_searches (user_id, source, params, results) VALUES ($1, 'scb', '{}'::jsonb, $2::jsonb) RETURNING id`,
+    [uid, JSON.stringify([{ id: 'scb:9100008', name: 'Sökt Spärr AB' }])])).rows[0].id
+  denied(await send({ prospectName: 'Sökt Spärr AB' }), 'scb_email_blocked', 'sökhistorik')
+  denied(await send({ prospectName: 'Sökt Spärr AB', leadId: 'scb:9100008', searchId: search }), 'scb_email_blocked', 'sökhistorik med id')
+  await db.query(`UPDATE lead_searches SET created_at = now() - interval '29 days' WHERE id = $1`, [search])
+  assert.equal((await send({ prospectName: 'Sökt Spärr AB' })).status, 200, 'sökning utanför lagringstiden')
+})

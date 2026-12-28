@@ -40,7 +40,7 @@ betalning – 1 123,75 kr/mån inkl. moms". Under knappen: "Betalningen sker hos
 |---|---|---|
 | 1. Biträdesavtal med kunder | Utkast enligt juristens preliminära ansvarsfördelning. Inte aktiverat. | Godkännande; därefter hänvisning i villkoren och godkännande vid registrering och köp (kodändring) |
 | 2. Artikel 14 och invändningar | Utkast med tre alternativ. Invändningar respekteras redan vid sökning, kontaktuppslag, sparande, export och i mejlhistoriken; utskick från Zoltra finns inte. | Beslut om hur informationen lämnas |
-| 3. SCB-besked och e-postspärr | Vid e-postspärr (eller reklamspärr) i registret lämnas ingen e-postadress ut, ingen webbplats söks och **mejlförslag kan inte skapas**. Samma sak gäller när spärrstatusen är okänd (kontaktuppgifterna inte hämtade eller inte kontrollerade nyligen). Spärren av mejlförslag finns i gränssnittet; servern får inga mottagaruppgifter från SCB och Zoltra skickar inga mejl. Skriftligt besked saknas. | SCB:s skriftliga svar och bekräftelse av spärrkodernas betydelse |
+| 3. SCB-besked och e-postspärr | Vid e-postspärr (eller reklamspärr) i registret lämnas ingen e-postadress ut, ingen webbplats söks och **mejlförslag kan inte skapas**. Samma sak gäller när spärrstatusen är okänd (kontaktuppgifterna inte hämtade eller inte kontrollerade nyligen). Spärren kontrolleras även på servern innan AI-anropet, mot SCB:s egna spärrkoder (inte klientens uppgifter), så att den inte kan kringgås med ett direkt API-anrop; kvarvarande begränsning: ett helt manuellt ifyllt mejl med ett företagsnamn som inte finns bland kontots SCB-uppgifter kan inte kopplas till registret (`lib/leads/emailDraftGuard.ts`). Zoltra skickar inga mejl. Skriftligt besked saknas. | SCB:s skriftliga svar och bekräftelse av spärrkodernas betydelse |
 | 4. Data Act | Utkast till villkorstext med avgränsning. | Juristens tolkning av tillämplighet och undantag |
 | 5. Leverantörers DPA och överföringar | Inventering – inget verifierat. | Hämta och arkivera avtal; juristens bedömning |
 | 6. Företagsuppgifter | Namn, org.nr, momsreg.nr, e-post och adress utan gatunummer visas på `/kontakt`, i sidfoten och i villkoren. | Gatunummer (avsnitt 5) |
@@ -68,8 +68,8 @@ betalning – 1 123,75 kr/mån inkl. moms". Under knappen: "Betalningen sker hos
 
 - Sökning och kontaktuppslag: `app/api/find-leads/*`. Sparade leads: `app/api/leads/*`. Mejlhistorik: `lib/history.ts`.
   Export och radering: `lib/account.ts`.
-- SCB-spärrar: `lib/leads/scb.ts`, `app/api/find-leads/contact/route.ts`, `lib/leads/scbChecks.ts` och
-  `lib/leads/emailBlock.ts`.
+- SCB-spärrar: `lib/leads/scb.ts`, `app/api/find-leads/contact/route.ts`, `lib/leads/scbChecks.ts`,
+  `lib/leads/emailBlock.ts` (gränssnittet) och `lib/leads/emailDraftGuard.ts` (servern).
 - Invändningar: `lib/leads/suppression.ts`. 28-dagarsrensning: `lib/leads/scbRetention.ts`, migrering 29.
 
 ## 5. Företagsuppgifter du måste ange

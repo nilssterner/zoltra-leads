@@ -145,6 +145,8 @@ export default function Home() {
   currentSearchIdRef.current = currentSearchId
   // Valt lead (unikt id – flera arbetsställen kan ha samma namn)
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null)
+  // Sparat lead som mejlvyn fylldes i från (pipelinen) – dess id skickas med så att servern kan kontrollera SCB-spärren
+  const [savedDraftLeadId, setSavedDraftLeadId] = useState<string | null>(null)
   // Leads som sparades medan kontaktuppgifterna hämtades; uppdateras i pipelinen när uppgifterna kommit
   const savedWhilePending = useRef<Set<string>>(new Set())
   // Pågående omgång av kontaktuppslag; räknas upp när de visade resultaten byts eller töms, så att äldre uppslag avbryts
@@ -418,7 +420,7 @@ export default function Home() {
       clearDisplayedSearch: () => {
         contactRun.current++
         setLeadResults([])
-        setSelectedLeadId(null)
+        setSelectedLeadId(null); setSavedDraftLeadId(null)
         setLeadSummary(null)
         setSampleLimited(false)
         setSourceUpdatedAt(null)
@@ -574,7 +576,7 @@ export default function Home() {
     setSizeSort(DEFAULT_SIZE_SORT)
     setSourceUpdatedAt(null)
     setCurrentSearchId(null)
-    setSelectedLeadId(null)
+    setSelectedLeadId(null); setSavedDraftLeadId(null)
     setResult(null)
     setSelectedDraft(null)
     setCurrentHistoryId(null)
@@ -585,6 +587,7 @@ export default function Home() {
 
   const handleSelectLead = (lead: LeadResult) => {
     setSelectedLeadId(lead.id)
+    setSavedDraftLeadId(null)
     setFormData({
       ...formData,
       prospectName: lead.name,
@@ -605,6 +608,7 @@ export default function Home() {
   const handleCreateEmailFromSaved = (saved: LeadContact) => {
     const match = saved.place_id ? leadResults.find(l => l.id === saved.place_id && l.name === saved.name) : undefined
     setSelectedLeadId(match?.id ?? null)
+    setSavedDraftLeadId(saved.place_id ?? null)
     setFormData({
       ...formData,
       prospectName: saved.name,
@@ -613,6 +617,14 @@ export default function Home() {
       prospectIndustry: match ? prospectIndustryFor(match, formData.leadIndustry) : saved.industry ?? '',
     })
     setActiveTab('email')
+  }
+
+  /** Det valda leadets id (även om namnet ändrats) med sökningens id och behörighet. Servern kontrollerar SCB:s
+   *  e-postspärr själv (lib/leads/emailDraftGuard.ts); klientens spärrstatus skickas inte och skulle inte godtas. */
+  const draftLeadRef = () => {
+    const lead = selectedLeadId ? leadResults.find(l => l.id === selectedLeadId) : undefined
+    if (lead) return { leadId: lead.id, searchId: currentSearchIdRef.current, contactGrant: contactGrantRef.current }
+    return savedDraftLeadId ? { leadId: savedDraftLeadId } : {}
   }
 
   /** previousSubjects skickas när användaren begär 3 nya förslag, så att de nya skiljer sig från de gamla. */
@@ -628,7 +640,7 @@ export default function Home() {
       const res = await fetch('/api/generate-email', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...formData, leadContext, leadSource: selectedLead?.sourceId ?? 'google_places', previousSubjects }),
+        body: JSON.stringify({ ...formData, leadContext, leadSource: selectedLead?.sourceId ?? 'google_places', previousSubjects, ...draftLeadRef() }),
       })
       const data = await res.json()
       if (data.quota) { setQuota(data.quota); setQuotaLoaded(true) }

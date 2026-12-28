@@ -15,6 +15,7 @@ import { activeLeadSource, sourcePolicy } from '@/lib/leads/sources'
 import { mockEmailResult } from '@/lib/mock/external'
 import { reserveUsage, refundUsage, serviceUnavailable, QuotaResult } from '@/lib/usage'
 import { anthropicKeyConfigured } from '@/lib/anthropicKey'
+import { scbDraftDenial, SCB_DRAFT_BLOCKED_ERROR, SCB_DRAFT_UNKNOWN_ERROR } from '@/lib/leads/emailDraftGuard'
 
 interface GenerateRequestBody extends FormData {
   leadContext?: string
@@ -22,6 +23,10 @@ interface GenerateRequestBody extends FormData {
   previousSubjects?: unknown
   /** Källan för leadkontexten (lib/leads/sources.ts) */
   leadSource?: unknown
+  /** Valt lead ("scb:<cfarNr>" för SCB) med sökningens id och behörighet – kontrolleras mot SCB:s spärr på servern */
+  leadId?: unknown
+  searchId?: unknown
+  contactGrant?: unknown
 }
 
 // Max antal AI-genereringar per IP och tidsfönster
@@ -177,6 +182,17 @@ async function generate(req: NextRequest, userId: string) {
   if (!isMockMode() && !anthropicKeyConfigured()) {
     console.error('[zoltra] ANTHROPIC_API_KEY saknas eller är tom i denna driftsättning')
     return NextResponse.json({ error: 'AI-tjänsten är inte konfigurerad just nu. Inga krediter har dragits.' }, { status: 503 })
+  }
+
+  // SCB:s e-postspärr kontrolleras på servern innan något reserveras (lib/leads/emailDraftGuard.ts). Klientens
+  // spärrstatus används aldrig; spärrat eller okänt SCB-lead ger inget förslag och drar inga krediter.
+  const denial = await scbDraftDenial(userId, { leadId: body.leadId, searchId: body.searchId, contactGrant: body.contactGrant, prospectName: body.prospectName })
+  if (denial) {
+    console.info('[zoltra] Mejlförslag stoppat av SCB-spärr:', { reason: denial })
+    return NextResponse.json(
+      { error: denial === 'blocked' ? SCB_DRAFT_BLOCKED_ERROR : SCB_DRAFT_UNKNOWN_ERROR, reason: denial === 'blocked' ? 'scb_email_blocked' : 'scb_email_unknown' },
+      { status: 403 },
+    )
   }
 
   // ── Kostnadstak: reserveras atomärt före AI-anropet ──
