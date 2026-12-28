@@ -40,7 +40,7 @@ betalning – 1 123,75 kr/mån inkl. moms". Under knappen: "Betalningen sker hos
 |---|---|---|
 | 1. Biträdesavtal med kunder | Utkast enligt juristens preliminära ansvarsfördelning. Inte aktiverat. | Godkännande; därefter hänvisning i villkoren och godkännande vid registrering och köp (kodändring) |
 | 2. Artikel 14 och invändningar | Utkast med tre alternativ. Invändningar respekteras redan vid sökning, kontaktuppslag, sparande, export och i mejlhistoriken; utskick från Zoltra finns inte. | Beslut om hur informationen lämnas |
-| 3. SCB-besked och e-postspärr | Vid e-postspärr (eller reklamspärr) i registret lämnas ingen e-postadress ut, ingen webbplats söks och **mejlförslag kan inte skapas**. Samma sak gäller när spärrstatusen är okänd (kontaktuppgifterna inte hämtade eller inte kontrollerade nyligen). Spärren kontrolleras även på servern innan AI-anropet, mot SCB:s egna spärrkoder (inte klientens uppgifter), så att den inte kan kringgås med ett direkt API-anrop; kvarvarande begränsning: ett helt manuellt ifyllt mejl med ett företagsnamn som inte finns bland kontots SCB-uppgifter kan inte kopplas till registret (`lib/leads/emailDraftGuard.ts`). Zoltra skickar inga mejl. Skriftligt besked saknas. | SCB:s skriftliga svar och bekräftelse av spärrkodernas betydelse |
+| 3. SCB-besked och e-postspärr | Vid e-postspärr (eller reklamspärr) i registret lämnas ingen e-postadress ut, ingen webbplats söks och **mejlförslag kan inte skapas**. Samma sak gäller när spärrstatusen är okänd (kontaktuppgifterna inte hämtade eller inte kontrollerade nyligen). Spärren kontrolleras även på servern innan AI-anropet, mot SCB:s egna spärrkoder (inte klientens uppgifter), så att den inte kan kringgås med ett direkt API-anrop (se avsnitt 2a). Zoltra skickar inga mejl. Skriftligt besked saknas. | SCB:s skriftliga svar och bekräftelse av spärrkodernas betydelse |
 | 4. Data Act | Utkast till villkorstext med avgränsning. | Juristens tolkning av tillämplighet och undantag |
 | 5. Leverantörers DPA och överföringar | Inventering – inget verifierat. | Hämta och arkivera avtal; juristens bedömning |
 | 6. Företagsuppgifter | Namn, org.nr, momsreg.nr, e-post och adress utan gatunummer visas på `/kontakt`, i sidfoten och i villkoren. | Gatunummer (avsnitt 5) |
@@ -53,6 +53,29 @@ betalning – 1 123,75 kr/mån inkl. moms". Under knappen: "Betalningen sker hos
 - *AI-märkning:* resultatrutan anger nu "Skrivna med AI. Läs igenom och anpassa innan du skickar – du ansvarar för det
   du skickar." Användarvillkoren säger att förslagen tas fram med AI. **Fråga:** räcker det med hänsyn till
   AI-förordningens transparenskrav för genererad text, eller behövs märkning i själva mejltexten?
+
+## 2a. Serverkontrollen av e-postspärren och kvarvarande risk
+
+**Så fungerar den** (`lib/leads/emailDraftGuard.ts`, före AI-anropet och innan krediter dras):
+- Spärrstatusen läses bara från SCB:s eget svar (sparade spärrkoder per arbetsställe), aldrig från uppgifter som
+  webbläsaren skickar. Bara en kontroll som är högst 14 dagar gammal och har kod 1 för både reklam och e-post tillåter
+  ett förslag. Spärr, okänd kod, saknad eller för gammal kontroll och databasfel stoppar förslaget.
+- Det valda företaget måste höra till kontot (en egen sökning, sökhistoriken eller ett sparat lead). Ett påhittat eller
+  annat kontos företag räknas som okänt och stoppas.
+- Servern kontrollerar alltid också kontots egna SCB-företag med samma namn, även om webbläsaren inte anger vilket
+  företag det gäller. Jämförelsen bortser från skiftläge, blanksteg, skiljetecken, osynliga tecken, å/ä/ö-varianter och
+  bolagsform (AB, HB, Aktiebolag med flera). Hellre en spärr för mycket än för lite.
+- Manuella mejlförslag till företag som inte finns bland kontots SCB-uppgifter fungerar som tidigare.
+
+**Kvarvarande risk:**
+1. Den som skriver in ett väsentligt annat namn (till exempel ett annat stavfel eller ett förkortat namn), eller ett
+   företag som kontot aldrig hämtat i Zoltra, kan skapa ett manuellt förslag. Zoltra lämnar då inte ut några uppgifter
+   från SCB (spärrade adresser lämnas aldrig ut), och mottagarens adress måste användaren ha skaffat själv.
+2. Flera arbetsställen med samma namn: är ett av dem spärrat eller okontrollerat stoppas förslag till alla.
+3. En kontroll som är äldre än 14 dagar kräver att kontaktuppgifterna hämtas igen innan ett förslag kan skapas.
+
+**Fråga till juristen:** räcker detta, eller ska användarvillkoren uttryckligen förbjuda marknadsföring till företag
+som har spärrat e-post hos SCB, även när uppgifterna har skaffats på annat sätt?
 
 ## 3. Övriga obesvarade frågor
 

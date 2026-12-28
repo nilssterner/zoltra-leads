@@ -12,7 +12,7 @@ import { SEARCH_RETENTION_DAYS } from '@/lib/leadSearches'
 // Vilka SCB-arbetsställen kontrolleras:
 //  1. Det lead klienten anger (leadId "scb:<cfarNr>"). Det måste höra till kontot: en giltig behörighet från en egen
 //     sökning, en egen sökning i sökhistoriken eller ett eget sparat lead. Annars räknas statusen som okänd.
-//  2. Alltid också kontots egna SCB-leads med samma företagsnamn (sparade leads och sökningar inom lagringstiden).
+//  2. Alltid också kontots egna SCB-leads med samma företagsnamn enligt nameKey (sparade leads och sökningar inom lagringstiden).
 //     Det stoppar att klienten utelämnar eller byter leadId. Ett helt manuellt mejl till ett företag som inte finns
 //     bland kontots SCB-uppgifter påverkas inte.
 
@@ -26,8 +26,22 @@ interface CheckRow { cfar_nr: string | number; reklam_code: number | null; telef
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const RETAINED = `created_at >= NOW() - INTERVAL '${SEARCH_RETENTION_DAYS} days'`
 
-/** Namn för jämförelse: gemener, samlade blanksteg (samma företag med annan skiftläge eller blanksteg matchar) */
-export const normalizedName = (name: unknown) => (typeof name === 'string' ? name.normalize('NFC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('sv-SE') : '')
+// Bolagsformer som ofta läggs till eller tas bort i namnet ("Exempel AB" = "Exempel")
+// RegExp-konstruktorn: projektets TypeScript-mål tillåter inte u-flaggan i literaler
+const MARKS = new RegExp('\\p{M}', 'gu')
+const NOT_ALNUM = new RegExp('[^\\p{L}\\p{N}]', 'gu')
+const COMPANY_FORMS = /(aktiebolag|handelsbolag|kommanditbolag|ekonomiskforening|ab|hb|kb)(publ)?$/
+
+/**
+ * Jämförelsenyckel för företagsnamn. Medvetet grov (hellre en spärr för mycket än för lite): kompatibilitetsform
+ * (helbreddstecken), utan diakritiska tecken (ä = a, även nedbruten form), utan osynliga tecken, blanksteg och skiljetecken,
+ * gemener, och utan bolagsform på slutet. Tom nyckel om inget återstår.
+ */
+export function nameKey(name: unknown): string {
+  if (typeof name !== 'string') return ''
+  const letters = name.normalize('NFKD').replace(MARKS, '').toLocaleLowerCase('sv-SE').replace(NOT_ALNUM, '')
+  return letters.replace(COMPANY_FORMS, '') || letters
+}
 
 /** Hör SCB-arbetsstället till kontot (egen behörighet, sökning eller sparat lead)? Fel räknas som nej. */
 async function ownsScbLead(userId: string, leadId: string, cfarNr: number, searchId: unknown, grant: unknown): Promise<boolean> {
@@ -41,18 +55,21 @@ async function ownsScbLead(userId: string, leadId: string, cfarNr: number, searc
   return Boolean(await queryOne(`SELECT 1 AS ok FROM lead_contacts WHERE user_id = $1 AND place_id = $2`, [userId, leadId]))
 }
 
-/** Kontots egna SCB-arbetsställen med samma namn (sparade leads och sökningar inom lagringstiden) */
-async function scbLeadsNamed(userId: string, name: string): Promise<number[]> {
-  const rows = await query<{ id: string | null }>(
-    `SELECT place_id AS id FROM lead_contacts
-       WHERE user_id = $1 AND (source = 'scb' OR place_id LIKE 'scb:%') AND lower(regexp_replace(btrim(name), '\\s+', ' ', 'g')) = $2
-     UNION
-     SELECT r.elem->>'id' AS id FROM lead_searches s, jsonb_array_elements(s.results) AS r(elem)
-       WHERE s.user_id = $1 AND s.source = 'scb' AND s.${RETAINED} AND lower(regexp_replace(btrim(r.elem->>'name'), '\\s+', ' ', 'g')) = $2`,
-    [userId, name],
+/**
+ * Kontots egna SCB-arbetsställen med samma namnnyckel (sparade leads och sökningar inom lagringstiden). Jämförelsen
+ * görs här och inte i SQL, så att samma normalisering gäller för båda sidor.
+ */
+async function scbLeadsNamed(userId: string, key: string): Promise<number[]> {
+  const rows = await query<{ id: string | null; name: string | null }>(
+    `SELECT place_id AS id, name FROM lead_contacts
+       WHERE user_id = $1 AND (source = 'scb' OR place_id LIKE 'scb:%')
+     UNION ALL
+     SELECT r.elem->>'id' AS id, r.elem->>'name' AS name FROM lead_searches s, jsonb_array_elements(s.results) AS r(elem)
+       WHERE s.user_id = $1 AND s.source = 'scb' AND s.${RETAINED}`,
+    [userId],
   )
   // Ett sparat SCB-lead utan giltigt id (t.ex. efter rensning) går inte att kontrollera: räknas som okänt (-1)
-  return rows.map(r => cfarNrOf(r.id) ?? -1)
+  return rows.filter(r => nameKey(r.name) === key).map(r => cfarNrOf(r.id) ?? -1)
 }
 
 /**
@@ -65,16 +82,17 @@ export async function scbDraftDenial(userId: string, input: { leadId?: unknown; 
     let denial: DraftDenial | null = null
     if (input.leadId !== undefined && input.leadId !== null && input.leadId !== '') {
       const leadId = typeof input.leadId === 'string' ? input.leadId : ''
-      // Bara SCB-id kontrolleras här; andra källors id (t.ex. Google Places) påverkas inte
-      if (leadId.startsWith('scb:')) {
+      // Bara SCB-id kontrolleras här; andra källors id (t.ex. Google Places) påverkas inte. Allt som liknar ett SCB-id
+      // (annat skiftläge, blanksteg) räknas som SCB och måste då vara ett giltigt, eget id.
+      if (/^\s*scb/i.test(leadId)) {
         const cfarNr = cfarNrOf(leadId)
         if (cfarNr === null || !await ownsScbLead(userId, leadId, cfarNr, input.searchId, input.contactGrant)) denial = 'unknown'
         else cfarNrs.push(cfarNr)
       } else if (typeof input.leadId !== 'string') denial = 'unknown'
     }
-    const name = normalizedName(input.prospectName)
-    if (name) {
-      for (const n of await scbLeadsNamed(userId, name)) {
+    const key = nameKey(input.prospectName)
+    if (key) {
+      for (const n of await scbLeadsNamed(userId, key)) {
         if (n === -1) denial ??= 'unknown'
         else cfarNrs.push(n)
       }

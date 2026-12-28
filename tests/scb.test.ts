@@ -2497,6 +2497,8 @@ test('SCB-spärr för mejlförslag kontrolleras på servern: spärrat eller okä
     [cfar, reklam, epost, ageDays])
   const grant = issueContactGrant(uid, ['scb:9100001', 'scb:9100002', 'scb:9100003', 'scb:9100004', 'scb:9100005'])!
   const send = async (body: object, c = cookie) => {
+    // Testet gör fler anrop än hastighetsgränsen (20 per 10 minuter) – räknarna för mejlförslag nollställs
+    await db.query(`DELETE FROM api_rate_limits WHERE key LIKE 'generate-email:%'`)
     const calls = claude.prompts.length
     const res = await generate(request('/api/generate-email', { body: { ...base, ...body }, cookie: c }))
     const data = await res.json() as { reason?: string; error?: string }
@@ -2547,6 +2549,16 @@ test('SCB-spärr för mejlförslag kontrolleras på servern: spärrat eller okä
   denied(await send({ prospectName: '  sparad   SPÄRR ab ' }), 'scb_email_blocked', 'utelämnat id')
   // Byter klienten till ett annat, öppet id men behåller namnet stoppas det ändå
   denied(await send({ prospectName: 'Sparad Spärr AB', leadId: 'scb:9100006', contactGrant: okGrant }), 'scb_email_blocked', 'bytt id')
+  // Alternativa stavningar av samma namn: osynliga tecken, hårt blanksteg, helbreddstecken, nedbrutet ä, utan ä,
+  // skiljetecken och utan eller med annan bolagsform
+  for (const variant of ['Sparad\u200b Spärr AB', 'Sparad\u00a0Spärr AB', 'Ｓｐａｒａｄ Ｓｐäｒｒ ＡＢ', 'Sparad Spa\u0308rr AB',
+    'Sparad Sparr AB', 'Sparad-Spärr, AB.', 'Sparad Spärr', 'Sparad Spärr Aktiebolag', 'SparadSpärr AB (publ)']) {
+    denied(await send({ prospectName: variant }), 'scb_email_blocked', `variant ${JSON.stringify(variant)}`)
+  }
+  // SCB-id i annat skiftläge eller med blanksteg räknas som SCB-id och måste vara eget och giltigt
+  denied(await send({ prospectName: 'Öppet AB', leadId: ' SCB:9100006' }), 'scb_email_unknown', 'SCB-id i versaler')
+  // Legitima manuella förslag med andra namn fungerar fortfarande
+  assert.equal((await send({ prospectName: 'Sparad Spärrfri Konsult AB' })).status, 200, 'annat namn')
   // Ett annat konto med samma företagsnamn påverkas inte av kontots sparade lead
   assert.equal((await send({ prospectName: 'Sparad Spärr AB' }, other)).status, 200)
 
